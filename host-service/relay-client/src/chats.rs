@@ -9,14 +9,22 @@ use crate::conversation::ConversationId;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet, Stream};
 use crate::previews::Previews;
+use crate::workspaces::PaneId;
 
 /// 對一筆聊天做事時用的識別:它的 Agent 現在在哪個 Pane。同一台主機上不會重複。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChatId(pub(crate) String);
 
+impl ChatId {
+    /// 聊天的 Agent 所在的 Pane。
+    pub fn pane(&self) -> PaneId {
+        PaneId(self.0.clone())
+    }
+}
+
 /// 聊天所在的 Tab;同一台主機上不會重複。Agent 結束後重開、開始新的對話或換了 Pane 都不變,所以可以存起來、下次啟動再對。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TabId(String);
+pub struct TabId(pub(crate) String);
 
 impl TabId {
     pub fn as_str(&self) -> &str {
@@ -75,6 +83,18 @@ pub enum ChatStatus {
     Unknown,
 }
 
+impl ChatStatus {
+    pub(crate) fn of(status: AgentStatus) -> Self {
+        match status {
+            AgentStatus::Blocked => ChatStatus::NeedsYou,
+            AgentStatus::Working => ChatStatus::Working,
+            AgentStatus::Done => ChatStatus::Done,
+            AgentStatus::Idle => ChatStatus::Idle,
+            AgentStatus::Unknown | AgentStatus::Unrecognized => ChatStatus::Unknown,
+        }
+    }
+}
+
 /// 依主機回報的順序。
 pub(crate) fn chats(result: AgentsListResult) -> Vec<Chat> {
     let tabs = result.tabs.unwrap_or_default();
@@ -94,13 +114,7 @@ pub(crate) fn chats(result: AgentsListResult) -> Vec<Chat> {
                 agent: agent.agent.as_deref().map(agent_name).filter(|name| !name.is_empty()),
                 name: name.unwrap_or_else(|| workspace.clone()),
                 workspace,
-                status: match agent.status {
-                    AgentStatus::Blocked => ChatStatus::NeedsYou,
-                    AgentStatus::Working => ChatStatus::Working,
-                    AgentStatus::Done => ChatStatus::Done,
-                    AgentStatus::Idle => ChatStatus::Idle,
-                    AgentStatus::Unknown | AgentStatus::Unrecognized => ChatStatus::Unknown,
-                },
+                status: ChatStatus::of(agent.status),
                 conversation: agent.session.as_ref().map(|session| ConversationId {
                     kind: session.kind.clone(),
                     value: session.value.clone(),
@@ -111,7 +125,7 @@ pub(crate) fn chats(result: AgentsListResult) -> Vec<Chat> {
         .collect()
 }
 
-fn agent_name(agent: &str) -> String {
+pub(crate) fn agent_name(agent: &str) -> String {
     agent_names::display_name(agent).map_or_else(|| printable(agent), str::to_owned)
 }
 

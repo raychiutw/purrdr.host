@@ -68,7 +68,7 @@ pub enum Error {
     HerdrMissing,
     /// 主機上的 herdr 沒有在執行。
     HerdrStopped,
-    /// 主機問不到 herdr,原因不明。
+    /// 主機問不到 herdr,或 herdr 因為這裡不認得的原因拒絕。
     HerdrFailed,
     /// 主機上還沒有這個對話的內容,或主機讀不了它。
     ConversationUnavailable,
@@ -82,6 +82,28 @@ pub enum Error {
     InvalidAnswer,
     /// 這個終端機已經結束;要重新開啟。
     TerminalClosed,
+    /// 名稱是空白、太長或含有不能用的字元;什麼都沒做。
+    InvalidName,
+    /// 不是主機上的完整路徑;什麼都沒做。
+    InvalidFolder,
+    /// 主機上沒有這個資料夾;什麼都沒做。
+    FolderNotFound,
+    /// Workspace 已經不在主機上;什麼都沒做。
+    WorkspaceGone,
+    /// Tab 已經不在主機上;什麼都沒做。
+    TabGone,
+    /// 同一個 repo 的其他 worktree 還開著,herdr 不關這個 Workspace;什麼都沒做。
+    WorktreesOpen,
+    /// Pane 已經不在主機上;什麼都沒做。
+    PaneGone,
+    /// 主機上的 herdr 不會啟動這種 Agent;什麼都沒做。
+    AgentUnsupported,
+    /// Pane 裡已經有 Agent 或別的程式在執行;什麼都沒做。
+    PaneBusy,
+    /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
+    AgentNotReady,
+    /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
+    HerdrTooOld,
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;不可直接重送。
@@ -106,7 +128,9 @@ impl Error {
             ErrorCode::PaneChanged => Error::ChatChanged,
             ErrorCode::RequestInterrupted => Error::OutcomeUnknown,
             ErrorCode::HerdrError if matches!(answer.herdr_code.as_deref(), Some("agent_blocked" | "agent_input_pending")) => Error::NeedsAnswer,
-            ErrorCode::HerdrError | ErrorCode::HerdrCapabilityMissing => Error::HerdrFailed,
+            ErrorCode::HerdrError => Error::of_herdr(answer.herdr_code.as_deref()),
+            ErrorCode::HerdrCapabilityMissing => Error::HerdrTooOld,
+            ErrorCode::DirectoryNotFound => Error::FolderNotFound,
             ErrorCode::TranscriptNotAllowed
             | ErrorCode::TranscriptUnsupported
             | ErrorCode::TranscriptAbsent
@@ -117,6 +141,29 @@ impl Error {
             ErrorCode::InternalError => Error::HostBusy,
             _ => Error::ConnectionFailed,
         }
+    }
+
+    fn of_herdr(code: Option<&str>) -> Self {
+        match code {
+            Some("workspace_not_found") => Error::WorkspaceGone,
+            Some("tab_not_found") => Error::TabGone,
+            Some("pane_not_found" | "agent_pane_not_found") => Error::PaneGone,
+            Some("workspace_group_close_required") => Error::WorktreesOpen,
+            Some("unsupported_agent_kind") => Error::AgentUnsupported,
+            Some("agent_pane_busy" | "agent_name_taken") => Error::PaneBusy,
+            Some("agent_not_ready") => Error::AgentNotReady,
+            _ => Error::HerdrFailed,
+        }
+    }
+
+    /// 同 [`Error::of_host`],但請求會改變主機:herdr 可能做了卻沒有回答清楚時是 [`Error::OutcomeUnknown`]。
+    pub(crate) fn of_change(answer: &ErrorMessage) -> Self {
+        let unanswered = match answer.code {
+            ErrorCode::HerdrUnavailable => !matches!(answer.herdr_state, Some(HerdrReadiness::NotInstalled | HerdrReadiness::NotRunning)),
+            ErrorCode::HerdrError => matches!(answer.herdr_code.as_deref(), None | Some("timeout")),
+            _ => false,
+        };
+        if unanswered { Error::OutcomeUnknown } else { Error::of_host(answer) }
     }
 }
 
@@ -191,13 +238,26 @@ impl std::fmt::Display for Error {
             }
             Error::HerdrMissing => "herdr is not installed on the host; install it there, then try again.",
             Error::HerdrStopped => "herdr is not running on the host; start it there and try again.",
-            Error::HerdrFailed => "Purrdr on the host could not get an answer from herdr; check on the host that herdr is running, then try again.",
+            Error::HerdrFailed => "herdr on the host did not answer or did not accept this; check on the host that herdr is running, then try again.",
             Error::ConversationUnavailable => "There is nothing to show for this chat yet, or the host cannot read its conversation.",
             Error::ReadOnly => "This device was paired as read-only; pair it again without `--read-only` to make changes.",
             Error::ChatChanged => "The chat on the host is not the one that was shown any more, so nothing was done; look at it again first.",
             Error::NeedsAnswer => "The agent is waiting for an answer, so nothing was sent; answer it first.",
             Error::InvalidAnswer => "The host did not accept this answer; shorten the text, keep it on one line, and answer every question.",
             Error::TerminalClosed => "This terminal has ended; open it again to keep using it.",
+            Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line.",
+            Error::InvalidFolder => "This is not a full path on the host, so nothing was done; enter the whole path, starting from the top folder.",
+            Error::FolderNotFound => "The host does not have this folder, so nothing was done; check the path or choose another folder.",
+            Error::WorkspaceGone => "This workspace is no longer on the host, so nothing was done; choose another one.",
+            Error::TabGone => "This tab is no longer on the host, so nothing was done.",
+            Error::WorktreesOpen => {
+                "Other worktrees of the same repository are still open, so herdr did not close this workspace; close them first, or leave it open."
+            }
+            Error::PaneGone => "This pane is no longer on the host, so nothing was done.",
+            Error::AgentUnsupported => "herdr on the host cannot start this agent, so nothing was done; choose another one, or update herdr there.",
+            Error::PaneBusy => "Something is already running in this pane, so nothing was started; look at its terminal first.",
+            Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
+            Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The connection was lost before the host confirmed the change, so it may or may not have happened; check on the host before trying again."

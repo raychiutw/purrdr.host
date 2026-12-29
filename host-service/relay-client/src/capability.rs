@@ -22,20 +22,45 @@ pub enum Capability {
     ScreenRequests,
     /// 開終端機時先補上歷史與目前畫面。
     TerminalReplay,
+    /// 列出 Workspace、Tab 與 Pane。
+    Workspaces,
+    /// 列出可用的 Agent,建立 Workspace 與 Tab 並啟動 Agent。
+    NewChats,
+}
+
+/// 怎麼看出主機有沒有一項功能。
+enum Sign {
+    /// 打招呼時宣告的功能名稱。
+    Feature(&'static str),
+    /// 沒有功能名稱的,看主機服務的版本。
+    Since(u32, u32, u32),
 }
 
 impl Capability {
-    fn feature(self) -> &'static str {
+    fn sign(self) -> Sign {
         match self {
-            Capability::Conversations => "conversation_channel",
-            Capability::Stop => "agent_stop",
-            Capability::Approvals => "agent_requests",
-            Capability::DenyReason => "deny_reason",
-            Capability::Questions => "agent_questions",
-            Capability::ScreenRequests => "screen_requests",
-            Capability::TerminalReplay => "terminal_replay",
+            Capability::Conversations => Sign::Feature("conversation_channel"),
+            Capability::Stop => Sign::Feature("agent_stop"),
+            Capability::Approvals => Sign::Feature("agent_requests"),
+            Capability::DenyReason => Sign::Feature("deny_reason"),
+            Capability::Questions => Sign::Feature("agent_questions"),
+            Capability::ScreenRequests => Sign::Feature("screen_requests"),
+            Capability::TerminalReplay => Sign::Feature("terminal_replay"),
+            Capability::Workspaces => Sign::Since(0, 17, 0),
+            Capability::NewChats => Sign::Since(0, 22, 0),
         }
     }
+}
+
+/// 主版、次版、修訂,與是不是正式版;beta 比同版號的正式版舊。
+type Version = (u32, u32, u32, bool);
+
+/// 看不懂的版本是空的,當成什麼都沒有。
+fn version(text: &str) -> Option<Version> {
+    let (numbers, prerelease) = text.split_once('-').map_or((text, None), |(numbers, rest)| (numbers, Some(rest)));
+    let mut numbers = numbers.split('.').map(str::parse);
+    let version = (numbers.next()?.ok()?, numbers.next()?.ok()?, numbers.next()?.ok()?, prerelease.is_none());
+    numbers.next().is_none().then_some(version)
 }
 
 /// 最近一次打招呼的內容;主機更新後重新連上會換掉。
@@ -47,6 +72,7 @@ struct Facts {
     read_only: bool,
     features: Vec<String>,
     host_id: Option<String>,
+    version: Option<Version>,
 }
 
 impl Greeting {
@@ -56,6 +82,7 @@ impl Greeting {
             read_only: welcome.read_only,
             features: welcome.features.unwrap_or_default(),
             host_id: welcome.host_id,
+            version: version(&welcome.host_service_version),
         };
     }
 
@@ -69,6 +96,9 @@ impl Greeting {
 
     pub(crate) fn supports(&self, capability: Capability) -> bool {
         let facts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        facts.features.iter().any(|feature| feature == capability.feature())
+        match capability.sign() {
+            Sign::Feature(name) => facts.features.iter().any(|feature| feature == name),
+            Sign::Since(major, minor, patch) => facts.version >= Some((major, minor, patch, true)),
+        }
     }
 }

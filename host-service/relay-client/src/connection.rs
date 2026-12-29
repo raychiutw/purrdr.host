@@ -19,12 +19,14 @@ use crate::conversation::{Conversation, ConversationId};
 use crate::credentials::Credentials;
 use crate::error::Error;
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
+use crate::new_chat::{self, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, StopReport};
 use crate::terminal::{Terminal, TerminalSize};
+use crate::workspaces::{self, Workspace, WorkspaceId};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -122,6 +124,38 @@ impl Connection {
     /// 持續跟著聊天列表;斷線接回或重新連上後補上最新的。
     pub fn watch_chats(&self) -> ChatUpdates {
         ChatUpdates::start(self.host.clone())
+    }
+
+    /// 主機上現在的 Workspace,連同它們的 Tab 與 Pane,包含沒有 Agent 的。
+    pub async fn workspaces(&self) -> Result<Vec<Workspace>, Error> {
+        workspaces::list(&self.host).await
+    }
+
+    /// 主機上可以用來開新聊天的 Agent。
+    pub async fn agents(&self) -> Result<Vec<AvailableAgent>, Error> {
+        new_chat::agents(&self.host).await
+    }
+
+    /// 在主機的 `folder` 建立 Workspace,聊天開在它的第一個 Tab。`folder` 是主機上的完整路徑;沒有 `name` 時以資料夾命名。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 或途中放掉時可能已經建立了,先重新讀取 [`Connection::workspaces`]。
+    pub async fn create_workspace(&self, folder: &str, name: Option<&str>) -> Result<NewTab, Error> {
+        new_chat::create_workspace(&self.host, folder, name).await
+    }
+
+    /// 在現有的 Workspace 建立 Tab;沒有 `name` 時 herdr 給順序號。同 [`Connection::create_workspace`],不自動重送。
+    pub async fn create_tab(&self, workspace: &WorkspaceId, name: Option<&str>) -> Result<NewTab, Error> {
+        new_chat::create_tab(&self.host, workspace, name).await
+    }
+
+    /// 啟動 Agent 並等它就緒,可能要一分鐘。[`Error::OutcomeUnknown`] 是不知道啟動了沒有,再送同一次是安全的。
+    pub async fn start_agent(&self, launch: &AgentLaunch) -> Result<Launched, Error> {
+        new_chat::start_agent(&self.host, launch).await
+    }
+
+    /// 清掉建立了卻沒有用到的 Tab;連同 Workspace 一起建立的就關掉那個 Workspace。Agent 啟動了或可能啟動了、有人在用的都不關。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 時可以再呼叫一次,會先重新讀取列表。
+    pub async fn discard(&self, tab: &NewTab) -> Result<Discarded, Error> {
+        new_chat::discard(&self.host, tab).await
     }
 
     /// 開啟對話並持續接收新內容。
@@ -560,10 +594,16 @@ mod tests {
         }
 
         async fn starts_over(&mut self) {
+            self.starts_over_at("0.30.0").await;
+        }
+
+        async fn starts_over_at(&mut self, version: &str) {
             self.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
             let hello = self.request().await;
             assert_eq!(hello["type"], "hello");
-            self.reply(welcome(&hello["request_id"])).await;
+            let mut welcome = welcome(&hello["request_id"]);
+            welcome["host_service_version"] = json!(version);
+            self.reply(welcome).await;
         }
 
         /// 下一則有序號的訊息,略過 ack。
@@ -619,12 +659,16 @@ mod tests {
     }
 
     async fn connected() -> (Relay, Arc<Connection>, Host) {
+        connected_to("0.30.0").await
+    }
+
+    async fn connected_to(version: &str) -> (Relay, Arc<Connection>, Host) {
         let (mut relay, client) = Relay::new();
         let credentials = relay.credentials();
         let connecting = tokio::spawn(async move { client.connect(&credentials).await });
         let mut host = relay.answer().await;
         assert_eq!(host.asked.last_received_seq, 0);
-        host.starts_over().await;
+        host.starts_over_at(version).await;
         (relay, Arc::new(connecting.await.unwrap().unwrap()), host)
     }
 
@@ -660,6 +704,31 @@ mod tests {
             hello,
             json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1, "app_version": "0.56.0", "accepts_herdr_state": true})
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_an_older_host_does_not_know_is_not_sent() {
+        for (version, workspaces, new_chats) in [
+            ("0.16.9", false, false),
+            ("0.17.0", true, false),
+            ("0.22.0-beta.3", true, false),
+            ("0.22.0", true, true),
+            ("0.100.0-beta.1", true, true),
+            ("unknown", false, false),
+        ] {
+            let (_relay, connection, mut host) = connected_to(version).await;
+            assert_eq!(connection.supports(Capability::Workspaces), workspaces, "{version}");
+            assert_eq!(connection.supports(Capability::NewChats), new_chats, "{version}");
+            if !workspaces {
+                assert_eq!(connection.workspaces().await, Err(Error::HostTooOld), "{version}");
+            }
+            if !new_chats {
+                assert_eq!(connection.agents().await, Err(Error::HostTooOld), "{version}");
+            }
+            let _listing = list(&connection);
+            assert_eq!(host.request().await["type"], "agents.list", "{version}:前面的都沒送");
+            assert!(timeout(Duration::from_secs(1), host.channel.receive()).await.is_err(), "{version}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

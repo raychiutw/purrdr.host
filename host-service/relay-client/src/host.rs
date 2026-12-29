@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use purrdr_protocol::{ClientMessage, ServerMessage};
+use purrdr_protocol::{ClientMessage, ErrorCode, ServerMessage};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
@@ -39,6 +39,7 @@ impl Effect {
     fn of(message: &ClientMessage) -> Self {
         match message {
             ClientMessage::AgentPrompt(prompt) if prompt.idempotency_key.is_some() => Effect::Repeatable,
+            ClientMessage::AgentStart(start) if start.idempotency_key.is_some() => Effect::Repeatable,
             message if message.is_write() => Effect::Once,
             _ => Effect::Read,
         }
@@ -126,6 +127,32 @@ impl Host {
 
     pub(crate) async fn request(&self, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
         self.ask(REQUEST_TIMEOUT, &Arc::default(), message).await
+    }
+
+    /// 主機有這項功能才送的讀取;主機以錯誤回應時就是那個原因。
+    pub(crate) async fn read(&self, capability: Capability, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
+        self.require(capability)?;
+        match self.request(message).await? {
+            ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
+            reply => Ok(reply),
+        }
+    }
+
+    /// 會改變主機的請求:唯讀裝置與沒有這項功能的主機都不送。功能有而主機仍說訊息不合格時是 `rejected`。
+    pub(crate) async fn change(
+        &self,
+        capability: Capability,
+        limit: Duration,
+        rejected: Error,
+        message: impl FnOnce(String) -> ClientMessage,
+    ) -> Result<ServerMessage, Error> {
+        self.may_write()?;
+        self.require(capability)?;
+        match self.ask(limit, &Arc::default(), message).await? {
+            ServerMessage::ErrorMessage(error) if error.code == ErrorCode::InvalidMessage => Err(rejected),
+            ServerMessage::ErrorMessage(error) => Err(Error::of_change(&error)),
+            reply => Ok(reply),
+        }
     }
 
     /// 開始送給主機之後 `attempted` 就是真的。
