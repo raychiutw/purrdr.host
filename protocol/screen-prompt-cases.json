@@ -700,7 +700,9 @@
     "tool_name": "Requesting permission for:",
     "input": {
      "question": "Run this command?",
-     "summary": "date -u"
+     "content": [
+      "date -u"
+     ]
     },
     "options": [
      {
@@ -746,7 +748,10 @@
     "tool_name": "/Users/demo/Projects/fixture-work/sample.txt  +1 -1",
     "input": {
      "question": "shift+tab to auto-approve file edits Accept this file edit?",
-     "summary": "1  -  hello 1  +  hello world"
+     "content": [
+      "1  -  hello",
+      "1  +  hello world"
+     ]
     },
     "options": [
      {
@@ -1628,7 +1633,7 @@
     "tool_name": "Screen",
     "input": {
      "question": "Would you like to run the following command?",
-     "summary": "Environment: local Reason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?",
+     "summary": "Environment: local\nReason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?",
      "content": [
       "$ touch purrdr-approval-test.txt"
      ]

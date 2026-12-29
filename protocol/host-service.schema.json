@@ -4417,7 +4417,7 @@
       "required": ["tool_name", "tool_input_json", "options"]
     },
     "ApprovalCompleteness": {
-      "description": "核准內容的完整程度(raychiutw/purrdr.host#520)。complete:看得到全部(信任資料夾的問題、沒有任何參數的工具也算;內容剛好以「…」結尾但沒有被截短的也算);truncated:preview.text 超過 2,000 字被截短;offscreen:畫面來源的細節有一部分捲到終端機畫面外;missing:主機讀不到要核准什麼(畫面上只有問題,或來源沒帶任何工具輸入)。同時符合多種時只回最需要提醒的一種,優先順序 offscreen > missing > truncated > complete。app 遇到未知的值當作不完整。",
+      "description": "核准內容的完整程度(raychiutw/purrdr.host#520)。只要有任何一行沒讓使用者看到,或無法確定全部看到,就不是 complete。complete:看得到全部(信任資料夾的問題、不認得的工具沒有任何參數也算;內容剛好以「…」結尾但沒有被截短的也算;明訂的例外:Write、Edit、apply_patch 預覽只有檔案路徑、沒有修改內容,仍是 complete,app 對這類請求一律提醒先到電腦上確認);truncated:preview.text 超過 2,000 字被截短,或畫面上有 Agent 收合內容的標示(「… +N lines」「⋯ (N lines hidden)」「… N more lines」,Antigravity 太長的指令結尾的「...」);offscreen:畫面來源的細節有一部分捲到終端機畫面外;missing:主機讀不到要核准什麼,或無法確定讀到了開頭與每一行(畫面上只有問題或標題、找不到提示的開頭、Codex 非指令核准只有理由、信任資料夾抓不到路徑;指令工具沒有指令,寫檔與套用修改沒有任何參數;來源沒帶任何工具輸入)。同時符合多種時只回最需要提醒的一種,優先順序 offscreen > missing > truncated > complete。app 遇到未知的值當作不完整。",
       "type": "string",
       "enum": ["complete", "truncated", "offscreen", "missing"]
     },

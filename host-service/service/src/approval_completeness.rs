@@ -10,13 +10,24 @@ use crate::permission_request::{permission_content, source_permission_content};
 use crate::protocol::ApprovalCompleteness;
 use crate::screen_prompt::{self, Content};
 
+/// 判斷看到的東西;欄位用名字指定,不會傳錯位置。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Findings {
+    /// 內容的開頭在畫面外。
+    pub offscreen: bool,
+    /// 主機讀不到要核准什麼,或無法確定讀到了開頭與每一行。
+    pub missing: bool,
+    /// 有一段被截短或收合。
+    pub truncated: bool,
+}
+
 /// 同時符合多種時只回最需要提醒的一種:offscreen > missing > truncated > complete(schema 的 `ApprovalCompleteness`)。
-pub(crate) fn judge(offscreen: bool, missing: bool, truncated: bool) -> ApprovalCompleteness {
-    if offscreen {
+pub(crate) fn judge(findings: Findings) -> ApprovalCompleteness {
+    if findings.offscreen {
         ApprovalCompleteness::Offscreen
-    } else if missing {
+    } else if findings.missing {
         ApprovalCompleteness::Missing
-    } else if truncated {
+    } else if findings.truncated {
         ApprovalCompleteness::Truncated
     } else {
         ApprovalCompleteness::Complete
