@@ -57,7 +57,11 @@
   - Orca 交給成員的使用者訊息包著一段英文說明與群組紀錄,`own_words` 只留使用者打的那一段,並去掉主機加的那一行指名。格式不符就送全文。
 - 終端機 Agent(`orca/terminals.rs`,#452)的規則:
   - 以 `paneKey`(`tabId:leafId`,兩段都可能是 UUID)識別。它超過推播後台的長度上限,對外的 key 是 `terminal:` 加上由 `paneKey` 算出的固定短值;`paneKey` 只留在 adapter 內,接上時從目前的清單對回。handle 會失效,每次接上都用 `terminal.list` 重找,不存起來。
-  - `terminal.subscribe` 與 `terminal.send` 一律不帶 `viewport`:帶了會改桌面終端機的尺寸,離開後不一定還原。
+  - 尺寸(#521,讀 1.4.326 原始碼):只有 `Control` 在 `terminal.subscribe` 帶 `viewport` 與 `intent: "user"`(解除電腦先前收回的控制),之後用 `terminal.updateViewport`,不帶 `claim`(電腦收回控制後不套用);`terminal.send` 不帶 `viewport`。格數夾在 Orca 收的 20–1024 欄、8–500 列。
+  - Orca 的 `mobileAutoRestoreFitMs` 預設 `null`:手機全部離開或斷線後**不會自己還原**,要到電腦上按還原。所以主機放開前送 `terminal.setDisplayMode desktop`(Orca 用自己記的桌面尺寸還原),解除訂閱後再送 `auto`(還在訂閱時送會立刻又排成手機尺寸;停在 `desktop` 則下一支手機排不了)。不改使用者的 Orca 設定。
+  - 排成手機尺寸的 `paneKey` 記在 `--state-dir` 的 `orca-fitted-terminals.json`,還原成功才拿掉;連上 Orca 時補還原沒有人在看的那些。
+  - 結束的終端機:`agent.list` 仍列出但不帶 `terminalHandle`,不宣告 `terminal`、`send`、`stop`、`answer`;`terminal.list` 的 `connected: false` 直接回 `NotFound`,不訂閱(Orca 要等 10 秒才回)。
+  - 捲動編碼在 `agent_terminal`(來源共用):滑鼠回報開著送滾輪(SGR 或舊式),只在 alternate screen 送方向鍵(`alternate_scroll`),鍵盤的 Page Up/Down 送按鍵,其他不送。
   - 可輸入用 `client.type: "mobile"`,唯讀用 `"desktop"` 而且不可以呼叫 `terminal.send`:手機類型的訂閱就有輸入資格。
   - 同一個終端機、同一種權限共用一條訂閱。Orca 只記最後一條手機訂閱,各開一條時先離開的會帶走別人的輸入資格。
   - 畫面從二進位串流還原,不用 `terminal.read`(會濾掉空行)。二進位與文字 frame 共用加密的計數器,每一則都要解開,否則之後全部解不開。
