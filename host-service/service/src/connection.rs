@@ -24,7 +24,7 @@ use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_
 use crate::agent_requests::AnswerFailure;
 use crate::agent_sessions::{AGENT_SOURCES_CHANGED, Actual, AnswerRefusal, ConnectionSessions, request_key};
 use crate::agent_source::{ActFailure, Action, Outcome};
-use crate::agent_terminal::{TerminalAccess, TerminalInput};
+use crate::agent_terminal::{TerminalAccess, TerminalInput, TerminalScroll};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -167,6 +167,8 @@ const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
 const FEATURE_APPROVAL_COMPLETENESS: &str = "approval_completeness";
 const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
 const FEATURE_AGENT_SOURCES: &str = "agent_sources";
+/// 其他來源的終端機照 app 的格數排,程式處理捲動時捲動也傳得進去(#521)。
+const FEATURE_AGENT_TERMINAL_FIT: &str = "agent_terminal_fit";
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
@@ -1639,7 +1641,10 @@ impl TerminalLane {
                 if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
                     return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
                 }
-                self.herdr_terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
+                match self.terminals.get_mut(&resize.stream_id)? {
+                    OpenTerminal::Herdr(terminal) => terminal.resize(resize.columns, resize.rows).await,
+                    OpenTerminal::Source(terminal) => terminal.resize(cells(resize.columns), cells(resize.rows)),
+                }
                 return None;
             }
             ClientMessage::PaneTerminalScroll(scroll) => {
@@ -1653,9 +1658,16 @@ impl TerminalLane {
                     Some(TerminalScrollSource::Wheel) | None => "wheel",
                     Some(TerminalScrollSource::Unrecognized) => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
                 };
-                self.herdr_terminal(&scroll.stream_id)?
-                    .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
-                    .await;
+                match self.terminals.get_mut(&scroll.stream_id)? {
+                    OpenTerminal::Herdr(terminal) => terminal.scroll(direction, scroll.lines, scroll.column, scroll.row, source).await,
+                    OpenTerminal::Source(terminal) => terminal.scroll(TerminalScroll {
+                        is_up: direction == "up",
+                        lines: cells(scroll.lines),
+                        column: cells(scroll.column),
+                        row: cells(scroll.row),
+                        is_page_key: source == "page_key",
+                    }),
+                }
                 return None;
             }
             ClientMessage::PaneTerminalClose(close) => {
@@ -1873,14 +1885,6 @@ impl TerminalLane {
         self.attached_shells.insert(shell_id, task);
     }
 
-    /// 開著的 herdr Pane 終端機;已關閉、不存在或屬於其他來源時略過那個訊息。
-    fn herdr_terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
-        match self.terminals.get_mut(stream_id)? {
-            OpenTerminal::Herdr(terminal) => Some(terminal),
-            OpenTerminal::Source(_) => None,
-        }
-    }
-
     /// 以子行程執行 herdr;唯讀裝置用 observe(只能看)。
     fn open_terminal(&mut self, request: PaneTerminalOpen, device: &Device) -> ServerMessage {
         let request_id = request.request_id.clone();
@@ -1900,6 +1904,7 @@ impl TerminalLane {
                 request.target.clone(),
                 request_id.clone(),
                 terminal_access(observe),
+                (cells(request.columns), cells(request.rows)),
                 self.terminal_frames.clone(),
             ))
         } else {
@@ -3105,6 +3110,7 @@ impl SharedHandlers {
         }
         if self.agent_sessions.accepts_sources() {
             features.push(FEATURE_AGENT_SOURCES.to_owned());
+            features.push(FEATURE_AGENT_TERMINAL_FIT.to_owned());
         }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));
@@ -3548,4 +3554,9 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
 /// herdr 快照裡目前有 Pane 在跑的 session id(整台主機的 session 清單要排除)。
 fn running_session_ids(snapshot: &HerdrSnapshot) -> std::collections::HashSet<String> {
     snapshot.agents.iter().filter_map(|agent| agent.session_id().map(str::to_owned)).collect()
+}
+
+/// 協定的格數是 i64;負數當 0。
+fn cells(count: i64) -> usize {
+    usize::try_from(count).unwrap_or(0)
 }

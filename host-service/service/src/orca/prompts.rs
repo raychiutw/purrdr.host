@@ -133,7 +133,7 @@ impl Watcher {
             }
         };
         loop {
-            let terminal = self.terminals.attach(&self.calls, self.pane_key.clone(), TerminalAccess::View);
+            let terminal = self.terminals.attach(&self.calls, self.pane_key.clone(), TerminalAccess::View, None);
             if let Ok(Ok(())) = tokio::time::timeout(OPEN_TIMEOUT, terminal.opened()).await {
                 self.follow(&terminal).await;
             }

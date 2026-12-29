@@ -436,7 +436,22 @@ struct Terminal {
     typed: String,
     is_gone: bool,
     viewers: Vec<(String, bool)>,
+    /// 手機訂閱報的尺寸,依訂閱。
+    viewports: BTreeMap<String, (u64, u64)>,
+    /// 排成手機尺寸前的電腦尺寸;`None` 是沒有排過。
+    desktop_size: Option<(u64, u64)>,
+    mode: DisplayMode,
+    is_disconnected: bool,
     reactions: Vec<(String, String)>,
+}
+
+/// 照 Orca 1.4.326 的顯示模式:`Held` 是電腦收回控制之後,手機要明確打開才解除。
+#[derive(Default, Clone, Copy, PartialEq)]
+enum DisplayMode {
+    #[default]
+    Auto,
+    Desktop,
+    Held,
 }
 
 #[derive(Clone)]
@@ -453,14 +468,30 @@ impl Terminal {
         self.happened.push(Happened::Resized);
     }
 
-    fn obey_viewport(&mut self, params: &Value) {
-        if let (Some(columns), Some(rows)) = (params["viewport"]["cols"].as_u64(), params["viewport"]["rows"].as_u64()) {
-            self.resize((columns, rows));
+    fn shown_mode(&self) -> &'static str {
+        if self.mode == DisplayMode::Auto { "auto" } else { "desktop" }
+    }
+
+    fn fit(&mut self, size: (u64, u64)) {
+        self.desktop_size.get_or_insert(self.size);
+        self.resize(size);
+    }
+
+    fn give_back(&mut self) {
+        if let Some(size) = self.desktop_size.take() {
+            self.resize(size);
+        }
+    }
+
+    fn refit(&mut self) {
+        let viewport = self.viewports.values().next_back().copied();
+        if let (None, Some(viewport)) = (self.desktop_size, viewport) {
+            self.fit(viewport);
         }
     }
 
     fn snapshot(&self, stream: u32, kind: &str) -> Vec<Sent> {
-        let meta = json!({ "kind": kind, "cols": self.size.0, "rows": self.size.1, "displayMode": "auto", "seq": self.printed.len(),
+        let meta = json!({ "kind": kind, "cols": self.size.0, "rows": self.size.1, "displayMode": self.shown_mode(), "seq": self.printed.len(),
             "truncated": false, "truncatedByByteBudget": false });
         let chunks = self.printed.as_bytes().chunks(48 * 1024);
         let mut frames = vec![frame(stream, 2, meta.to_string().as_bytes())];
@@ -473,6 +504,10 @@ impl Terminal {
 enum Sent {
     Event(Value),
     Binary(Vec<u8>),
+}
+
+fn viewport(params: &Value) -> Option<(u64, u64)> {
+    params["viewport"]["cols"].as_u64().zip(params["viewport"]["rows"].as_u64())
 }
 
 fn drawn(screen: &str) -> String {
@@ -684,7 +719,7 @@ impl Subscribed {
                     match happened {
                         Happened::Printed(text) => sent.extend(text.as_bytes().chunks(48 * 1024).map(|chunk| frame(*stream, 1, chunk))),
                         Happened::Resized => {
-                            let resized = json!({ "cols": terminal.size.0, "rows": terminal.size.1, "displayMode": "auto", "reason": "resize" });
+                            let resized = json!({ "cols": terminal.size.0, "rows": terminal.size.1, "displayMode": terminal.shown_mode(), "reason": "resize" });
                             sent.push(frame(*stream, 5, resized.to_string().as_bytes()));
                         }
                         Happened::Restreamed => sent.extend(terminal.snapshot(*stream, "resized")),
@@ -888,7 +923,7 @@ impl FakeOrca {
         self.add_row(json!({
             "orcaSessionId": root, "kind": "terminal", "agent": "codex", "state": "working",
             "worktreeId": "00000000-0000-4000-8000-0000000000aa::/Users/demo/Projects/seed-list", "workspace": "seed-list", "hostId": "local",
-            "paneKey": pane_key, "title": "終端機", "lastAssistantMessage": null, "updatedAt": 1_767_225_600_000_u64,
+            "paneKey": pane_key, "terminalHandle": "term_1", "title": "終端機", "lastAssistantMessage": null, "updatedAt": 1_767_225_600_000_u64,
         }));
         self.change_chats(|chats| {
             chats.terminals.insert(
@@ -1055,6 +1090,10 @@ impl FakeOrca {
     /// Orca 重啟後,同一個終端機換了 handle。
     pub fn renew_handle(&self, pane_key: &str, handle: &str) {
         self.change_terminal(pane_key, |terminal| terminal.handle = handle.to_owned());
+        self.change_chats(|chats| {
+            let row = chats.rows.iter_mut().find(|row| row["paneKey"] == pane_key).unwrap();
+            row["terminalHandle"] = json!(handle);
+        });
     }
 
     /// Orca 結束現有的訂閱,終端機還在。
@@ -1075,6 +1114,28 @@ impl FakeOrca {
         let chats = self.shared.chats.lock().unwrap();
         let viewers = &chats.terminals[pane_key].viewers;
         (viewers.len(), viewers.iter().filter(|(_, is_mobile)| *is_mobile).count())
+    }
+
+    /// 使用者在電腦上收回控制:尺寸還原,手機之後的調整不再生效。
+    pub fn take_back(&self, pane_key: &str) {
+        self.change_terminal(pane_key, |terminal| {
+            terminal.mode = DisplayMode::Held;
+            terminal.give_back();
+            terminal.happened.push(Happened::Resized);
+        });
+    }
+
+    /// 終端機的行程結束了:`terminal.list` 說沒有連著。
+    pub fn disconnect_terminal(&self, pane_key: &str) {
+        self.change_terminal(pane_key, |terminal| terminal.is_disconnected = true);
+    }
+
+    /// 1.4.324 起 `agent.list` 只在終端機活著時帶 `terminalHandle`。
+    pub fn drop_terminal_handle(&self, pane_key: &str) {
+        self.change_chats(|chats| {
+            let row = chats.rows.iter_mut().find(|row| row["paneKey"] == pane_key).unwrap();
+            row.as_object_mut().unwrap().remove("terminalHandle");
+        });
     }
 
     pub fn close_chat(&self, root: &str) {
@@ -1407,7 +1468,8 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
         "terminal.list" => {
             let terminals = chats.terminals.iter().filter(|(_, terminal)| !terminal.is_gone).map(|(pane_key, terminal)| {
                 let (tab, leaf) = pane_key.split_once(':').unwrap();
-                json!({ "handle": terminal.handle, "ptyId": "pty", "tabId": tab, "leafId": leaf, "title": "終端機", "connected": true, "writable": true })
+                let connected = !terminal.is_disconnected;
+                json!({ "handle": terminal.handle, "ptyId": connected.then_some("pty"), "tabId": tab, "leafId": leaf, "title": "終端機", "connected": connected, "writable": connected })
             });
             Ok(json!({ "terminals": terminals.collect::<Vec<_>>(), "totalCount": chats.terminals.len(), "truncated": false }))
         }
@@ -1416,9 +1478,19 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             let handle = params["terminal"].as_str().unwrap().to_owned();
             let is_wanted = |(_, terminal): &(&String, &mut Terminal)| terminal.handle == handle && !terminal.is_gone;
             let (pane_key, terminal) = chats.terminals.iter_mut().find(is_wanted).ok_or("terminal_handle_stale")?;
-            terminal.obey_viewport(params);
+            assert!(!terminal.is_disconnected, "結束的終端機訂閱要 10 秒才回,主機不該訂閱");
             let is_mobile = params["client"]["type"] == "mobile";
             let subscription = format!("{handle}:{}", params["client"]["id"].as_str().unwrap());
+            if let Some(size) = viewport(params) {
+                assert!(is_mobile, "只有手機的訂閱報尺寸:{params}");
+                if params["intent"] == "user" && terminal.mode == DisplayMode::Held {
+                    terminal.mode = DisplayMode::Auto;
+                }
+                terminal.viewports.insert(subscription.clone(), size);
+                if terminal.mode == DisplayMode::Auto {
+                    terminal.fit(size);
+                }
+            }
             terminal.viewers.push((subscription.clone(), is_mobile));
             let stream = 1 + subscriptions.len() as u32 + shared.received.lock().unwrap().len() as u32;
             let subscribed = Subscribed::Terminal {
@@ -1432,6 +1504,45 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             let size = terminal.size;
             subscriptions.insert(id, subscribed);
             Ok(json!({ "type": "subscribed", "streamId": stream, "lines": [], "truncated": false, "cols": size.0, "rows": size.1, "displayMode": "auto" }))
+        }
+        "terminal.updateViewport" => {
+            let handle = params["terminal"].as_str().unwrap();
+            assert_eq!(params["client"]["type"], "mobile", "{params}");
+            let size = viewport(params).unwrap();
+            assert!((20..=1024).contains(&size.0) && (8..=500).contains(&size.1), "{params}");
+            let terminal = chats
+                .terminals
+                .values_mut()
+                .find(|terminal| terminal.handle == handle)
+                .ok_or("terminal_handle_stale")?;
+            let Some(subscription) = terminal.viewers.iter().find(|(_, is_mobile)| *is_mobile).map(|(id, _)| id.clone()) else {
+                return Ok(json!({ "updated": false, "applied": false }));
+            };
+            terminal.viewports.insert(subscription, size);
+            let applies = terminal.mode == DisplayMode::Auto;
+            if applies {
+                terminal.fit(size);
+            }
+            shared.chats_changed.send_replace(());
+            Ok(json!({ "updated": true, "applied": applies }))
+        }
+        "terminal.setDisplayMode" => {
+            let handle = params["terminal"].as_str().unwrap();
+            let terminal = chats
+                .terminals
+                .values_mut()
+                .find(|terminal| terminal.handle == handle)
+                .ok_or("terminal_handle_stale")?;
+            if params["mode"] == "desktop" {
+                terminal.mode = DisplayMode::Desktop;
+                terminal.give_back();
+            } else {
+                terminal.mode = DisplayMode::Auto;
+                terminal.refit();
+            }
+            terminal.happened.push(Happened::Resized);
+            shared.chats_changed.send_replace(());
+            Ok(json!({ "mode": params["mode"] }))
         }
         "terminal.unsubscribe" => {
             let request = params["requestId"].as_str().unwrap();
@@ -1452,7 +1563,6 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             if params["client"]["type"] != "mobile" || !has_right {
                 return Err("runtime_error");
             }
-            terminal.obey_viewport(params);
             let text = params["text"].as_str().unwrap();
             terminal.typed.push_str(text);
             let reaction = terminal.reactions.iter().find(|(typed, _)| typed == text).map(|(_, screen)| screen.clone());
@@ -1472,6 +1582,8 @@ impl Chats {
         if let Subscribed::Terminal { pane_key, subscription, .. } = subscribed {
             let viewers = &mut self.terminals.get_mut(pane_key).unwrap().viewers;
             viewers.retain(|(known, _)| known != subscription);
+            // 手機全部離開後尺寸不還原:Orca 的 `mobileAutoRestoreFitMs` 預設是 null。
+            self.terminals.get_mut(pane_key).unwrap().viewports.remove(subscription);
         }
     }
 }

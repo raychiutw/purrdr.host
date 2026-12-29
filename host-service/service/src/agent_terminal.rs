@@ -1,6 +1,8 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::body::Bytes;
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
@@ -11,12 +13,33 @@ use crate::terminal_model::{Replay, TerminalModel};
 const KEPT_UPDATES: usize = 64;
 const MAXIMUM_UPDATE_BYTES: usize = 64 * 1024;
 const WAITING_TEXTS: usize = 16;
+/// 一次捲動最多送幾格滾輪。
+const MAXIMUM_SCROLL_LINES: usize = 100;
+/// 舊式滑鼠回報一個座標只有一個 byte;超過就要不是 ASCII,當文字送會變樣。
+const MAXIMUM_BYTE_COORDINATE: usize = 94;
 /// 清掉先前的捲動範圍與輸入模式;`screen_frame` 只會打開目前有的模式。
 const RESET_MODES: &[u8] = b"\x1b[r\x1b[?6l\x1b[?7h\x1b[?1;1000;1002;1003;1004;1005;1006;1007;2004l\x1b>\x1b[<99u";
 
 pub trait AgentTerminals: Send + Sync {
     /// `target.conversation` 是 `None` 時不核對對話。
-    fn attach(&self, target: ActTarget, access: TerminalAccess) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>>;
+    /// `size` 是在看的人要的格數(欄、列),只有 `Control` 算數;沒給就不動終端機的尺寸。
+    fn attach(&self, target: ActTarget, access: TerminalAccess, size: Option<(usize, usize)>) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>>;
+
+    /// 把為了在看的人改過的尺寸還原;主機服務結束前呼叫,做完才回來。
+    fn restore_sizes(&self) -> BoxFuture<'static, ()> {
+        std::future::ready(()).boxed()
+    }
+}
+
+/// app 在終端機畫面上的一次捲動;`column`、`row` 從 0 起算。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalScroll {
+    pub is_up: bool,
+    pub lines: usize,
+    pub column: usize,
+    pub row: usize,
+    /// 來自實體鍵盤的 Page Up/Down。
+    pub is_page_key: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,6 +81,10 @@ pub struct TerminalScreen {
     model: Mutex<TerminalModel>,
     updates: broadcast::Sender<Update>,
     phase: watch::Sender<Phase>,
+    /// 在看的人要的格數,依最後要求的先後。
+    seats: Mutex<Vec<(u64, (usize, usize))>>,
+    next_seat: AtomicU64,
+    wanted: watch::Sender<Option<(usize, usize)>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,6 +100,9 @@ impl Default for TerminalScreen {
             model: Mutex::new(TerminalModel::clamped(80, 24)),
             updates: broadcast::channel(KEPT_UPDATES).0,
             phase: watch::channel(Phase::Opening).0,
+            seats: Mutex::default(),
+            next_seat: AtomicU64::new(0),
+            wanted: watch::channel(None).0,
         }
     }
 }
@@ -107,6 +137,19 @@ impl TerminalScreen {
         let mut model = self.model();
         model.resize(columns, rows);
         let _ = self.updates.send(Update::Redrawn);
+    }
+
+    /// 來源要把終端機排成的格數:最後要求的人決定,他離開就退回上一個;沒有人要時是 `None`。
+    pub fn wanted_size(&self) -> watch::Receiver<Option<(usize, usize)>> {
+        self.wanted.subscribe()
+    }
+
+    fn seat(&self, id: u64, size: Option<(usize, usize)>) {
+        let mut seats = self.seats.lock().unwrap_or_else(PoisonError::into_inner);
+        seats.retain(|(seated, _)| *seated != id);
+        seats.extend(size.map(|size| (id, size)));
+        let latest = seats.last().map(|(_, size)| *size);
+        self.wanted.send_if_modified(|wanted| std::mem::replace(wanted, latest) != latest);
     }
 
     pub fn end(&self, end: TerminalEnd) {
@@ -156,6 +199,19 @@ pub struct AttachedTerminal {
     screen: Arc<TerminalScreen>,
     writer: TerminalWriter,
     access: TerminalAccess,
+    seat: Arc<Seat>,
+}
+
+/// 一個在看的人要的格數;放開時拿掉。
+struct Seat {
+    screen: Arc<TerminalScreen>,
+    id: u64,
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.screen.seat(self.id, None);
+    }
 }
 
 pub(crate) struct ScreenView {
@@ -173,7 +229,40 @@ pub(crate) struct TerminalFrame {
 
 impl AttachedTerminal {
     pub fn new(screen: Arc<TerminalScreen>, writer: TerminalWriter, access: TerminalAccess) -> Self {
-        AttachedTerminal { screen, writer, access }
+        let id = screen.next_seat.fetch_add(1, Ordering::Relaxed);
+        let seat = Arc::new(Seat { screen: screen.clone(), id });
+        AttachedTerminal { screen, writer, access, seat }
+    }
+
+    /// 要終端機排成這個格數;只看的人不算。
+    pub fn fit(&self, columns: usize, rows: usize) {
+        if self.access == TerminalAccess::Control {
+            self.screen.seat(self.seat.id, Some((columns, rows)));
+        }
+    }
+
+    /// 程式自己處理捲動(alternate screen 或開了滑鼠回報)時送滾輪或按鍵進去;其他情況由 app 自己捲。
+    pub(crate) async fn scroll(&self, scroll: TerminalScroll) -> ActResult {
+        self.opened().await?;
+        let modes = self.screen.model().input_modes();
+        let has_mouse = modes.mouse_mode != "none";
+        if !has_mouse && !modes.alt_screen {
+            return Ok(Outcome::Accepted);
+        }
+        let times = scroll.lines.clamp(1, MAXIMUM_SCROLL_LINES);
+        if scroll.is_page_key {
+            let key = if scroll.is_up { "pageup" } else { "pagedown" };
+            return self.write(TerminalInput::Keys(vec![key.to_owned()])).await;
+        }
+        if has_mouse {
+            let report = wheel_report(modes.mouse_encoding, scroll);
+            return self.write(TerminalInput::Text(report.repeat(times))).await;
+        }
+        if !modes.alternate_scroll {
+            return Ok(Outcome::Accepted);
+        }
+        let key = if scroll.is_up { "up" } else { "down" };
+        self.write(TerminalInput::Keys(vec![key.to_owned(); times])).await
     }
 
     pub(crate) async fn opened(&self) -> Result<(), ActFailure> {
@@ -258,6 +347,16 @@ impl TerminalChanges {
             end = ended(&mut self.phase) => Err(end),
         }
     }
+}
+
+fn wheel_report(encoding: &str, scroll: TerminalScroll) -> String {
+    let button: u8 = if scroll.is_up { 64 } else { 65 };
+    let (column, row) = (scroll.column.saturating_add(1), scroll.row.saturating_add(1));
+    if encoding == "sgr" {
+        return format!("\x1b[<{button};{column};{row}M");
+    }
+    let byte = |value: usize| char::from(32 + value.min(MAXIMUM_BYTE_COORDINATE) as u8);
+    format!("\x1b[M{}{}{}", char::from(32 + button), byte(column), byte(row))
 }
 
 async fn ended(phase: &mut watch::Receiver<Phase>) -> TerminalEnd {
