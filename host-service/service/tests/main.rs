@@ -21,6 +21,7 @@ mod antigravity_hooks;
 mod antigravity_question;
 mod antigravity_usage;
 mod app_key_hash;
+mod approval_completeness_cases;
 mod approval_preview_cases;
 mod attention;
 mod attention_push;

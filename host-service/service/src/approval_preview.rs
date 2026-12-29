@@ -11,14 +11,17 @@
 //!   預覽退回一般規則。
 //! - 工作目錄:輸入有非空的 `command` 或 `CommandLine` 時,取非空字串的 `cwd`(Codex 的 shell 指令)。
 //! - 文字超過 2,000 字(以字素計)截斷並加「…」。
+//! - 同時回內容的完整程度(見 [`crate::approval_completeness`]):截短以實際字數為準,不看結尾有沒有「…」;
+//!   輸入是空的或 `null`、或看不懂又排不出任何東西,是主機讀不到要核准什麼。
 //!
 //! 純函式;共用案例在 `protocol/approval-preview-cases.json`。
 
 use serde_json::{Map, Value, json};
 
 use crate::agent_kind::PATCH_APPROVAL_TOOLS;
+use crate::approval_completeness::judge;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
-use crate::protocol::{ApprovalPreview, ApprovalPreviewKind, StructuredReadingState};
+use crate::protocol::{ApprovalCompleteness, ApprovalPreview, ApprovalPreviewKind, StructuredReadingState};
 use crate::transcript_json::truncated;
 
 /// 預覽最多幾個字。
@@ -41,8 +44,34 @@ fn command_fields() -> impl Iterator<Item = &'static str> {
         .map(|(field, _)| *field)
 }
 
-/// 工具輸入的核准預覽。
-pub fn preview(tool_name: &str, tool_input_json: &str) -> ApprovalPreview {
+/// 工具輸入的核准預覽與內容的完整程度。
+pub(crate) fn preview(tool_name: &str, tool_input_json: &str) -> (ApprovalPreview, ApprovalCompleteness) {
+    capped(tool_input_json, full_preview(tool_name, tool_input_json))
+}
+
+/// 其他來源核准的預覽:內容可能是來源寫給人看的文字,不是工具的參數,照原文顯示。
+pub(crate) fn preview_from_source(tool_name: &str, asked: &str) -> (ApprovalPreview, ApprovalCompleteness) {
+    if serde_json::from_str::<Map<String, Value>>(asked).is_ok() {
+        preview(tool_name, asked)
+    } else {
+        capped(asked, general(asked))
+    }
+}
+
+/// 截到上限並判斷完整程度。
+fn capped(input: &str, mut preview: ApprovalPreview) -> (ApprovalPreview, ApprovalCompleteness) {
+    let is_unreadable = preview.state == StructuredReadingState::Unknown && preview.text.is_none();
+    let missing = input.is_empty() || input == "null" || is_unreadable;
+    let mut is_truncated = false;
+    if let Some(text) = &mut preview.text {
+        let shown = truncated(text, PREVIEW_LIMIT);
+        is_truncated = shown != *text;
+        *text = shown;
+    }
+    (preview, judge(false, missing, is_truncated))
+}
+
+fn full_preview(tool_name: &str, tool_input_json: &str) -> ApprovalPreview {
     let patch_agent = PATCH_APPROVAL_TOOLS.iter().find(|(_, tool)| *tool == tool_name).map(|(agent, _)| *agent);
     let Some(agent) = patch_agent else {
         return general(tool_input_json);
@@ -56,25 +85,16 @@ pub fn preview(tool_name: &str, tool_input_json: &str) -> ApprovalPreview {
     fallback
 }
 
-/// 其他來源核准的預覽:內容可能是來源寫給人看的文字,不是工具的參數,照原文顯示。
-pub fn preview_from_source(tool_name: &str, asked: &str) -> ApprovalPreview {
-    if serde_json::from_str::<Map<String, Value>>(asked).is_ok() {
-        preview(tool_name, asked)
-    } else {
-        general(asked)
-    }
-}
-
 /// 共用案例(`protocol/approval-preview-cases.json`)比對用:回主機會多帶的 `preview`。
 pub fn describe(tool_name: &str, tool_input_json: &str) -> Value {
-    json!(preview(tool_name, tool_input_json))
+    json!(preview(tool_name, tool_input_json).0)
 }
 
 fn found(kind: ApprovalPreviewKind, text: &str, working_directory: Option<String>) -> ApprovalPreview {
     ApprovalPreview {
         state: StructuredReadingState::Found,
         kind: Some(kind),
-        text: Some(truncated(text, PREVIEW_LIMIT)),
+        text: Some(text.to_owned()),
         working_directory,
     }
 }

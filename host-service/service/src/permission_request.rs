@@ -8,13 +8,31 @@ use serde_json::{Value, json};
 use crate::agent_requests::{Content, Seed};
 use crate::approval_preview;
 use crate::claude_hook::input_digest;
-use crate::protocol::{AgentRequestKind, PermissionContent, PermissionDecision, PermissionOption};
+use crate::protocol::{AgentRequestKind, ApprovalCompleteness, ApprovalPreview, PermissionContent, PermissionDecision, PermissionOption};
 
-/// 權限請求的內容:帶主機排好的核准預覽(#349)。
+/// 權限請求的內容:帶主機排好的核准預覽(#349)與完整程度(#520)。
 pub(crate) fn permission_content(tool_name: &str, tool_input_json: String, options: Vec<PermissionOption>) -> PermissionContent {
+    let previewed = approval_preview::preview(tool_name, &tool_input_json);
+    previewed_content(tool_name, tool_input_json, options, previewed)
+}
+
+/// 其他 Agent 來源的權限請求:內容可能是寫給人看的文字,不是工具的參數。
+pub(crate) fn source_permission_content(tool_name: &str, asked: String, options: Vec<PermissionOption>) -> PermissionContent {
+    let previewed = approval_preview::preview_from_source(tool_name, &asked);
+    previewed_content(tool_name, asked, options, previewed)
+}
+
+fn previewed_content(
+    tool_name: &str,
+    tool_input_json: String,
+    options: Vec<PermissionOption>,
+    (preview, completeness): (ApprovalPreview, ApprovalCompleteness),
+) -> PermissionContent {
     PermissionContent {
         tool_name: tool_name.to_owned(),
-        preview: Some(approval_preview::preview(tool_name, &tool_input_json)),
+        preview: Some(preview),
+        completeness: Some(completeness),
+        screen_details: None,
         tool_input_json,
         options,
     }

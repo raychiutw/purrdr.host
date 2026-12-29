@@ -13,7 +13,10 @@
 use serde_json::json;
 
 use crate::agent_kind::{AgentKind, ScreenAnswers};
-use crate::protocol::{PermissionContent, PermissionOption, PermissionOptionSemantic, Question, QuestionContent, QuestionOption};
+use crate::approval_completeness;
+use crate::protocol::{
+    ApprovalCompleteness, ApprovalScreenDetails, PermissionContent, PermissionOption, PermissionOptionSemantic, Question, QuestionContent, QuestionOption,
+};
 
 /// 畫面上的一個選項,加上主機送鍵時要用的東西(不進協定)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,7 +283,7 @@ fn build(prompt: &Prompt, agent: Option<AgentKind>) -> Interpretation {
             .and_then(|details| details.title.clone())
             .or_else(|| prompt.question.clone()),
         text: prompt.text(),
-        is_complete: !prompt.details_offscreen && (!is_permission || prompt.kind == Kind::Trust || prompt.details.is_some()),
+        is_complete: prompt.completeness(is_permission) == ApprovalCompleteness::Complete,
     }
 }
 
@@ -322,6 +325,8 @@ fn permission_content(prompt: &Prompt, options: &[ScreenOption]) -> PermissionCo
             .collect(),
         // 畫面來源的請求不帶預覽:tool_input_json 是主機依畫面整理的欄位(question、summary、content、note),不是工具輸入。
         preview: None,
+        completeness: Some(prompt.completeness(true)),
+        screen_details: prompt.screen_details(),
     }
 }
 
@@ -502,6 +507,25 @@ struct Prompt {
 }
 
 impl Prompt {
+    /// 畫面上看得到的是不是全部。提問只看有沒有捲出畫面;權限提示(資料夾信任除外,問題就是全部內容)還要讀得到細節。
+    fn completeness(&self, is_permission: bool) -> ApprovalCompleteness {
+        let missing = is_permission && self.kind != Kind::Trust && self.details.is_none();
+        approval_completeness::judge(self.details_offscreen, missing, false)
+    }
+
+    /// 給 app 顯示的畫面內容;一項都沒有就不帶。
+    fn screen_details(&self) -> Option<ApprovalScreenDetails> {
+        let details = self.details.clone().unwrap_or_default();
+        let shown = ApprovalScreenDetails {
+            question: self.question.clone(),
+            summary: details.summary,
+            content: Some(details.content.join("\n")).filter(|content| !content.is_empty()),
+            note: details.note,
+        };
+        let is_empty = shown.question.is_none() && shown.summary.is_none() && shown.content.is_none() && shown.note.is_none();
+        (!is_empty).then_some(shown)
+    }
+
     fn is_multi_select(&self) -> bool {
         self.options.iter().any(|option| option.checked.is_some())
     }

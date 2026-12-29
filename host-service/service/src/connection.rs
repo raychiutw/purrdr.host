@@ -163,6 +163,8 @@ const FEATURE_TOOL_DISPLAY_NAME: &str = "tool_display_name";
 const FEATURE_MODEL_DISPLAY: &str = "model_display";
 const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
 const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
+/// agent_requests 的 permission 多帶 completeness 與畫面來源的 screen_details(#520)。
+const FEATURE_APPROVAL_COMPLETENESS: &str = "approval_completeness";
 const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
 const FEATURE_AGENT_SOURCES: &str = "agent_sources";
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
@@ -3085,6 +3087,7 @@ impl SharedHandlers {
             FEATURE_TITLE_IS_DEFAULT.to_owned(),
             // agent_requests 的 permission 多帶主機排好的 preview(#349)。
             FEATURE_APPROVAL_PREVIEW.to_owned(),
+            FEATURE_APPROVAL_COMPLETENESS.to_owned(),
             // pane.terminal.closed 的 code(#350):結束原因由主機分類,認不得的是 unknown 並記診斷。
             FEATURE_PANE_TERMINAL_CLOSE_CODES.to_owned(),
             FEATURE_SESSIONS_LIST_ALL.to_owned(),

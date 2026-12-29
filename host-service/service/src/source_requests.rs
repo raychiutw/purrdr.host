@@ -5,11 +5,10 @@ use tokio::sync::broadcast;
 
 use crate::agent_requests::{Change, now_seconds};
 use crate::agent_source::{ActTarget, Action, Answer, Outcome, QuestionReply, RequestContent, SourceOption, SourceQuestion, SourceRequest, SourceSession};
-use crate::approval_preview;
-use crate::permission_request::MAX_DENY_MESSAGE_CHARS;
+use crate::permission_request::{MAX_DENY_MESSAGE_CHARS, source_permission_content};
 use crate::protocol::{
-    AgentRequest, AgentRequestKind, AgentRequestOutcome, AgentRequestSource, PermissionAnswer, PermissionContent, PermissionDecision, PermissionOption,
-    Question, QuestionAction, QuestionActualAnswer, QuestionAnswer, QuestionContent, QuestionOption,
+    AgentRequest, AgentRequestKind, AgentRequestOutcome, AgentRequestSource, PermissionAnswer, PermissionDecision, PermissionOption, Question, QuestionAction,
+    QuestionActualAnswer, QuestionAnswer, QuestionContent, QuestionOption,
 };
 use crate::random_key::random_key;
 
@@ -159,12 +158,8 @@ impl Asked {
                 tool_input_json,
                 options,
             } => {
-                let content = PermissionContent {
-                    preview: Some(approval_preview::preview_from_source(tool_name, tool_input_json)),
-                    tool_name: tool_name.clone(),
-                    tool_input_json: tool_input_json.clone(),
-                    options: options.iter().zip(0..).map(shown_option).collect(),
-                };
+                let options = options.iter().zip(0..).map(shown_option).collect();
+                let content = source_permission_content(tool_name, tool_input_json.clone(), options);
                 (AgentRequestKind::Permission, Some(content), None)
             }
             RequestContent::Question { questions } => {

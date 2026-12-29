@@ -31,6 +31,7 @@ mod antigravity_question;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;
 pub mod antigravity_usage;
+pub mod approval_completeness;
 pub mod approval_preview;
 mod atomic_file;
 pub mod attention;
