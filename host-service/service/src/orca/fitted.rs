@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,8 @@ pub(super) type Size = (usize, usize);
 
 /// 紀錄最多記幾個要過的尺寸。
 const MAXIMUM_SIZES: usize = 16;
+/// 寫檔失敗後、再試之前等多久;只有 Windows 的檔案占用需要等。
+const PAUSE: Duration = Duration::from_millis(if cfg!(windows) { 50 } else { 0 });
 
 /// Orca 說終端機現在是什麼樣子。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,30 +42,37 @@ pub(super) struct Debt {
     last: Option<Report>,
 }
 
+/// 我們對終端機現在這個尺寸知道什麼。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Settlement {
-    /// 換回電腦尺寸(desktop),解除訂閱後改回 auto。
-    Restore,
-    /// 尺寸已經是電腦的,只要改回 auto。
-    Unpin,
-    /// 沒有欠什麼,紀錄可以刪。
-    Nothing,
+pub(super) enum Standing {
+    /// 確認是我們排的:換回電腦尺寸(desktop),解除訂閱後改回 auto。
+    Ours,
+    /// 確認尺寸已經是電腦的,只差我們停在 desktop 沒改回 auto。
+    Pinned,
+    /// 確認是別人的(電腦收回控制、其他手機選了尺寸):什麼都不送,紀錄可以刪。
+    Theirs,
+    /// 不知道:先唯讀看一眼再決定;看不到就留著紀錄,什麼都不送。
+    Unknown,
 }
 
-/// 一筆紀錄加上 Orca 最近一次回報,現在該做什麼。
-pub(super) fn settle(debt: &Debt) -> Settlement {
-    let is_waiting = debt.unconfirmed.is_some();
+/// 串流最近的回報說的。
+pub(super) fn standing(debt: &Debt) -> Standing {
     match debt.last {
-        // 不知道現在的樣子:照欠的還。
-        None => Settlement::Restore,
-        Some(report) if report.is_desktop => match (debt.pinned, is_waiting) {
-            (false, _) => Settlement::Nothing,
-            (true, false) => Settlement::Unpin,
-            // 叫它回 auto 排手機尺寸的途中:之後可能又變成手機尺寸。
-            (true, true) => Settlement::Restore,
-        },
-        Some(report) if is_waiting || debt.sizes.contains(&report.size) => Settlement::Restore,
-        Some(_) => Settlement::Nothing,
+        // 沒看到,或要了新尺寸還沒看到結果:串流裡的可能是舊的。
+        Some(report) if debt.unconfirmed.is_none() => classify(debt, report),
+        _ => Standing::Unknown,
+    }
+}
+
+/// 這個回報是現況時,它是誰的。
+fn classify(debt: &Debt, report: Report) -> Standing {
+    match report.is_desktop {
+        true if debt.pinned => Standing::Pinned,
+        true => Standing::Theirs,
+        false if debt.sizes.contains(&report.size) => Standing::Ours,
+        // 要的可能還沒套用,不能當成別人選的。
+        false if debt.unconfirmed.is_some() => Standing::Unknown,
+        false => Standing::Theirs,
     }
 }
 
@@ -82,9 +92,23 @@ impl Debt {
         self.last = None;
     }
 
+    /// 串流斷了:之前的回報可能過時。
+    pub fn lost_sight(&mut self) {
+        self.last = None;
+    }
+
+    /// 剛看到的終端機現況(不是串流裡可能過時的回報)。
+    pub fn looked(&mut self, report: Report) -> Standing {
+        self.observe(report);
+        // 現在是手機顯示:我們停的 desktop 已經不在了。
+        self.pinned &= report.is_desktop;
+        classify(self, report)
+    }
+
     pub fn observe(&mut self, report: Report) {
         if !report.is_desktop && self.unconfirmed == Some(report.size) {
             self.unconfirmed = None;
+            self.pinned = false;
         }
         self.last = Some(report);
     }
@@ -117,6 +141,8 @@ impl Debt {
 pub(super) struct Fitted {
     path: PathBuf,
     log: ServiceLog,
+    /// 讀不了的舊紀錄挪不開時不寫,免得蓋掉。
+    can_save: bool,
     panes: Arc<Mutex<BTreeMap<String, Debt>>>,
 }
 
@@ -127,13 +153,24 @@ impl Fitted {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(error) => Err(error.to_string()),
         };
+        let mut can_save = true;
         let panes = panes.unwrap_or_else(|error| {
-            log.record(&format!("orca: cannot read {}; terminals left at phone size stay so: {error}", path.display()));
+            let mut kept = path.clone().into_os_string();
+            kept.push(".corrupt");
+            let moved = retried(PAUSE, || std::fs::rename(&path, &kept));
+            can_save = moved.is_ok();
+            log.record(&format!(
+                "orca: cannot read {}; terminals left at phone size stay so; kept as {}: {}: {error}",
+                path.display(),
+                kept.to_string_lossy(),
+                moved.map_or_else(|error| format!("no ({error})"), |()| "yes".to_owned()),
+            ));
             BTreeMap::new()
         });
         Fitted {
             path,
             log,
+            can_save,
             panes: Arc::new(Mutex::new(panes)),
         }
     }
@@ -184,9 +221,12 @@ impl Fitted {
     }
 
     fn save(&self, panes: &BTreeMap<String, Debt>) {
+        if !self.can_save {
+            return;
+        }
         let written = serde_json::to_vec(panes)
             .map_err(|error| error.to_string())
-            .and_then(|contents| crate::atomic_file::write_atomically(&self.path, &contents).map_err(|error| error.to_string()));
+            .and_then(|contents| retried(PAUSE, || crate::atomic_file::write_atomically(&self.path, &contents)).map_err(|error| error.to_string()));
         if let Err(error) = written {
             self.log.record(&format!(
                 "orca: cannot save {}; terminals may stay at phone size after a restart: {error}",
@@ -194,6 +234,14 @@ impl Fitted {
             ));
         }
     }
+}
+
+/// 換檔時檔案被別人開著(Windows)會失敗;等一下再試一次。
+fn retried(pause: std::time::Duration, mut write: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    write().or_else(|_| {
+        std::thread::sleep(pause);
+        write()
+    })
 }
 
 #[cfg(test)]
@@ -223,48 +271,140 @@ mod tests {
         debt
     }
 
+    const ROTATED: Size = (30, 10);
+    const OTHER: Size = (77, 20);
+    const COMPUTER: Report = Report {
+        is_desktop: true,
+        size: (40, 6),
+    };
+
+    fn phone(size: Size) -> Report {
+        Report { is_desktop: false, size }
+    }
+
+    fn situations() -> [(&'static str, Debt); 6] {
+        let taken_back = seeing(fitted(), true, COMPUTER.size);
+        let other_phone = seeing(fitted(), false, OTHER);
+        let restarted = serde_json::from_slice(&serde_json::to_vec(&fitted()).unwrap()).unwrap();
+        [
+            ("是我們的", fitted()),
+            ("電腦收回了", taken_back),
+            ("別的手機選了", other_phone),
+            ("我們停在 desktop", seeing(pinned(), true, COMPUTER.size)),
+            ("要了還沒回報", asked()),
+            ("重啟後", restarted),
+        ]
+    }
+
+    type Event = fn(&mut Debt);
+
+    const EVENTS: [(&str, Event); 9] = [
+        ("旋轉有套用", |debt| {
+            debt.ask(ROTATED);
+            debt.observe(phone(ROTATED));
+        }),
+        ("旋轉沒套用", |debt| {
+            debt.ask(ROTATED);
+            debt.refused(ROTATED);
+        }),
+        ("旋轉出錯", |debt| debt.ask(ROTATED)),
+        ("離開", |_| {}),
+        ("重接後畫面到之前就取消", |debt| debt.ask(PHONE)),
+        ("重接時電腦持有", |debt| {
+            debt.ask(PHONE);
+            debt.observe(COMPUTER);
+        }),
+        ("接管有套用", |debt| {
+            debt.ask(PHONE);
+            debt.observe(phone(PHONE));
+        }),
+        ("串流斷了", Debt::lost_sight),
+        ("還原被拒", |debt| {
+            debt.pin();
+            debt.unpin();
+        }),
+    ];
+
     #[test]
-    fn what_is_owed_follows_what_orca_reports() {
+    fn every_situation_after_every_event_says_what_leaving_knows() {
+        use Standing::{Ours, Pinned, Theirs, Unknown};
+        // 列是現況,欄依 `EVENTS`;倒數第二欄是串流斷了,最後一欄是還原被拒。
+        let expected = [
+            [Ours, Unknown, Unknown, Ours, Unknown, Unknown, Ours, Unknown, Unknown],
+            [Ours, Unknown, Unknown, Theirs, Unknown, Unknown, Ours, Unknown, Unknown],
+            [Ours, Unknown, Unknown, Theirs, Unknown, Unknown, Ours, Unknown, Unknown],
+            [Ours, Unknown, Unknown, Pinned, Unknown, Unknown, Ours, Unknown, Unknown],
+            [Ours, Unknown, Unknown, Unknown, Unknown, Unknown, Ours, Unknown, Unknown],
+            [Ours, Unknown, Unknown, Unknown, Unknown, Unknown, Ours, Unknown, Unknown],
+        ];
+        for ((situation, debt), row) in situations().into_iter().zip(expected) {
+            for ((event, happen), expected) in EVENTS.into_iter().zip(row) {
+                let mut debt = debt.clone();
+                happen(&mut debt);
+                assert_eq!(standing(&debt), expected, "{situation} → {event}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fresh_look_decides_what_the_stream_could_not() {
+        use Standing::{Ours, Pinned, Theirs, Unknown};
+        let mut asked_while_pinned = pinned();
+        asked_while_pinned.ask(PHONE);
+        let mut restore_refused = fitted();
+        restore_refused.pin();
+        restore_refused.unpin();
+        // 欄依看到的:電腦尺寸、我們要過的尺寸、別的尺寸。
         let cases = [
-            ("排好了,還是我們的尺寸", fitted(), Settlement::Restore),
-            (
-                "要過的另一個尺寸(還沒輪到最新的)",
-                seeing(
-                    {
-                        let mut debt = fitted();
-                        debt.ask((30, 10));
-                        debt
-                    },
-                    false,
-                    PHONE,
-                ),
-                Settlement::Restore,
-            ),
-            ("要了還沒看到回報", asked(), Settlement::Restore),
-            ("要了、回報還是舊的電腦尺寸", seeing(asked(), false, (40, 6)), Settlement::Restore),
-            ("電腦收回控制", seeing(fitted(), true, (40, 6)), Settlement::Nothing),
-            ("電腦收回控制時最新的還沒確認", seeing(asked(), true, (40, 6)), Settlement::Nothing),
-            ("其他手機選了尺寸", seeing(fitted(), false, (77, 20)), Settlement::Nothing),
-            ("我們停在 desktop", seeing(pinned(), true, (40, 6)), Settlement::Unpin),
-            ("送了 desktop,還沒看到回報", pinned(), Settlement::Restore),
-            (
-                "停在 desktop 時又要了尺寸",
-                seeing(
-                    {
-                        let mut debt = pinned();
-                        debt.ask((30, 10));
-                        debt
-                    },
-                    true,
-                    (40, 6),
-                ),
-                Settlement::Restore,
-            ),
-            ("停在 desktop 後別人排了尺寸", seeing(pinned(), false, (77, 20)), Settlement::Nothing),
+            ("是我們的", fitted(), [Theirs, Ours, Theirs]),
+            ("要了還沒回報", asked(), [Theirs, Ours, Unknown]),
+            ("我們停在 desktop", pinned(), [Pinned, Ours, Theirs]),
+            ("停在 desktop 時又要了尺寸", asked_while_pinned, [Pinned, Ours, Unknown]),
+            ("還原被拒", restore_refused, [Theirs, Ours, Theirs]),
         ];
         for (name, debt, expected) in cases {
-            assert_eq!(settle(&debt), expected, "{name}");
+            for (report, expected) in [COMPUTER, phone(PHONE), phone(OTHER)].into_iter().zip(expected) {
+                assert_eq!(debt.clone().looked(report), expected, "{name} 看到 {report:?}");
+            }
         }
+    }
+
+    #[test]
+    fn a_bad_record_that_cannot_be_moved_aside_is_not_overwritten() {
+        let state = tempfile::tempdir().unwrap();
+        let log = ServiceLog::under(state.path());
+        let path = state.path().join("record.json");
+        std::fs::write(&path, "not json").unwrap();
+        std::fs::create_dir_all(state.path().join("record.json.corrupt/occupied")).unwrap();
+
+        Fitted::load(path.clone(), log).change("pane", |debt| debt.ask(PHONE));
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+    }
+
+    #[test]
+    fn a_busy_file_is_written_on_the_second_try() {
+        let mut tries = 0;
+        let written = retried(std::time::Duration::ZERO, || {
+            tries += 1;
+            if tries == 1 {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        });
+        assert!(written.is_ok());
+        assert_eq!(tries, 2);
+    }
+
+    /// 看到手機顯示:我們停的 desktop 已經不在,之後的 desktop 是別人停的。
+    #[test]
+    fn a_desktop_seen_after_a_phone_display_is_not_our_pin() {
+        let mut debt = pinned();
+        debt.ask(PHONE);
+        debt.looked(phone(OTHER));
+
+        assert_eq!(debt.looked(COMPUTER), Standing::Theirs);
     }
 
     #[test]
@@ -280,11 +420,12 @@ mod tests {
         let path = state.path().join("record.json");
         std::fs::write(&path, "not json").unwrap();
         let fitted = Fitted::load(path.clone(), ServiceLog::under(state.path()));
-        std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
 
         fitted.change("pane", |debt| debt.ask(PHONE));
 
+        let kept = std::fs::read_to_string(state.path().join("record.json.corrupt")).unwrap();
+        assert_eq!(kept, "not json");
         let log = std::fs::read_to_string(state.path().join("logs").join("host-service.log")).unwrap();
         assert!(log.contains("cannot read") && log.contains("cannot save"), "{log}");
     }

@@ -792,6 +792,7 @@ struct Shared {
     refused_once: Mutex<Option<&'static str>>,
     /// 這個方法的回覆先扣著(效果照常發生),`release` 之後才送出。
     held_method: Mutex<Option<&'static str>>,
+    held_once: Mutex<Option<&'static str>>,
     released: tokio::sync::watch::Sender<()>,
     truncates_terminal_list: Mutex<bool>,
 }
@@ -817,6 +818,7 @@ impl FakeOrca {
                 paired: Mutex::new(true),
                 refused_once: Mutex::new(None),
                 held_method: Mutex::new(None),
+                held_once: Mutex::new(None),
                 released: tokio::sync::watch::channel(()).0,
                 truncates_terminal_list: Mutex::new(false),
                 dials: Mutex::default(),
@@ -1244,6 +1246,11 @@ impl FakeOrca {
         *self.shared.held_method.lock().unwrap() = Some(method);
     }
 
+    /// 只扣下一個。
+    pub fn hold_next_reply(&self, method: &'static str) {
+        *self.shared.held_once.lock().unwrap() = Some(method);
+    }
+
     pub fn release_replies(&self) {
         *self.shared.held_method.lock().unwrap() = None;
         self.shared.released.send_replace(());
@@ -1553,7 +1560,16 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
                 return Ok(json!({ "updated": false, "applied": false }));
             };
             terminal.viewports.insert(subscription, size);
-            let applies = terminal.mode == DisplayMode::Auto;
+            // `claim` 只在電腦收回控制時有作用:解除後套用,否則什麼都不做。
+            let applies = if params["claim"] == true {
+                let is_held = terminal.mode == DisplayMode::Held;
+                if is_held {
+                    terminal.mode = DisplayMode::Auto;
+                }
+                is_held
+            } else {
+                terminal.mode == DisplayMode::Auto
+            };
             if applies {
                 terminal.fit(size);
             }
@@ -1755,7 +1771,8 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
             Ok(result) => json!({ "id": request["id"], "ok": true, "result": result, "_meta": { "runtimeId": "runtime" } }),
             Err(code) => json!({ "id": request["id"], "ok": false, "error": { "code": code, "message": "" } }),
         };
-        if *shared.held_method.lock().unwrap() == Some(method) {
+        let is_held_once = shared.held_once.lock().unwrap().take_if(|held| *held == method).is_some();
+        if is_held_once || *shared.held_method.lock().unwrap() == Some(method) {
             held.push(reply);
             continue;
         }

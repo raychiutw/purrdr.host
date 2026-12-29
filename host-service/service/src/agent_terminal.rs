@@ -92,6 +92,8 @@ pub struct TerminalScreen {
     /// 在看的人要的格數,依最後要求的先後。
     seats: Mutex<Vec<(u64, (usize, usize))>>,
     next_seat: AtomicU64,
+    /// 使用者在手機上又打開或接管了幾次。
+    claims: watch::Sender<u64>,
     /// 接著這個畫面的人數,包括沒要格數的。
     attached: AtomicUsize,
     wanted: watch::Sender<Option<(usize, usize)>>,
@@ -114,6 +116,7 @@ impl Default for TerminalScreen {
             next_seat: AtomicU64::new(0),
             attached: AtomicUsize::new(0),
             wanted: watch::channel(None).0,
+            claims: watch::channel(0).0,
         }
     }
 }
@@ -161,6 +164,15 @@ impl TerminalScreen {
         seats.extend(size.map(|size| (id, size)));
         let latest = seats.last().map(|(_, size)| *size);
         self.wanted.send_if_modified(|wanted| std::mem::replace(wanted, latest) != latest);
+    }
+
+    /// 使用者要拿回電腦收回的控制。
+    pub fn claim(&self) {
+        self.claims.send_modify(|claims| *claims += 1);
+    }
+
+    pub fn claims(&self) -> watch::Receiver<u64> {
+        self.claims.subscribe()
     }
 
     pub fn has_seats(&self) -> bool {

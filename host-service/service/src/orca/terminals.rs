@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::calls::{CallFailure, Event, OrcaCalls, Subscription};
-use super::fitted::{Debt, Fitted, Report, Settlement, settle};
+use super::fitted::{Debt, Fitted, Report, Standing, standing};
 use super::terminal_frame::{Opcode, TerminalStreamFrame};
 use crate::agent_source::{ActFailure, ActResult, Outcome};
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalEnd, TerminalScreen, TerminalWrite, Viewport, terminal_writes};
@@ -83,7 +83,10 @@ impl Terminals {
             return;
         }
         let Some(debt) = self.fitted.debt(pane_key) else { return };
-        if !matches!(end, TerminalEnd::Exited | TerminalEnd::NotFound) && self.execute(calls, pane_key, handle, stream, settle(&debt)).await {
+        let now = standing(&debt);
+        if matches!(end, TerminalEnd::Exited | TerminalEnd::NotFound) || now == Standing::Unknown {
+            drop(stream);
+        } else if self.execute(calls, pane_key, handle, stream, now).await {
             return;
         }
         self.settle_pane(calls, pane_key).await;
@@ -105,29 +108,29 @@ impl Terminals {
         if self.is_watched(pane_key) {
             return;
         }
-        self.fitted.update(pane_key, |debt| debt.observe(report));
-        let Some(debt) = self.fitted.debt(pane_key) else { return };
-        self.execute(calls, pane_key, handle, stream, settle(&debt)).await;
+        let mut now = Standing::Unknown;
+        self.fitted.update(pane_key, |debt| now = debt.looked(report));
+        self.execute(calls, pane_key, handle, stream, now).await;
     }
 
     /// 唯一送 desktop、解除訂閱、改回 auto 的地方。回傳有沒有做完。
-    async fn execute(&self, calls: &OrcaCalls, pane_key: &str, handle: &str, stream: Subscription, settlement: Settlement) -> bool {
+    async fn execute(&self, calls: &OrcaCalls, pane_key: &str, handle: &str, stream: Subscription, settlement: Standing) -> bool {
         let is_done = match settlement {
-            Settlement::Nothing => true,
+            Standing::Theirs => true,
+            Standing::Unknown => false,
             // 解除訂閱後才改回 auto,不然 Orca 會照這支手機的尺寸再排一次。
-            Settlement::Unpin => {
+            Standing::Pinned => {
                 drop(stream);
-                set_display_mode(calls, handle, "auto").await
+                set_display_mode(calls, handle, "auto").await.is_ok()
             }
-            Settlement::Restore => {
-                self.fitted.update(pane_key, Debt::pin);
-                let is_restored = set_display_mode(calls, handle, "desktop").await;
+            Standing::Ours => {
+                let is_restored = pin_to_desktop(calls, handle, &self.fitted, pane_key).await;
                 drop(stream);
-                is_restored && set_display_mode(calls, handle, "auto").await
+                is_restored && set_display_mode(calls, handle, "auto").await.is_ok()
             }
         };
         if is_done {
-            if settlement != Settlement::Nothing {
+            if settlement != Standing::Theirs {
                 self.fitted.update(pane_key, Debt::unpin);
             }
             self.forget(pane_key);
@@ -149,15 +152,23 @@ impl Terminals {
         if let Some((screen, writer)) = feeds.get(&key)
             && let Some(writer) = writer.upgrade()
         {
-            return sized(AttachedTerminal::new(screen.clone(), writer, access), viewport);
+            let terminal = sized(AttachedTerminal::new(screen.clone(), writer, access), viewport);
+            // 已經在訂閱:使用者打開或接管時,由那條訂閱拿回控制。
+            if viewport.is_some_and(|viewport| viewport.is_user_opened) {
+                screen.claim();
+            }
+            return terminal;
         }
         let screen = Arc::new(TerminalScreen::default());
         let (writer, writes) = terminal_writes();
         // 先記下格數再開始訂閱,訂閱才帶得到。
         let terminal = sized(AttachedTerminal::new(screen.clone(), writer.clone(), access), viewport);
         feeds.insert(key.clone(), (screen.clone(), writer.downgrade()));
-        let is_user_opened = viewport.is_some_and(|viewport| viewport.is_user_opened);
-        tokio::spawn(follow(self.clone(), closing, calls.clone(), key, screen, writes, is_user_opened));
+        let opening = Opening {
+            is_user_opened: viewport.is_some_and(|viewport| viewport.is_user_opened),
+            claims: screen.claims(),
+        };
+        tokio::spawn(follow(self.clone(), closing, calls.clone(), key, screen, writes, opening));
         terminal
     }
 }
@@ -175,6 +186,11 @@ fn sized(terminal: AttachedTerminal, viewport: Option<Viewport>) -> AttachedTerm
     terminal
 }
 
+struct Opening {
+    is_user_opened: bool,
+    claims: watch::Receiver<u64>,
+}
+
 async fn follow(
     terminals: Terminals,
     mut closing: watch::Receiver<bool>,
@@ -182,7 +198,7 @@ async fn follow(
     (pane_key, access): (String, TerminalAccess),
     screen: Arc<TerminalScreen>,
     mut writes: mpsc::Receiver<TerminalWrite>,
-    is_user_opened: bool,
+    Opening { is_user_opened, mut claims }: Opening,
 ) {
     let mut wanted = screen.wanted_size();
     let size = wanted.borrow_and_update().map(clamped);
@@ -203,12 +219,17 @@ async fn follow(
                 }
             };
             let end = tokio::select! {
-                end = show(&mut stream, &screen, observe) => match end {
-                    TerminalEnd::Exited | TerminalEnd::NotFound if is_connected(&calls, &pane_key).await => TerminalEnd::Disconnected,
-                    end => end,
-                },
+                end = show(&mut stream, &screen, observe) => {
+                    if access == TerminalAccess::Control {
+                        terminals.fitted.update(&pane_key, Debt::lost_sight);
+                    }
+                    match end {
+                        TerminalEnd::Exited | TerminalEnd::NotFound if is_connected(&calls, &pane_key).await => TerminalEnd::Disconnected,
+                        end => end,
+                    }
+                }
                 () = write_all(&calls, &handle, &client, &screen, &mut writes) => TerminalEnd::Disconnected,
-                () = fit.follow(&screen, &mut wanted) => TerminalEnd::Disconnected,
+                () = fit.follow(&screen, &mut wanted, &mut claims) => TerminalEnd::Disconnected,
                 () = is_closing(&mut closing) => TerminalEnd::Disconnected,
             };
             screen.end(end);
@@ -242,12 +263,17 @@ struct Fit<'a> {
 }
 
 impl Fit<'_> {
-    async fn follow(&mut self, screen: &TerminalScreen, wanted: &mut watch::Receiver<Option<(usize, usize)>>) {
+    async fn follow(&mut self, screen: &TerminalScreen, wanted: &mut watch::Receiver<Option<(usize, usize)>>, claims: &mut watch::Receiver<u64>) {
         if screen.opened().await.is_ok() {
-            while wanted.changed().await.is_ok() {
+            loop {
+                let is_claim = tokio::select! {
+                    changed = wanted.changed() => if changed.is_ok() { false } else { break },
+                    changed = claims.changed() => if changed.is_ok() { true } else { break },
+                };
                 let size = wanted.borrow_and_update().map(clamped);
                 match size {
-                    Some(size) => self.resize(size).await,
+                    Some(size) if is_claim => self.resize(size, true).await,
+                    Some(size) => self.resize(size, false).await,
                     // 全部離開時留給 `leave`;還有人(不帶格數)在用才在這裡換回電腦尺寸。
                     None if screen.has_seats() => self.restore().await,
                     None => {}
@@ -261,40 +287,72 @@ impl Fit<'_> {
         self.fitted.debt(self.pane_key).is_some_and(|debt| debt.is_pinned())
     }
 
-    /// 不帶 `claim`:電腦收回控制後 Orca 不會套用。
-    async fn resize(&mut self, size: (usize, usize)) {
+    /// 平常不帶 `claim`:電腦收回控制後 Orca 不會套用。`is_claim` 是使用者要拿回控制。
+    async fn resize(&mut self, size: (usize, usize), is_claim: bool) {
         let is_pinned = self.is_pinned();
-        if self.sent == Some(size) && !is_pinned {
+        if self.sent == Some(size) && !is_pinned && !is_claim {
             return;
         }
         // 先記下再送,送到一半被取消也補得回來。
         self.fitted.change(self.pane_key, |debt| debt.ask(size));
         self.sent = Some(size);
-        if is_pinned && set_display_mode(self.calls, self.handle, "auto").await {
+        if is_pinned && set_display_mode(self.calls, self.handle, "auto").await.is_ok() {
             self.fitted.update(self.pane_key, Debt::unpin);
         }
-        let params = json!({
-            "terminal": self.handle,
-            "client": { "id": self.client, "type": "mobile" },
-            "viewport": { "cols": size.0, "rows": size.1 },
-        });
-        if let Ok(reply) = self.calls.call("terminal.updateViewport", params).await
-            && reply["applied"] == false
-        {
+        // Orca 在電腦沒有收回控制時不理帶 `claim` 的格數,要再照平常送一次。
+        if is_claim && self.update_viewport(size, true).await != Some(false) {
+            return;
+        }
+        if self.update_viewport(size, false).await == Some(false) {
             self.fitted.update(self.pane_key, |debt| debt.refused(size));
         }
     }
 
+    /// Orca 有沒有套用;出錯是不知道。
+    async fn update_viewport(&self, (columns, rows): (usize, usize), is_claim: bool) -> Option<bool> {
+        let mut params = json!({
+            "terminal": self.handle,
+            "client": { "id": self.client, "type": "mobile" },
+            "viewport": { "cols": columns, "rows": rows },
+        });
+        if is_claim {
+            params["claim"] = json!(true);
+        }
+        self.calls.call("terminal.updateViewport", params).await.ok()?["applied"].as_bool()
+    }
+
     async fn restore(&mut self) {
-        if self.fitted.debt(self.pane_key).is_some_and(|debt| settle(&debt) == Settlement::Restore) {
-            self.fitted.update(self.pane_key, Debt::pin);
-            set_display_mode(self.calls, self.handle, "desktop").await;
+        let Some(debt) = self.fitted.debt(self.pane_key) else { return };
+        let mut now = standing(&debt);
+        if now == Standing::Unknown
+            && let Some((report, _stream)) = look(self.calls, self.handle).await
+        {
+            self.fitted.update(self.pane_key, |debt| now = debt.looked(report));
+        }
+        if now == Standing::Ours {
+            pin_to_desktop(self.calls, self.handle, self.fitted, self.pane_key).await;
         }
     }
 }
 
-async fn set_display_mode(calls: &OrcaCalls, handle: &str, mode: &str) -> bool {
-    calls.call("terminal.setDisplayMode", json!({ "terminal": handle, "mode": mode })).await.is_ok()
+async fn set_display_mode(calls: &OrcaCalls, handle: &str, mode: &str) -> Result<(), CallFailure> {
+    calls
+        .call("terminal.setDisplayMode", json!({ "terminal": handle, "mode": mode }))
+        .await
+        .map(drop)
+}
+
+/// 換回電腦尺寸。先記下是我們停的;Orca 明說沒做就收回,沒回覆的當成可能做了。
+async fn pin_to_desktop(calls: &OrcaCalls, handle: &str, fitted: &Fitted, pane_key: &str) -> bool {
+    fitted.update(pane_key, Debt::pin);
+    let failure = match set_display_mode(calls, handle, "desktop").await {
+        Ok(()) => return true,
+        Err(failure) => failure,
+    };
+    if matches!(failure, CallFailure::Refused(_) | CallFailure::NotSent) {
+        fitted.update(pane_key, Debt::unpin);
+    }
+    false
 }
 
 fn clamped((columns, rows): (usize, usize)) -> (usize, usize) {
