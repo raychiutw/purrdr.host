@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::capability::{Capability, Greeting};
-use crate::chats::{self, Chat, ChatId, ChatUpdates};
+use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::connector::Connector;
 use crate::conversation::{Conversation, ConversationId};
 use crate::credentials::Credentials;
@@ -25,6 +25,7 @@ use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, StopReport};
+use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
 use crate::workspaces::{self, Workspace, WorkspaceId};
 
@@ -156,6 +157,17 @@ impl Connection {
     /// 不自動重送:[`Error::OutcomeUnknown`] 時可以再呼叫一次,會先重新讀取列表。
     pub async fn discard(&self, tab: &NewTab) -> Result<Discarded, Error> {
         new_chat::discard(&self.host, tab).await
+    }
+
+    /// 替 Tab 改名;herdr 可能會整理名稱,以重新讀到的為準。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取 [`Connection::workspaces`] 看名稱。
+    pub async fn rename_tab(&self, tab: &TabId, name: &str) -> Result<(), Error> {
+        tabs::rename(&self.host, tab, name).await
+    }
+
+    /// 關閉 Tab,裡面的 Pane、Agent 與程式都會停止;是 Workspace 的最後一個 Tab 時 Workspace 也會關掉。關之前以 [`Connection::workspaces`] 確認會停掉什麼。
+    /// [`Error::TabGone`] 是已經不在了。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,Tab 還在才再關。
+    pub async fn close_tab(&self, tab: &TabId) -> Result<(), Error> {
+        tabs::close(&self.host, tab).await
     }
 
     /// 開啟對話並持續接收新內容。
@@ -729,6 +741,26 @@ mod tests {
             assert_eq!(host.request().await["type"], "agents.list", "{version}:前面的都沒送");
             assert!(timeout(Duration::from_secs(1), host.channel.receive()).await.is_err(), "{version}");
         }
+    }
+
+    /// 到目前為止什麼都沒送給主機。
+    async fn nothing_was_sent(connection: &Arc<Connection>, host: &mut Host) {
+        let _listing = list(connection);
+        assert_eq!(host.request().await["type"], "agents.list");
+        assert!(timeout(Duration::from_secs(1), host.channel.receive()).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tabs_are_not_changed_on_a_host_that_cannot() {
+        let (_relay, connection, mut host) = connected_to("0.14.9").await;
+        let tab = crate::TabId::from("t".to_owned());
+
+        assert_eq!(connection.rename_tab(&tab, "帳本").await, Err(Error::HostTooOld));
+        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld));
+
+        nothing_was_sent(&connection, &mut host).await;
+        let (_relay, connection, _host) = connected_to("0.15.0").await;
+        assert!(connection.supports(Capability::ManageTabs));
     }
 
     fn half_created(asked: &Value, terminal: &str, shell_activity: &str) -> Value {

@@ -12,6 +12,7 @@ use crate::chats::{self, TabId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
 use crate::send::new_key;
+use crate::tabs::checked_name;
 use crate::workspaces::{self, PaneId, WorkspaceId};
 
 /// 等主機建立完的上限,比主機自己等 herdr 的時間長。
@@ -25,8 +26,6 @@ const SHELL_WAIT: Duration = Duration::from_millis(750);
 const SHELL_RETRIES: u32 = 4;
 /// herdr 接受的 Agent 名稱最多幾個字元。
 const AGENT_NAME_LENGTH: usize = 32;
-/// 主機接受的名稱最多幾個字元。
-const NAME_LENGTH: usize = 200;
 
 /// Agent 的種類,來自 [`AvailableAgent`];可以存起來。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -126,7 +125,7 @@ impl NewTab {
 
 pub(crate) async fn create_workspace(host: &Host, folder: &str, name: Option<&str>) -> Result<NewTab, Error> {
     host.may_write()?;
-    let label = checked(name)?;
+    let label = name.map(checked_name).transpose()?;
     let create = |request_id| {
         ClientMessage::WorkspaceCreate(WorkspaceCreate {
             request_id,
@@ -148,7 +147,7 @@ pub(crate) async fn create_workspace(host: &Host, folder: &str, name: Option<&st
 
 pub(crate) async fn create_tab(host: &Host, workspace: &WorkspaceId, name: Option<&str>) -> Result<NewTab, Error> {
     host.may_write()?;
-    let label = checked(name)?;
+    let label = name.map(checked_name).transpose()?;
     let create = |request_id| {
         ClientMessage::TabCreate(TabCreate {
             request_id,
@@ -165,15 +164,6 @@ pub(crate) async fn create_tab(host: &Host, workspace: &WorkspaceId, name: Optio
             discarding: Arc::default(),
         }),
         _ => Err(Error::OutcomeUnknown),
-    }
-}
-
-fn checked(name: Option<&str>) -> Result<Option<String>, Error> {
-    let accepted = |name: &str| !name.trim().is_empty() && name.chars().count() <= NAME_LENGTH && !name.chars().any(char::is_control);
-    if name.is_none_or(accepted) {
-        Ok(name.map(str::to_owned))
-    } else {
-        Err(Error::InvalidName)
     }
 }
 

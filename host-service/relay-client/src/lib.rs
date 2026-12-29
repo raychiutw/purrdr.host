@@ -31,6 +31,7 @@ mod ssh_destination;
 mod ssh_host_key;
 mod status;
 mod stop;
+mod tabs;
 mod terminal;
 mod this_computer;
 mod workspaces;

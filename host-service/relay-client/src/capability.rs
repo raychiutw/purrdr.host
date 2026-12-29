@@ -26,6 +26,8 @@ pub enum Capability {
     Workspaces,
     /// 列出可用的 Agent,建立 Workspace 與 Tab 並啟動 Agent。
     NewChats,
+    /// 替 Tab 改名與關閉 Tab。
+    ManageTabs,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -48,6 +50,7 @@ impl Capability {
             Capability::TerminalReplay => Sign::Feature("terminal_replay"),
             Capability::Workspaces => Sign::Since(0, 17, 0),
             Capability::NewChats => Sign::Since(0, 22, 0),
+            Capability::ManageTabs => Sign::Since(0, 15, 0),
         }
     }
 }

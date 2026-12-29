@@ -16,10 +16,10 @@ use support::{FakeHerdr, recorded};
 const FOLDER: &str = "/Users/demo/Projects/ledger";
 
 /// (Tab, Pane, Agent 狀態);沒有狀態的是終端機。
-type Place<'a> = (&'a str, &'a str, Option<&'a str>);
+pub(crate) type Place<'a> = (&'a str, &'a str, Option<&'a str>);
 
 /// 每個 Workspace 是編號與它的 Pane。
-fn snapshot(workspaces: &[(&str, &[Place])]) -> Value {
+pub(crate) fn snapshot(workspaces: &[(&str, &[Place])]) -> Value {
     let (mut tabs, mut panes, mut agents): (Vec<Value>, Vec<Value>, Vec<Value>) = Default::default();
     for (workspace, places) in workspaces {
         for (tab, pane, status) in *places {
@@ -43,7 +43,7 @@ fn snapshot(workspaces: &[(&str, &[Place])]) -> Value {
     }}})
 }
 
-async fn herdr_with(snapshot: Value) -> FakeHerdr {
+pub(crate) async fn herdr_with(snapshot: Value) -> FakeHerdr {
     FakeHerdr::start(vec![("ping", recorded("ping.ndjson")), ("session.snapshot", snapshot)]).await
 }
 
@@ -125,7 +125,7 @@ async fn the_agents_installed_on_the_host_are_listed(way: Way) {
     assert_eq!(listed, [("claude", "Claude Code"), ("agy", "Antigravity")]);
 }
 
-fn refusal(code: &str) -> Value {
+pub(crate) fn refusal(code: &str) -> Value {
     json!({"id": "", "error": {"code": code, "message": "refused"}})
 }
 
@@ -133,24 +133,24 @@ fn created_workspace() -> Value {
     json!({"id": "", "result": {"type": "workspace_created", "workspace": {"workspace_id": "w5"}, "tab": {"tab_id": "w5:t1"}, "root_pane": {"pane_id": "w5:p1"}}})
 }
 
-fn created_tab() -> Value {
+pub(crate) fn created_tab() -> Value {
     json!({"id": "", "result": {"type": "tab_created", "tab": {"tab_id": "w1:t9"}, "root_pane": {"pane_id": "w1:p9"}}})
 }
 
 /// 已經有一個 Workspace `w1`,可以建立 Workspace 與 Tab。
-async fn herdr_for_new_chats() -> FakeHerdr {
+pub(crate) async fn herdr_for_new_chats() -> FakeHerdr {
     let herdr = herdr_with(snapshot(&[("w1", &[("w1:t1", "w1:p1", Some("idle"))])])).await;
     herdr.set_reply("workspace.create", created_workspace());
     herdr.set_reply("tab.create", created_tab());
     herdr
 }
 
-fn sent(herdr: &FakeHerdr, method: &str) -> Vec<Value> {
+pub(crate) fn sent(herdr: &FakeHerdr, method: &str) -> Vec<Value> {
     let requests = herdr.requests().into_iter().filter(|request| request["method"] == method);
     requests.map(|request| request["params"].clone()).collect()
 }
 
-fn existing() -> WorkspaceId {
+pub(crate) fn existing() -> WorkspaceId {
     WorkspaceId::from("w1".to_owned())
 }
 
@@ -236,7 +236,7 @@ async fn a_creation_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     assert_eq!(host.herdr.count("tab.create"), 3);
 }
 
-async fn new_tab(connection: &Connection) -> NewTab {
+pub(crate) async fn new_tab(connection: &Connection) -> NewTab {
     within(connection.create_tab(&existing(), None)).await.unwrap()
 }
 
@@ -245,7 +245,7 @@ fn claude() -> AgentKind {
 }
 
 /// 也可以啟動 Agent,馬上就緒並收得到訊息。
-async fn herdr_for_launching() -> FakeHerdr {
+pub(crate) async fn herdr_for_launching() -> FakeHerdr {
     let herdr = herdr_for_new_chats().await;
     herdr.set_reply("agent.start", recorded("agent.start.ndjson"));
     herdr.set_reply("agent.get", recorded("agent.get.ready.ndjson"));
@@ -256,7 +256,7 @@ async fn herdr_for_launching() -> FakeHerdr {
     herdr
 }
 
-async fn ready_agent(connection: &Connection, launch: &AgentLaunch) -> ReadyAgent {
+pub(crate) async fn ready_agent(connection: &Connection, launch: &AgentLaunch) -> ReadyAgent {
     match within(connection.start_agent(launch)).await.unwrap() {
         Launched::Ready(agent) => agent,
         Launched::NotReady => panic!("應該就緒"),
