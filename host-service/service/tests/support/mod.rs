@@ -12,6 +12,7 @@ pub mod fake_ssh;
 pub mod frozen_protocol;
 pub mod https_app;
 pub mod memory_source;
+pub mod memory_terminal;
 pub mod orca_usage;
 pub mod relay_app;
 pub mod relay_host;

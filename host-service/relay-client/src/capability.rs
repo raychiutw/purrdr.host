@@ -50,6 +50,8 @@ pub enum Capability {
     LaunchOptions,
     /// 列出 herdr 以外的工具裡的聊天;連線時要求了才會有。
     OtherSources,
+    /// 其他來源的終端機可以排成這台裝置要的大小,程式處理捲動時也傳得進去;連線時要求了其他來源才會有。沒有時尺寸一直由那個工具決定。
+    OtherTerminalSizes,
     /// 列出主機上每個 ADE 的狀態與版本。
     Ades,
     /// 列出權限模式,並在啟動 Agent 時指定。
@@ -140,6 +142,7 @@ impl Capability {
             Capability::Folders => Sign::Since(0, 12, 0),
             Capability::LaunchOptions => Sign::Feature("agent_launch_options"),
             Capability::OtherSources => Sign::Feature("agent_sources"),
+            Capability::OtherTerminalSizes => Sign::Feature("agent_terminal_fit"),
             Capability::Ades => Sign::Feature("ade_status"),
             Capability::PermissionModes => Sign::Feature("launch_permission_modes"),
             Capability::Controls => Sign::Feature("agent_controls"),

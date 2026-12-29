@@ -46,7 +46,7 @@ use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::status_bar::{self, StatusBar};
 use crate::stop::{self, ForceStopOutcome, OtherStopOutcome, StopReport};
 use crate::tabs;
-use crate::terminal::{Terminal, TerminalSize};
+use crate::terminal::{Terminal, TerminalOpening, TerminalSize};
 use crate::text_files::{self, TextFile, TextSave, TextVersion};
 use crate::tool_output::{self, OutputPage};
 use crate::transfers::{self, RelayQuota, TransferProgress, Transferred};
@@ -506,6 +506,12 @@ impl Connection {
     /// 同 [`Connection::take_over_terminal`],接管任一 Pane 的終端機。
     pub async fn take_over_pane_terminal(&self, pane: &PaneId, size: TerminalSize) -> Result<Terminal, Error> {
         Terminal::open(self.host.clone(), pane, size, true).await
+    }
+
+    /// 開啟 herdr 以外的聊天的終端機;沒有 [`Ability::Terminal`](crate::Ability::Terminal) 時是 [`Error::ActionUnsupported`],不必問主機。
+    /// 打不開的馬上以 [`crate::TerminalEnd`] 結束,或直接是錯誤。只能看的裝置與 [`TerminalOpening::Automatic`] 不會搶走電腦上的人用的大小。
+    pub async fn open_other_terminal(&self, chat: &OtherChat, size: TerminalSize, opening: TerminalOpening) -> Result<Terminal, Error> {
+        Terminal::open_other(self.host.clone(), chat, size, opening).await
     }
 
     /// 這個 Pane 的終端機畫面最下面幾列是不是 Claude Code 自己的狀態列。主機讀不出來、不確定,或裡面不是 Claude Code 都是空的,照原樣顯示就好。

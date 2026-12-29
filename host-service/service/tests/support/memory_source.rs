@@ -7,17 +7,21 @@ use purrdr_host_service::agent_source::{
     ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, RequestEnd, SourceChange,
     SourceFailure, SourceSession, Unavailable,
 };
+use purrdr_host_service::agent_terminal::AgentTerminals;
 use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPage, TranscriptStreamEnd};
 use purrdr_host_service::transcript::TranscriptFailure;
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use super::memory_terminal::MemoryTerminal;
+
 #[derive(Debug, Clone)]
 pub struct MemorySource {
     id: &'static str,
     name: &'static str,
     state: Arc<Mutex<State>>,
+    pub terminal: MemoryTerminal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -167,6 +171,7 @@ impl MemorySource {
         Arc::new(MemorySource {
             id,
             name,
+            terminal: MemoryTerminal::default(),
             state: Arc::new(Mutex::new(State {
                 presence: Presence::Available,
                 sessions,
@@ -293,6 +298,10 @@ fn received<T: Send + 'static>(receiver: UnboundedReceiver<T>) -> BoxStream<'sta
 }
 
 impl AgentSource for MemorySource {
+    fn terminals(&self) -> Option<&dyn AgentTerminals> {
+        Some(&self.terminal)
+    }
+
     fn is_pending(&self) -> bool {
         self.state.lock().unwrap().presence == Presence::Connecting
     }

@@ -113,7 +113,7 @@ pub enum Ability {
     Answer,
     /// 停止;背景工作可能會一起停,見 [`Connection::stop_other`](crate::Connection::stop_other)。
     Stop,
-    /// 看終端機的即時畫面。
+    /// 看終端機的即時畫面,可以寫入的裝置也能操作。終端機結束後就沒有這一項,不必打開才知道。
     Terminal,
     /// 在所屬的群組發言;整個群組都看得到。
     PostToGroup,

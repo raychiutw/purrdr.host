@@ -162,6 +162,7 @@ mod relay_client_notes;
 mod relay_client_operations;
 mod relay_client_other_actions;
 mod relay_client_other_sources;
+mod relay_client_other_terminals;
 mod relay_client_reached_herdr;
 mod relay_client_requests;
 mod relay_client_sessions;

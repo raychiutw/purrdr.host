@@ -1,4 +1,4 @@
-//! 終端機:任一個 Pane 的,或登入 Shell 的([`crate::shells`])。畫面由主機推送,輸入不等回應、不重送;連線不連續時結束,由使用者決定要不要重新開啟。
+//! 終端機:任一個 Pane 的、herdr 以外的聊天的,或登入 Shell 的([`crate::shells`])。畫面由主機推送,輸入不等回應、不重送;連線不連續時結束,由使用者決定要不要重新開啟。
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,6 +16,7 @@ use tokio::time::timeout;
 use crate::capability::Capability;
 use crate::error::Error;
 use crate::host::{Host, Stream};
+use crate::other_sources::{Ability, OtherChat};
 use crate::shells::ShellId;
 use crate::workspaces::PaneId;
 
@@ -75,7 +76,7 @@ pub enum TerminalEnd {
     HerdrMissing,
     /// 連線不連續了,最後的輸入不一定送到;可以重新開啟,登入 Shell 還在主機上跑,可以再接上。
     Interrupted,
-    /// 主機不知道原因。
+    /// 主機不知道原因;herdr 以外的聊天也可能是輸入送不進去,最後的輸入不一定送到。
     Unknown,
 }
 
@@ -102,6 +103,15 @@ pub struct Scroll {
     pub source: ScrollSource,
 }
 
+/// 為什麼打開 herdr 以外的聊天的終端機。使用者在電腦上把尺寸拿回去之後,只有 `User` 會再改成這台裝置的大小。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalOpening {
+    /// 使用者自己打開,或要從電腦上拿回來。
+    User,
+    /// 中斷之後自動重新打開;電腦上的人已經拿回去的話不搶。
+    Automatic,
+}
+
 /// 開著的終端機。放掉就關閉,主機把它還原成原本的大小;登入 Shell 的是離開,它繼續在主機上跑。
 pub struct Terminal {
     host: Host,
@@ -114,7 +124,8 @@ pub struct Terminal {
 
 enum Source {
     Pane,
-    Shell { id: ShellId, shown: Arc<Mutex<TerminalSize>> },
+    Shell { id: ShellId, asked: Arc<Mutex<TerminalSize>> },
+    OtherChat { asked: Mutex<TerminalSize>, shown: Option<TerminalSize> },
 }
 
 impl std::fmt::Debug for Terminal {
@@ -131,16 +142,44 @@ impl Drop for Terminal {
 
 impl Terminal {
     pub(crate) async fn open(host: Host, pane: &PaneId, size: TerminalSize, takeover: bool) -> Result<Self, Error> {
+        let prepared = |open| PaneTerminalOpen {
+            takeover: takeover.then_some(true),
+            ..open
+        };
+        Terminal::start(host, &pane.0, limited(size), Source::Pane, prepared).await
+    }
+
+    pub(crate) async fn open_other(host: Host, chat: &OtherChat, size: TerminalSize, opening: TerminalOpening) -> Result<Self, Error> {
+        host.require(Capability::OtherSources)?;
+        chat.require(Ability::Terminal)?;
         let size = limited(size);
+        let source = Source::OtherChat {
+            asked: Mutex::new(size),
+            shown: None,
+        };
+        let prepared = |open| PaneTerminalOpen {
+            user_opened: (opening == TerminalOpening::User).then_some(true),
+            ..open
+        };
+        Terminal::start(host, &chat.id.0, size, source, prepared).await
+    }
+
+    async fn start(
+        host: Host,
+        target: &str,
+        size: TerminalSize,
+        source: Source,
+        prepared: impl FnOnce(PaneTerminalOpen) -> PaneTerminalOpen,
+    ) -> Result<Self, Error> {
         let open = |request_id, _| {
-            ClientMessage::PaneTerminalOpen(PaneTerminalOpen {
+            ClientMessage::PaneTerminalOpen(prepared(PaneTerminalOpen {
                 request_id,
-                target: pane.0.clone(),
+                target: target.to_owned(),
                 columns: size.columns.into(),
                 rows: size.rows.into(),
-                takeover: takeover.then_some(true),
+                takeover: None,
                 user_opened: None,
-            })
+            }))
         };
         let close = |_, stream_id| ClientMessage::PaneTerminalClose(PaneTerminalClose { stream_id });
         let (opened, pushes) = match host.open(open, close).await? {
@@ -150,10 +189,11 @@ impl Terminal {
         };
         let (sender, events) = mpsc::channel(EVENTS);
         let stream = pushes.id();
-        let showing = tokio::spawn(show(host.clone(), pane.0.clone(), pushes, sender));
+        let is_other = matches!(source, Source::OtherChat { .. });
+        let showing = tokio::spawn(show(host.clone(), target.to_owned(), is_other, pushes, sender));
         Ok(Terminal {
             host,
-            source: Source::Pane,
+            source,
             stream,
             read_only: opened.read_only,
             events,
@@ -164,7 +204,7 @@ impl Terminal {
     pub(crate) fn of_shell<S: Future<Output = ()> + Send + 'static>(
         host: Host,
         id: ShellId,
-        shown: Arc<Mutex<TerminalSize>>,
+        asked: Arc<Mutex<TerminalSize>>,
         pushes: Stream,
         show: impl FnOnce(Stream, mpsc::Sender<TerminalEvent>) -> S,
     ) -> Self {
@@ -172,7 +212,7 @@ impl Terminal {
         let stream = pushes.id();
         Terminal {
             host,
-            source: Source::Shell { id, shown },
+            source: Source::Shell { id, asked },
             stream,
             read_only: false,
             events,
@@ -187,7 +227,24 @@ impl Terminal {
 
     /// 下一個事件;[`TerminalEvent::Closed`] 之後是 `None`。可以取消。
     pub async fn next(&mut self) -> Option<TerminalEvent> {
-        self.events.recv().await
+        let event = self.events.recv().await;
+        if let (Source::OtherChat { shown, .. }, Some(TerminalEvent::Replay { size, .. } | TerminalEvent::Output { size, .. })) = (&mut self.source, &event) {
+            *shown = Some(*size);
+        }
+        event
+    }
+
+    /// 現在的大小是不是這台裝置決定的。herdr 以外的聊天才可能不是:只能看、主機沒有 [`Capability::OtherTerminalSizes`]、電腦上的人拿回去了,或別的裝置比較晚打開;
+    /// 只比大小:要的比那個工具允許的小時一直不是,電腦上剛好也是這個大小時看不出來。不是時照 [`TerminalEvent`] 給的大小顯示,使用者要拿回來就以 [`TerminalOpening::User`] 重新打開。剛打開或剛改大小時,等到下一個畫面才準。
+    pub fn is_sized_here(&self) -> bool {
+        match &self.source {
+            Source::Pane => !self.read_only,
+            Source::Shell { .. } => true,
+            Source::OtherChat { asked, shown } => {
+                let asked = *asked.lock().unwrap_or_else(PoisonError::into_inner);
+                !self.read_only && self.host.greeting.supports(Capability::OtherTerminalSizes) && shown.is_none_or(|shown| shown == asked)
+            }
+        }
     }
 
     /// 送鍵盤輸入,不等主機。錯誤是這一段全部沒有送;成功只表示排進去了,連線不連續時不會重送。
@@ -198,7 +255,7 @@ impl Terminal {
         let inputs = bytes.chunks(INPUT_CHUNK).map(|chunk| {
             let bytes = STANDARD.encode(chunk);
             match &self.source {
-                Source::Pane => ClientMessage::PaneTerminalInput(PaneTerminalInput {
+                Source::Pane | Source::OtherChat { .. } => ClientMessage::PaneTerminalInput(PaneTerminalInput {
                     stream_id: self.stream.to_string(),
                     bytes,
                 }),
@@ -214,25 +271,24 @@ impl Terminal {
         }
         let size = limited(size);
         let (columns, rows) = (size.columns.into(), size.rows.into());
-        match &self.source {
-            Source::Pane => self.tell(vec![ClientMessage::PaneTerminalResize(PaneTerminalResize {
-                stream_id: self.stream.to_string(),
-                columns,
-                rows,
-            })]),
-            Source::Shell { id, shown } => {
-                self.tell(vec![ClientMessage::ShellResize(ShellResize {
-                    shell_id: id.0.clone(),
-                    columns,
-                    rows,
-                })])?;
-                *shown.lock().unwrap_or_else(PoisonError::into_inner) = size;
-                Ok(())
+        let stream_id = self.stream.to_string();
+        let resize_pane = || ClientMessage::PaneTerminalResize(PaneTerminalResize { stream_id, columns, rows });
+        let (message, asked) = match &self.source {
+            Source::Shell { id, asked } => {
+                let shell_id = id.0.clone();
+                (ClientMessage::ShellResize(ShellResize { shell_id, columns, rows }), Some(&**asked))
             }
+            Source::Pane => (resize_pane(), None),
+            Source::OtherChat { asked, .. } => (resize_pane(), Some(asked)),
+        };
+        self.tell(vec![message])?;
+        if let Some(asked) = asked {
+            *asked.lock().unwrap_or_else(PoisonError::into_inner) = size;
         }
+        Ok(())
     }
 
-    /// 請主機捲動 Pane。登入 Shell 的歷史與程式要的滑鼠模式都在輸出裡,由使用端的終端機自己捲,這裡什麼都不送。
+    /// 請主機捲動 Pane。herdr 以外的聊天,歷史由使用端的終端機自己捲,程式在用全螢幕或滑鼠模式時才送,主機交給程式。登入 Shell 的歷史與程式要的滑鼠模式都在輸出裡,由使用端的終端機自己捲,這裡什麼都不送。
     pub fn scroll(&self, scroll: Scroll) -> Result<(), Error> {
         if self.read_only {
             return Err(Error::ReadOnly);
@@ -271,22 +327,28 @@ pub(crate) fn limited(size: TerminalSize) -> TerminalSize {
     }
 }
 
-/// 把主機的推送交給使用者,直到結束。重播到了才放出等它的那些,順序才對。
-async fn show(host: Host, target: String, mut pushes: Stream, events: mpsc::Sender<TerminalEvent>) {
+/// 把主機的推送交給使用者,直到結束。重播到了才放出等它的那些,順序才對;`ends_at_once` 時已經結束的不等重播。
+async fn show(host: Host, target: String, ends_at_once: bool, mut pushes: Stream, events: mpsc::Sender<TerminalEvent>) {
     let mut held = Vec::new();
     if host.greeting.supports(Capability::TerminalReplay) {
         let mut replaying = std::pin::pin!(timeout(REPLAY_TIMEOUT, replay(&host, target)));
         let mut open = true;
         let replayed = loop {
             tokio::select! {
-                replayed = &mut replaying => break replayed,
+                replayed = &mut replaying => break replayed.ok().flatten(),
                 push = pushes.next(), if open => match push {
-                    Some(push) => held.push(push),
+                    Some(push) => {
+                        let has_ended = matches!(push, ServerMessage::PaneTerminalClosed(_));
+                        held.push(push);
+                        if has_ended && ends_at_once {
+                            break None;
+                        }
+                    }
                     None => open = false,
                 },
             }
         };
-        if let Ok(Some(replay)) = replayed
+        if let Some(replay) = replayed
             && events.send(replay).await.is_err()
         {
             return;
