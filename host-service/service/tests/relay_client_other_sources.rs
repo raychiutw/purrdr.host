@@ -7,7 +7,11 @@ use std::sync::Arc;
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::agent_source::{SourceSession, Unavailable};
 use purrdr_host_service::protocol::{AgentCapability, AgentStatus};
-use purrdr_relay_client::{Ability, ChatStatus, Connection, Conversation, ConversationChange, Error, Message, OtherChatUpdates, OtherChats, Part, SourceState};
+use purrdr_relay_client::{
+    Ability, AgentMessage, AgentMessageDirection, ChatStatus, Connection, Conversation, ConversationChange, Error, Message, OtherChatUpdates, OtherChats, Part,
+    Role, SourceState,
+};
+use serde_json::{Value, json};
 use support::memory_source::{MemorySource, session};
 use support::relay_host::{RelayHost, Way, within};
 
@@ -265,7 +269,149 @@ async fn a_conversation_from_before_reconnecting_is_opened_again_from_the_list(w
     }
 }
 
+fn agent_messages(direction: &str, items: Value) -> Value {
+    json!({"type": "agentMessages", "direction": direction, "items": items})
+}
+
+fn mail(name: Option<&str>, subject: Option<&str>, body: &str) -> AgentMessage {
+    AgentMessage {
+        name: name.map(str::to_owned),
+        subject: subject.map(str::to_owned),
+        body: body.to_owned(),
+    }
+}
+
+/// 每則訊息的 id、角色與唯一的片段。
+fn told(messages: Vec<Message>) -> Vec<(String, Role, Part)> {
+    messages
+        .into_iter()
+        .map(|mut message| (message.id, message.role, message.parts.remove(0)))
+        .collect()
+}
+
+/// 前 201 則,每三則是收到的兩封、寄出的一封與安靜的回覆。
+fn correspond(seeds: &MemorySource) {
+    for number in 0..67 {
+        let received = json!([{"name": "審查工人", "subject": format!("#{number} 完成 🎉"), "body": "已併入 ✅。\n詳見 PR。"}, {"body": "第二封"}]);
+        seeds.say_between_agents(
+            "conversation-chat-1",
+            "system",
+            &agent_messages("received", received),
+            Some("審查工人 寄來兩封"),
+        );
+        let sent = json!([{"name": "協調者", "body": "NO_REPLY"}]);
+        seeds.say_between_agents("conversation-chat-1", "system", &agent_messages("sent", sent), Some("寄給協調者"));
+        seeds.say_between_agents("conversation-chat-1", "assistant", &json!({"type": "quiet"}), None);
+    }
+}
+
+fn corresponded(number: usize) -> (String, Role, Part) {
+    let id = format!("m{}", number + 1);
+    let received = vec![
+        mail(Some("審查工人"), Some(&format!("#{} 完成 🎉", number / 3)), "已併入 ✅。\n詳見 PR。"),
+        mail(None, None, "第二封"),
+    ];
+    match number % 3 {
+        0 => (
+            id,
+            Role::System,
+            Part::AgentMessages {
+                direction: AgentMessageDirection::Received,
+                messages: received,
+            },
+        ),
+        1 => {
+            let messages = vec![mail(Some("協調者"), None, "NO_REPLY")];
+            (
+                id,
+                Role::System,
+                Part::AgentMessages {
+                    direction: AgentMessageDirection::Sent,
+                    messages,
+                },
+            )
+        }
+        _ => (id, Role::Agent, Part::Quiet),
+    }
+}
+
+async fn what_agents_tell_each_other_is_not_what_the_user_says(way: Way) {
+    let seeds = seeds();
+    correspond(&seeds);
+    let host = host_with(&[&seeds]).await;
+    let connection = host.connect_reading_agent_messages(way).await;
+    let mut updates = connection.watch_other_chats();
+    let before = updated(&mut updates, |listed| !listed.chats.is_empty()).await.chats.remove(0);
+    let mut conversation = connection.conversation(before.conversation.as_ref().unwrap());
+
+    match next(&mut conversation).await {
+        ConversationChange::Replaced { messages, has_older } => {
+            assert_eq!((told(messages), has_older), ((1..201).map(corresponded).collect(), true));
+        }
+        other => panic!("{other:?}"),
+    }
+    let envelope = "──── From: someone (worker) ────";
+    for said in ["NO_REPLY", envelope] {
+        seeds.say("conversation-chat-1", "user", said);
+        match next(&mut conversation).await {
+            ConversationChange::Newer(messages) => assert_eq!((messages[0].role, texts(&messages)), (Role::User, vec![said]), "使用者自己打的"),
+            other => panic!("{other:?}"),
+        }
+    }
+    seeds.say("conversation-chat-1", "assistant", "NO_");
+    match next(&mut conversation).await {
+        ConversationChange::Newer(messages) => assert_eq!((messages[0].id.as_str(), texts(&messages)), ("m204", vec!["NO_"])),
+        other => panic!("{other:?}"),
+    }
+    seeds.rewrite_newest("conversation-chat-1", "assistant", &json!({"type": "quiet"}));
+    match next(&mut conversation).await {
+        ConversationChange::Newer(messages) => assert_eq!(told(messages), [("m204".to_owned(), Role::Agent, Part::Quiet)]),
+        other => panic!("{other:?}"),
+    }
+    conversation.load_older();
+    match next(&mut conversation).await {
+        ConversationChange::Older { messages, has_older } => assert_eq!((told(messages), has_older), (vec![corresponded(0)], false)),
+        other => panic!("{other:?}"),
+    }
+
+    let _host = host.restart().await;
+    let after = updated(&mut updates, |listed| {
+        let again = listed.chats.iter().find(|chat| chat.id == before.id);
+        again.is_some_and(|chat| chat.conversation.is_some() && chat.conversation != before.conversation)
+    })
+    .await
+    .chats
+    .remove(0);
+    match next(&mut connection.conversation(after.conversation.as_ref().unwrap())).await {
+        ConversationChange::Replaced { messages, .. } => {
+            let told = told(messages);
+            assert_eq!(told[..197], (4..201).map(corresponded).collect::<Vec<_>>(), "重新連線後仍分得出來");
+            assert_eq!(told[199].2, Part::Quiet);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn agent_messages_are_plain_notes_unless_asked_for(way: Way) {
+    let seeds = seeds();
+    let received = agent_messages("received", json!([{"name": "審查工人", "body": "好了"}]));
+    seeds.say_between_agents("conversation-chat-1", "system", &received, Some("審查工人\n好了"));
+    seeds.say_between_agents("conversation-chat-1", "assistant", &json!({"type": "quiet"}), None);
+    let host = host_with(&[&seeds]).await;
+    let connection = host.connect_including_other_sources(way).await;
+    let chat = first_other_chat(&connection).await;
+
+    match next(&mut connection.conversation(&chat.conversation.unwrap())).await {
+        ConversationChange::Replaced { messages, .. } => {
+            assert_eq!(told(messages), [("m1".to_owned(), Role::System, Part::Note("審查工人\n好了".to_owned()))]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 crate::each_way! {
+    what_agents_tell_each_other_is_not_what_the_user_says
+    agent_messages_are_plain_notes_unless_asked_for
     other_chats_are_listed_only_when_asked_for
     other_chats_are_read_again_when_asked
     chats_of_a_source_that_went_away_stay_and_come_back

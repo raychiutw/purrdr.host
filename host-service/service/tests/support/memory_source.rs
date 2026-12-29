@@ -15,7 +15,7 @@ use purrdr_host_service::protocol::{
     TranscriptContext, TranscriptStreamEnd,
 };
 use purrdr_host_service::transcript::TranscriptFailure;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -46,13 +46,27 @@ pub struct Creation {
     pub create: CreateEnd,
 }
 
+#[derive(Debug, Clone)]
+struct Said {
+    message: String,
+    /// 看不懂 Agent 訊息的讀者收到的。
+    otherwise: Option<String>,
+}
+
+#[derive(Debug)]
+struct Follower {
+    conversation: String,
+    agent_messages: bool,
+    sender: UnboundedSender<ConversationChange>,
+}
+
 #[derive(Debug)]
 struct State {
     presence: Presence,
     sessions: Vec<SourceSession>,
-    messages: HashMap<String, Vec<String>>,
+    messages: HashMap<String, Vec<Said>>,
     watchers: Vec<UnboundedSender<SourceChange>>,
-    followers: Vec<(String, UnboundedSender<ConversationChange>)>,
+    followers: Vec<Follower>,
     reads_hang: bool,
     done: Vec<Action>,
     results: HashMap<String, Outcome>,
@@ -87,12 +101,24 @@ impl State {
     }
 
     fn end_followers(&mut self, conversation: &str, why: TranscriptStreamEnd) {
-        self.followers.retain(|(followed, follower)| {
-            let ends = followed == conversation;
+        self.followers.retain(|follower| {
+            let ends = follower.conversation == conversation;
             if ends {
-                let _ = follower.send(ConversationChange::Ended(why));
+                let _ = follower.sender.send(ConversationChange::Ended(why));
             }
             !ends
+        });
+    }
+
+    fn tell_newest(&mut self, conversation: &str) {
+        let messages = &self.messages[conversation];
+        let newest = &messages[messages.len() - 1..];
+        self.followers.retain(|follower| {
+            let page = ConversationPage {
+                cursor: Some(messages.len().to_string()),
+                ..page(false, readable(newest, follower.agent_messages))
+            };
+            follower.conversation != conversation || follower.sender.send(ConversationChange::Page(Box::new(page))).is_ok()
         });
     }
 
@@ -112,7 +138,7 @@ impl State {
     fn move_to(&mut self, presence: Presence) {
         self.presence = presence;
         if presence != Presence::Available {
-            for (_, follower) in self.followers.drain(..) {
+            for Follower { sender: follower, .. } in self.followers.drain(..) {
                 let _ = follower.send(ConversationChange::Ended(TranscriptStreamEnd::Unreadable));
             }
         }
@@ -343,21 +369,49 @@ impl MemorySource {
     pub fn say(&self, conversation: &str, role: &str, text: &str) {
         let mut state = self.state();
         let messages = state.messages.entry(conversation.to_owned()).or_default();
-        let message = message(messages.len() + 1, role, text);
-        messages.push(message.clone());
-        let page = ConversationPage {
-            cursor: Some(messages.len().to_string()),
-            ..page(false, vec![message])
+        let message = message(messages.len() + 1, role, &json!({"type": "text", "text": text}));
+        messages.push(Said {
+            otherwise: Some(message.clone()),
+            message,
+        });
+        state.tell_newest(conversation);
+    }
+
+    /// `part` 只給看得懂 Agent 訊息的讀者;其他的收到 `note`,沒有就什麼都不送。
+    pub fn say_between_agents(&self, conversation: &str, role: &str, part: &Value, note: Option<&str>) {
+        let mut state = self.state();
+        let messages = state.messages.entry(conversation.to_owned()).or_default();
+        let number = messages.len() + 1;
+        messages.push(Said {
+            message: message(number, role, part),
+            otherwise: note.map(|note| message(number, role, &json!({"type": "note", "text": note}))),
+        });
+        state.tell_newest(conversation);
+    }
+
+    /// 改寫 `conversation` 的最後一則;識別不變。
+    pub fn rewrite_newest(&self, conversation: &str, role: &str, part: &Value) {
+        let mut state = self.state();
+        let messages = state.messages.get_mut(conversation).unwrap();
+        let number = messages.len();
+        messages[number - 1] = Said {
+            message: message(number, role, part),
+            otherwise: None,
         };
-        state
-            .followers
-            .retain(|(followed, follower)| followed != conversation || follower.send(ConversationChange::Page(Box::new(page.clone()))).is_ok());
+        state.tell_newest(conversation);
     }
 }
 
-fn message(number: usize, role: &str, text: &str) -> String {
+fn readable(messages: &[Said], agent_messages: bool) -> Vec<String> {
+    let readable = messages
+        .iter()
+        .filter_map(|said| if agent_messages { Some(&said.message) } else { said.otherwise.as_ref() });
+    readable.cloned().collect()
+}
+
+fn message(number: usize, role: &str, part: &Value) -> String {
     json!({"id": format!("m{number}"), "role": role, "date": format!("2026-12-23T01:00:{number:02}.000Z"), "isSidechain": false,
-           "parts": [{"type": "text", "text": text}]})
+           "parts": [part]})
     .to_string()
 }
 
@@ -494,10 +548,14 @@ impl AgentSource for MemorySource {
                 permission_mode: None,
                 observed_permission_modes: None,
             }),
-            ..page(reset, messages[range].to_vec())
+            ..page(reset, readable(&messages[range], request.agent_messages))
         };
         let (sender, receiver) = unbounded_channel();
-        state.followers.push((conversation.to_owned(), sender));
+        state.followers.push(Follower {
+            conversation: conversation.to_owned(),
+            agent_messages: request.agent_messages,
+            sender,
+        });
         Box::pin(std::future::ready(Ok(Reading {
             page,
             updates: received(receiver),

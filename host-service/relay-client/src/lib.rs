@@ -106,7 +106,7 @@ pub use host_setup::{
 };
 pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
-pub use message::{DelegationKind, DelegationResult, FileAction, Message, OutputId, Part, Role, TaskId, WorkflowId};
+pub use message::{AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, Message, OutputId, Part, Role, TaskId, WorkflowId};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
 pub use new_devices::{NewDevice, NewDeviceAnswer, NewDeviceChange, NewDeviceEnd, NewDeviceId, NewDevices};
 pub use notes::{Note, NoteAction};
@@ -168,7 +168,7 @@ impl Unclaimed {
             route: Some(resume::Route {
                 connector,
                 credentials,
-                other_sources: false,
+                accepts: resume::Accepts::default(),
             }),
             runtime: Handle::current(),
         }
@@ -189,7 +189,7 @@ impl Drop for Unclaimed {
 
 pub struct Client {
     connector: Arc<dyn connector::Connector>,
-    other_sources: bool,
+    accepts: resume::Accepts,
 }
 
 impl Default for Client {
@@ -216,20 +216,28 @@ impl Client {
     fn over(installation: Option<HostInstallation>, ssh: Option<SshSettings>) -> Self {
         Client {
             connector: Arc::new(connector::WebSocketConnector::new(installation, ssh)),
-            other_sources: false,
+            accepts: resume::Accepts::default(),
         }
     }
 
     /// 之後的連線也要 herdr 以外來源的聊天:[`Connection::other_chats`] 與它們等著的核准與提問。沒有要求的連線看不到,其他內容不變。
-    pub fn including_other_sources(self) -> Self {
-        Client { other_sources: true, ..self }
+    pub fn including_other_sources(mut self) -> Self {
+        self.accepts.other_sources = true;
+        self
+    }
+
+    /// 之後的連線把 Agent 訊息與安靜回覆分開交出:[`Part::AgentMessages`] 與 [`Part::Quiet`]。顯示得出這兩種的使用端才要求。
+    /// 沒有要求的連線,Agent 訊息是 [`Part::Note`],安靜回覆不會出現。
+    pub fn reading_agent_messages(mut self) -> Self {
+        self.accepts.agent_messages = true;
+        self
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_connector(connector: Arc<dyn connector::Connector>) -> Self {
         Client {
             connector,
-            other_sources: false,
+            accepts: resume::Accepts::default(),
         }
     }
 
@@ -344,7 +352,7 @@ impl Client {
         resume::Route {
             connector: self.connector.clone(),
             credentials: credentials.clone(),
-            other_sources: self.other_sources,
+            accepts: self.accepts,
         }
     }
 }

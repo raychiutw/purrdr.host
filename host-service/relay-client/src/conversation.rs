@@ -93,7 +93,7 @@ impl Located {
 pub enum ConversationChange {
     /// 丟掉手上所有的訊息,換成這些。
     Replaced { messages: Vec<Message>, has_older: bool },
-    /// 接在最後面。先前說過暫時讀不到時,空的表示又跟上了、沒有漏掉的。
+    /// 手上已經有同一個 [`Message::id`] 的就換成這一則(例如還在寫的回覆),其他的接在最後面。先前說過暫時讀不到時,空的表示又跟上了、沒有漏掉的。
     Newer(Vec<Message>),
     /// 接在最前面。
     Older { messages: Vec<Message>, has_older: bool },

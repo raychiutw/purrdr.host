@@ -154,6 +154,11 @@ impl RelayHost {
         self.connect_with(way, Client::including_other_sources).await
     }
 
+    /// 同 [`RelayHost::connect_including_other_sources`],也分得出 Agent 之間的訊息。
+    pub async fn connect_reading_agent_messages(&self, way: Way) -> Connection {
+        self.connect_with(way, |client| client.including_other_sources().reading_agent_messages()).await
+    }
+
     async fn connect_with(&self, way: Way, prepared: impl FnOnce(Client) -> Client) -> Connection {
         match way {
             Way::Relay => {

@@ -81,6 +81,14 @@ pub enum Part {
         from: String,
         report: String,
     },
+    /// Agent 訊息:Agent 互相寄的,不是使用者說的話。以 [`Client::reading_agent_messages`](crate::Client::reading_agent_messages) 連上的才有。
+    AgentMessages {
+        direction: AgentMessageDirection,
+        /// 依主機的順序。
+        messages: Vec<AgentMessage>,
+    },
+    /// 安靜回覆:Agent 表示這一輪沒有要說的話。以 [`Client::reading_agent_messages`](crate::Client::reading_agent_messages) 連上的才有。
+    Quiet,
     /// 使用者在 Agent 裡直接執行的指令。
     Command(String),
     CommandOutput {
@@ -96,6 +104,24 @@ pub enum Part {
     },
     /// 較新版本才有,或主機也認不得的內容。
     Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentMessageDirection {
+    /// 別的 Agent 寄給這個 Agent。
+    Received,
+    /// 這個 Agent 寄給別的 Agent。
+    Sent,
+}
+
+/// 一則 Agent 訊息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMessage {
+    /// 收到的是寄件者,寄出的是收件者;主機不知道時是空的。
+    pub name: Option<String>,
+    pub subject: Option<String>,
+    /// 主機只知道是誰寄的時是空字串。
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +299,18 @@ enum WirePart {
         origin: String,
         path: String,
     },
+    AgentMessages {
+        direction: String,
+        items: Vec<WireAgentMessage>,
+    },
+    Quiet {},
+}
+
+#[derive(Deserialize)]
+struct WireAgentMessage {
+    name: Option<String>,
+    subject: Option<String>,
+    body: String,
 }
 
 /// 主機送來的一頁。`of_subagent` 是假的時,背景子 Agent 自己的訊息不屬於這個對話,略過。
@@ -396,6 +434,21 @@ fn part(value: Value) -> Part {
             "readImage" | "toolImage" | "generatedImage" => file(FileAction::Image, path),
             _ => Part::Unsupported,
         },
+        WirePart::AgentMessages { direction, items } => {
+            let direction = match direction.as_str() {
+                "received" => AgentMessageDirection::Received,
+                "sent" => AgentMessageDirection::Sent,
+                _ => return Part::Unsupported,
+            };
+            let messages = items
+                .into_iter()
+                .map(|WireAgentMessage { name, subject, body }| AgentMessage { name, subject, body });
+            Part::AgentMessages {
+                direction,
+                messages: messages.collect(),
+            }
+        }
+        WirePart::Quiet {} => Part::Quiet,
     }
 }
 
@@ -497,6 +550,51 @@ mod tests {
                 (None, None),
             ]
         );
+    }
+
+    #[test]
+    fn the_shared_agent_message_cases_become_the_same_parts() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/agent-message-cases.json");
+        let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        let mut kinds = std::collections::BTreeSet::new();
+        for case in cases["cases"].as_array().unwrap() {
+            for message in case["messages"].as_array().unwrap() {
+                for wire in message[1].as_array().unwrap() {
+                    kinds.insert(wire["type"].as_str().unwrap());
+                    let expected = match wire["type"].as_str().unwrap() {
+                        "agentMessages" => Part::AgentMessages {
+                            direction: match wire["direction"].as_str().unwrap() {
+                                "received" => AgentMessageDirection::Received,
+                                "sent" => AgentMessageDirection::Sent,
+                                other => panic!("{other}"),
+                            },
+                            messages: wire["items"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|item| AgentMessage {
+                                    name: text(&item["name"]),
+                                    subject: text(&item["subject"]),
+                                    body: text(&item["body"]).unwrap(),
+                                })
+                                .collect(),
+                        },
+                        "quiet" => Part::Quiet,
+                        "text" => Part::Text(text(&wire["text"]).unwrap()),
+                        _ => continue,
+                    };
+                    assert_eq!(part(wire.clone()), expected, "{}", case["name"]);
+                }
+            }
+        }
+        assert!(["agentMessages", "quiet", "text"].iter().all(|kind| kinds.contains(kind)), "{kinds:?}");
+    }
+
+    #[test]
+    fn a_direction_from_a_newer_host_is_not_guessed() {
+        let newer = json!({"type": "agentMessages", "direction": "overheard", "items": [{"body": "好"}]});
+        assert_eq!(part(newer), Part::Unsupported);
     }
 
     #[test]

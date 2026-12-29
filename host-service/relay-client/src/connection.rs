@@ -1316,6 +1316,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn agent_messages_are_only_accepted_when_asked_for_and_an_older_host_is_not_an_error() {
+        let (mut relay, client) = Relay::new();
+        let credentials = relay.credentials();
+        let connecting = tokio::spawn(async move { client.reading_agent_messages().connect(&credentials).await });
+        let mut host = relay.answer().await;
+        host.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
+        let hello = host.request().await;
+        assert_eq!(
+            (&hello["accepts_agent_messages"], hello.get("accepts_agent_sources")),
+            (&json!(true), None),
+            "{hello}"
+        );
+        let mut welcome = welcome(&hello["request_id"]);
+        welcome["host_service_version"] = json!("0.29.0");
+        welcome["features"] = json!(["conversation_channel"]);
+        host.reply(welcome).await;
+        assert!(connecting.await.unwrap().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn what_an_older_host_does_not_know_is_not_sent() {
         for (version, workspaces, new_chats) in [
             ("0.16.9", false, false),
