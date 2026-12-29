@@ -16,7 +16,7 @@ use crate::tabs::checked_name;
 use crate::workspaces::{self, PaneId, WorkspaceId};
 
 /// 等主機建立完的上限,比主機自己等 herdr 的時間長。
-const CREATE_TIMEOUT: Duration = Duration::from_secs(70);
+pub(crate) const CREATE_TIMEOUT: Duration = Duration::from_secs(70);
 /// 主機等 Agent 就緒的時間。
 const LAUNCH_WAIT_MS: i64 = 60_000;
 /// 等啟動結果的上限,包括主機等 Agent 就緒與途中重新連線。
@@ -113,6 +113,17 @@ impl Usage {
 }
 
 impl NewTab {
+    /// 主機沒給編號就不知道建立了什麼。
+    pub(crate) fn in_new_workspace(workspace: String, pane: String) -> Result<Self, Error> {
+        Ok(NewTab {
+            workspace: WorkspaceId(identified(workspace)?),
+            tab: None,
+            pane: PaneId(identified(pane)?),
+            usage: Usage::default(),
+            discarding: Arc::default(),
+        })
+    }
+
     pub fn workspace(&self) -> &WorkspaceId {
         &self.workspace
     }
@@ -134,13 +145,7 @@ pub(crate) async fn create_workspace(host: &Host, folder: &str, name: Option<&st
         })
     };
     match host.change(Capability::NewChats, CREATE_TIMEOUT, Error::InvalidFolder, create).await? {
-        ServerMessage::WorkspaceCreateResult(created) => Ok(NewTab {
-            workspace: WorkspaceId(identified(created.workspace_id)?),
-            tab: None,
-            pane: PaneId(identified(created.root_pane_id)?),
-            usage: Usage::default(),
-            discarding: Arc::default(),
-        }),
+        ServerMessage::WorkspaceCreateResult(created) => NewTab::in_new_workspace(created.workspace_id, created.root_pane_id),
         _ => Err(Error::OutcomeUnknown),
     }
 }

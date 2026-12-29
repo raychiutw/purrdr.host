@@ -28,6 +28,7 @@ use crate::stop::{self, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
 use crate::workspaces::{self, Workspace, WorkspaceId};
+use crate::worktrees::{self, GitProject, WorktreeError};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -146,6 +147,17 @@ impl Connection {
     /// 在現有的 Workspace 建立 Tab;沒有 `name` 時 herdr 給順序號。同 [`Connection::create_workspace`],不自動重送。
     pub async fn create_tab(&self, workspace: &WorkspaceId, name: Option<&str>) -> Result<NewTab, Error> {
         new_chat::create_tab(&self.host, workspace, name).await
+    }
+
+    /// 從 `workspace` 的 Git 專案新增 worktree,開成新的 Workspace。沒有 `branch` 這個分支就建立,已經有就切到那個分支。
+    /// 同 [`Connection::create_workspace`],不自動重送。之後 [`Connection::discard`] 只關 Workspace,worktree 的資料夾與分支留在主機上。
+    pub async fn create_worktree(&self, workspace: &WorkspaceId, branch: &str) -> Result<NewTab, WorktreeError> {
+        worktrees::create(&self.host, workspace, branch).await
+    }
+
+    /// 這個 Workspace 是不是 Git 專案。主機只看得到有 Agent 的資料夾,判斷不了時是 [`GitProject::Unknown`]:照常可以新增,不是的話會回 [`Error::NotGitProject`]。
+    pub async fn git_project(&self, workspace: &Workspace) -> Result<GitProject, Error> {
+        worktrees::git_project(&self.host, workspace).await
     }
 
     /// 啟動 Agent 並等它就緒,可能要一分鐘。[`Error::OutcomeUnknown`] 是不知道啟動了沒有,再送同一次是安全的。
@@ -761,6 +773,18 @@ mod tests {
         nothing_was_sent(&connection, &mut host).await;
         let (_relay, connection, _host) = connected_to("0.15.0").await;
         assert!(connection.supports(Capability::ManageTabs));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worktree_is_not_created_on_a_host_that_cannot() {
+        let (_relay, connection, mut host) = connected_to("0.6.0").await;
+
+        let refused = connection.create_worktree(&WorkspaceId::from("w".to_owned()), "feature").await.unwrap_err();
+
+        assert_eq!(refused.reason, Error::HostTooOld);
+        nothing_was_sent(&connection, &mut host).await;
+        let (_relay, connection, _host) = connected_to("0.6.1").await;
+        assert!(connection.supports(Capability::Worktrees));
     }
 
     fn half_created(asked: &Value, terminal: &str, shell_activity: &str) -> Value {

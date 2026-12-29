@@ -9,7 +9,7 @@
 - `host-service/relay-client`(`purrdr-relay-client`):中繼 client(GLOSSARY)。不依賴 `service`,也不進主機服務的發行檔;`test-support` feature 只給測試換掉連線。
 - `host-service/relay-cli`(`purrdr-relay-cli`):中繼 client 的命令列小工具,薄外殼。
 
-中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,開新聊天在 `relay_client_new_chat.rs`,改名與關閉 Tab 在 `relay_client_tabs.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,以 HTTPS 配對在 `relay_client_https.rs`,以 SSH 加入在 `relay_client_ssh.rs`(只在 Unix 跑),共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
+中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,開新聊天在 `relay_client_new_chat.rs`,改名與關閉 Tab 在 `relay_client_tabs.rs`,新增 worktree 在 `relay_client_worktrees.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,以 HTTPS 配對在 `relay_client_https.rs`,以 SSH 加入在 `relay_client_ssh.rs`(只在 Unix 跑),共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
 
 - 斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。斷線後重連遇 409 可能是自己的舊連線還占著名額,有限次重試後才說裝置已滿;第一次連線遇 409 立刻說明。
 - 怎麼建立通道只有一個接點:`connector.rs` 的 `Connector`。經中繼是一條密文的線(`connect`),直接連是一條協定訊息的線(`open`);連上之後的打招呼、沉默逾時、重連與操作都在 `resume.rs` 的 `Link` 以上,不分連線方式。新的直接連線方式只加一個 `Place`、它的憑證內容與建立通道的方法。
@@ -33,6 +33,8 @@
 - 開新聊天在 `new_chat.rs`,列表在 `workspaces.rs`。建立 Workspace 與 Tab 沒有識別碼,結果不明就回 `OutcomeUnknown`,由呼叫端重新讀取 `Connection::workspaces`;主機沒給編號也算不明,不猜。
 - `NewTab` 只能由建立得到,`Connection::discard` 只收它。關之前重新讀取列表,還是剛建立時的樣子才關;Agent 啟動了或結果不明、多了 Pane 或 Agent、shell 正在執行指令、關掉會連同原本就有的 Workspace 一起關的都留著。關掉或已經不在的不再送,結果不明後再關要比對終端機識別碼,編號可能已經給了別的 Tab。送出關閉之後,除非主機明確說沒關、之前也沒有不明的關閉,那個 Tab 不能再啟動 Agent。建立的回應沒有終端機識別碼,所以第一次關之前編號就換了主人的看不出來。
 - 替 Tab 改名與關閉在 `tabs.rs`,都沒有識別碼,結果不明時由呼叫端重新讀取 `Connection::workspaces`。Tab 不在是 `TabGone`。有幾個 Pane、Agent 是否在工作、是不是 Workspace 的最後一個 Tab,都從同一份列表看;關掉最後一個 Tab 會連 Workspace 一起關。
+- 新增 worktree 在 `worktrees.rs`,和建立 Workspace 一樣得到 `NewTab`。分支已經存在時,主機會切到那個分支,不算失敗。git 拒絕的原因是 `WorktreeRefused` 加 `WorktreeError::detail`:原文隨主機的語言而不同,只給使用者看,不解讀。
+- `Connection::git_project` 用 `git.status` 判斷,主機只收目前有 Agent 的工作資料夾。每個 Pane 的資料夾都問得到而且答案相同才回是或不是,否則是 `Unknown`。
 - 一次 `AgentLaunch` 有自己的識別碼。Pane 的 shell 還沒準備好(`agent_pane_busy`)時換識別碼再試幾次;識別碼依次數固定,再送同一次會照同樣的順序拿到同樣的結果,不會啟動兩次。
 - 只有 `Launched::Ready` 給的 `ReadyAgent` 能建立第一則訊息(`OutgoingMessage::first`);還沒就緒的從聊天列表送。`Chat::id` 的 `pane()` 與 `NewTab::pane` 相同就是那一筆聊天。
 - 憑證要留到下次啟動時,用 `Credentials::to_secret_string` 存進系統安全儲存區,以 `from_secret_string` 讀回;格式帶版本,改欄位要遞增並仍讀得懂舊版,否則使用者得重新配對。中繼以外的連線方式多一個 `kind`;沒有 `kind` 的就是中繼。

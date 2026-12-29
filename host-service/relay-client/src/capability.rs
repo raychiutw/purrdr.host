@@ -28,6 +28,8 @@ pub enum Capability {
     NewChats,
     /// 替 Tab 改名與關閉 Tab。
     ManageTabs,
+    /// 新增 worktree。
+    Worktrees,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -51,6 +53,7 @@ impl Capability {
             Capability::Workspaces => Sign::Since(0, 17, 0),
             Capability::NewChats => Sign::Since(0, 22, 0),
             Capability::ManageTabs => Sign::Since(0, 15, 0),
+            Capability::Worktrees => Sign::Since(0, 6, 1),
         }
     }
 }

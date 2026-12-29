@@ -146,12 +146,29 @@ impl Host {
         rejected: Error,
         message: impl FnOnce(String) -> ClientMessage,
     ) -> Result<ServerMessage, Error> {
-        self.may_write()?;
-        self.require(capability)?;
-        match self.ask(limit, &Arc::default(), message).await? {
-            ServerMessage::ErrorMessage(error) if error.code == ErrorCode::InvalidMessage => Err(rejected),
-            ServerMessage::ErrorMessage(error) if Error::leaves_doubt(&error) => Err(Error::OutcomeUnknown),
-            ServerMessage::ErrorMessage(error) => Err(Error::reason(&error)),
+        self.try_change(capability, limit, rejected, message).await.map_err(|(reason, _)| reason)
+    }
+
+    /// 同 [`Host::change`],失敗時連同主機的說明。
+    pub(crate) async fn try_change(
+        &self,
+        capability: Capability,
+        limit: Duration,
+        rejected: Error,
+        message: impl FnOnce(String) -> ClientMessage,
+    ) -> Result<ServerMessage, (Error, Option<String>)> {
+        let unsent = |reason| (reason, None);
+        self.may_write().map_err(unsent)?;
+        self.require(capability).map_err(unsent)?;
+        match self.ask(limit, &Arc::default(), message).await.map_err(unsent)? {
+            ServerMessage::ErrorMessage(error) => {
+                let reason = match error.code {
+                    ErrorCode::InvalidMessage => rejected,
+                    _ if Error::leaves_doubt(&error) => Error::OutcomeUnknown,
+                    _ => Error::reason(&error),
+                };
+                Err((reason, Some(error.message)))
+            }
             reply => Ok(reply),
         }
     }

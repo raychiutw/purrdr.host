@@ -35,6 +35,7 @@ mod tabs;
 mod terminal;
 mod this_computer;
 mod workspaces;
+mod worktrees;
 
 use std::sync::Arc;
 
@@ -66,6 +67,7 @@ pub use stop::{StopOutcome, StopReport};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 pub use this_computer::{HostInstallation, ThisComputer};
 pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId};
+pub use worktrees::{GitProject, WorktreeError};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。
 #[cfg(feature = "test-support")]

@@ -104,6 +104,12 @@ pub enum Error {
     PaneBusy,
     /// 主機上已經有同名的 Agent;什麼都沒做。
     AgentNameTaken,
+    /// 分支名稱是空白、太長或含有不能用的字元;什麼都沒做。
+    InvalidBranch,
+    /// 這個 Workspace 不是 Git 專案;什麼都沒做。
+    NotGitProject,
+    /// 主機上的 git 沒有建立 worktree,例如資料夾已經存在,或分支正在別的 worktree 使用。
+    WorktreeRefused,
     /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
@@ -159,6 +165,8 @@ impl Error {
                 "agent_pane_busy" => Error::PaneBusy,
                 "agent_name_taken" => Error::AgentNameTaken,
                 "agent_not_ready" => Error::AgentNotReady,
+                "not_git_worktree" => Error::NotGitProject,
+                "worktree_create_failed" => Error::WorktreeRefused,
                 _ => match Error::of_host(answer) {
                     Error::HerdrFailed => Error::HerdrRefused,
                     error => error,
@@ -269,6 +277,11 @@ impl std::fmt::Display for Error {
             Error::AgentUnsupported => "herdr on the host cannot start this agent, so nothing was done; choose another one, or update herdr there.",
             Error::PaneBusy => "Something is already running in this pane, so nothing was started; look at its terminal first.",
             Error::AgentNameTaken => "herdr already has an agent with this name, so nothing was started; close that one, or start in a new tab.",
+            Error::InvalidBranch => "This branch name cannot be used, so nothing was done; enter a shorter one without spaces or special characters.",
+            Error::NotGitProject => "This workspace is not in a Git repository, so no worktree was created; choose another workspace.",
+            Error::WorktreeRefused => {
+                "Git on the host did not create the worktree; its folder may already exist, or the branch may be in use in another worktree."
+            }
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
