@@ -224,7 +224,6 @@ impl Follow for Watch {
         let mut watched = self.read(host, outlet).await?;
         loop {
             let mut events = chats::subscribe(host, &EVENTS, &watched).await?;
-            // 訂閱成立之前的變化要再讀一次才看得到。
             let mut panes = self.read(host, outlet).await?;
             while panes == watched {
                 let mut event = events.next().await;

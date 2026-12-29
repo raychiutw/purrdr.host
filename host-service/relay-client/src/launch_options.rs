@@ -1,5 +1,7 @@
 //! 啟動 Agent 時可以選的模型與推理強度。清單只來自主機,這裡不補也不猜。
 
+use std::time::Duration;
+
 use purrdr_protocol::{AgentLaunchOptions, ClientMessage, ServerMessage};
 
 use crate::capability::Capability;
@@ -7,6 +9,9 @@ use crate::chats::printable;
 use crate::error::Error;
 use crate::host::Host;
 use crate::new_chat::AgentKind;
+
+/// 主機執行 Agent 取得清單最多 20 秒。
+const OPTIONS_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// 名稱都是一行,已去掉控制字元。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +53,8 @@ pub(crate) async fn read(host: &Host, kind: &AgentKind) -> Result<LaunchOptions,
             kind: kind.as_str().to_owned(),
         })
     };
-    let ServerMessage::AgentLaunchOptionsResult(options) = host.read(Capability::LaunchOptions, Error::OptionsUnavailable, ask).await? else {
+    let answer = host.read_within(OPTIONS_TIMEOUT, Capability::LaunchOptions, Error::OptionsUnavailable, ask);
+    let ServerMessage::AgentLaunchOptionsResult(options) = answer.await? else {
         return Err(Error::ConnectionFailed);
     };
     if options.support != "supported" {

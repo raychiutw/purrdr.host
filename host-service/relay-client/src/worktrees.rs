@@ -82,7 +82,7 @@ fn readable(text: &str) -> String {
 
 /// 主機只看得到有 Agent 的資料夾;每個 Pane 的資料夾都問得到而且答案相同才算知道。
 pub(crate) async fn git_project(host: &Host, workspace: &Workspace) -> Result<GitProject, Error> {
-    host.require(Capability::Worktrees)?;
+    host.require(Capability::GitProjects)?;
     let panes: Vec<_> = workspace.tabs.iter().flat_map(|tab| &tab.panes).collect();
     let with_agent: BTreeSet<&str> = panes
         .iter()

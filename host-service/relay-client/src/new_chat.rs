@@ -203,7 +203,7 @@ impl AgentLaunch {
         })
     }
 
-    /// 接續舊的 session;它的對話紀錄不在了是 [`Error::SessionGone`]。
+    /// 接續舊的 session;它的對話紀錄不在了是 [`Error::SessionGone`]。`tab` 要開在 [`PastSession::folder`],否則 Agent 可能找不到它。
     pub fn resume(tab: &NewTab, session: &PastSession) -> Result<Self, Error> {
         Ok(AgentLaunch {
             session: Some(session.id.clone()),

@@ -131,8 +131,19 @@ impl Host {
 
     /// 主機有這項功能才送的讀取;主機以錯誤回應時就是那個原因。功能有而主機仍說訊息不合格時是 `rejected`。
     pub(crate) async fn read(&self, capability: Capability, rejected: Error, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
+        self.read_within(REQUEST_TIMEOUT, capability, rejected, message).await
+    }
+
+    /// 同 [`Host::read`],給主機自己就要花一段時間的讀取。
+    pub(crate) async fn read_within(
+        &self,
+        limit: Duration,
+        capability: Capability,
+        rejected: Error,
+        message: impl FnOnce(String) -> ClientMessage,
+    ) -> Result<ServerMessage, Error> {
         self.require(capability)?;
-        match self.request(message).await? {
+        match self.ask(limit, &Arc::default(), message).await? {
             ServerMessage::ErrorMessage(error) if error.code == ErrorCode::InvalidMessage => Err(rejected),
             ServerMessage::ErrorMessage(error) => Err(Error::reason(&error)),
             reply => Ok(reply),

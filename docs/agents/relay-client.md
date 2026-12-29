@@ -28,15 +28,15 @@
 - hello 帶 `accepts_herdr_state`(沒有 herdr 的主機也連得上、撤銷得掉),`app_version` 固定是 `0.56.0`,意思是看得懂那一版起的錯誤碼,不是 client 自己的版本;不帶的話主機會把較新的錯誤碼換成舊的,分不出結果不明與請求已經結束。
 - 公開介面只有型別化的操作,不露出協定訊息、訂閱編號或游標;`Connection` 上一個操作一個模組。主機沒有的功能回 `HostTooOld`,唯讀裝置的寫入回 `ReadOnly`,兩者都不送出。
 - 主機有沒有一項功能只看 `Capability`(`capability.rs`):有功能名稱的用 `Sign::Feature`,沒有功能名稱的舊訊息用 `Sign::Since`(第一個含有那則訊息的正式版;beta 比同版號的正式版舊,看不懂的版本當成沒有)。
-- 新的操作用 `host.rs` 的 `Host::read` 與 `Host::change` 送(列表共用 `chats::list`):先看唯讀與 `Capability`,主機的錯誤轉成 `Error`。`change` 的 `rejected` 是功能有、主機仍回 `invalid_message` 時的原因,呼叫端要能從它知道改哪裡。
+- 新的操作用 `host.rs` 的 `Host::read` 與 `Host::change` 送(列表共用 `chats::list`):先看唯讀與 `Capability`,主機的錯誤轉成 `Error`。要連同主機的說明用 `try_change`;主機自己就要花一段時間的讀取用 `read_within`。要分辨這裡沒有對應的錯誤碼時才直接用 `Host::request`(`git_project`),仍先 `require`。`rejected` 是功能有、主機仍回 `invalid_message` 時的原因,呼叫端要能從它知道改哪裡。
 - 新操作的失敗原因在 `Error::reason` 對應,由 `read`、`change` 與第一則訊息使用;較早的操作(列表、送訊息給聊天、停止、回答、終端機)用較粗的 `of_host`,使用端已經照它顯示,不改。會改變主機的請求先看 `leaves_doubt`:herdr 逾時、斷線或回應看不懂都是 `OutcomeUnknown`。使用者能採取不同行動的原因各有一種;herdr 給了這裡不認得的錯誤碼是 `HerdrRefused`,沒有回答是 `HerdrFailed`。herdr 沒在執行(`HerdrStopped`)是主機在失敗之後才查的,當成沒做。
 - 開新聊天在 `new_chat.rs`,列表在 `workspaces.rs`。建立 Workspace 與 Tab 沒有識別碼,結果不明就回 `OutcomeUnknown`,由呼叫端重新讀取 `Connection::workspaces`;主機沒給編號也算不明,不猜。
 - `NewTab` 只能由建立得到,`Connection::discard` 只收它。關之前重新讀取列表,還是剛建立時的樣子才關;Agent 啟動了或結果不明、多了 Pane 或 Agent、shell 正在執行指令、關掉會連同原本就有的 Workspace 一起關的都留著。關掉或已經不在的不再送,結果不明後再關要比對終端機識別碼,編號可能已經給了別的 Tab。送出關閉之後,除非主機明確說沒關、之前也沒有不明的關閉,那個 Tab 不能再啟動 Agent。建立的回應沒有終端機識別碼,所以第一次關之前編號就換了主人的看不出來。
-- 替 Tab 改名與關閉在 `tabs.rs`,都沒有識別碼,結果不明時由呼叫端重新讀取 `Connection::workspaces`。Tab 不在是 `TabGone`。有幾個 Pane、Agent 是否在工作、是不是 Workspace 的最後一個 Tab,都從同一份列表看;關掉最後一個 Tab 會連 Workspace 一起關。
+- 替 Tab 改名與關閉在 `tabs.rs`,都沒有識別碼,結果不明時由呼叫端重新讀取 `Connection::workspaces`。Tab 不在是 `TabGone`。改名(0.13.1)比關閉(0.15.0)早有,各有自己的 `Capability`。有幾個 Pane、Agent 是否在工作、是不是 Workspace 的最後一個 Tab,都從同一份列表看;關掉最後一個 Tab 會連 Workspace 一起關。
 - 新增 worktree 在 `worktrees.rs`,和建立 Workspace 一樣得到 `NewTab`。分支已經存在時,主機會切到那個分支,不算失敗。git 拒絕的原因是 `WorktreeRefused` 加 `WorktreeError::detail`:原文隨主機的語言而不同,只給使用者看,不解讀。
 - `Connection::git_project` 用 `git.status` 判斷,主機只收目前有 Agent 的工作資料夾。每個 Pane 的資料夾都問得到而且答案相同才回是或不是,否則是 `Unknown`。
-- 舊的 session 在 `sessions.rs`:`recent_sessions` 是整台主機(`Capability::AllSessions`),`sessions_in` 是指定資料夾(`Capability::FolderSessions`),Claude 與 Codex 各問一次再合併。主機不說清單有沒有截短,到了上限 50 筆就當成可能還有。整台主機的清單會排除正在執行的,主機讀不到 herdr 時不會;指定資料夾一律不排除,由 `may_include_running` 說明。摘要是對話內容,`Debug` 不印。
-- 接續以 `AgentLaunch::resume` 在 `NewTab` 啟動,建立與啟動的規則和開新聊天相同。
+- 舊的 session 在 `sessions.rs`:`recent_sessions` 是整台主機(`Capability::AllSessions`),`sessions_in` 是指定資料夾(`Capability::FolderSessions`),Claude 與 Codex 各問一次再合併。主機不說清單有沒有截短,到了上限 50 筆就當成可能還有。整台主機的清單會排除正在執行的,主機讀不到 herdr 時不會;指定資料夾一律不排除,由 `may_include_running` 說明;`PastSession::is_open_in` 比對 Workspace 列表裡每個 Pane 的 Agent,不能用聊天列表,它一個 Tab 只有一個。摘要是對話內容,`Debug` 不印。
+- 接續以 `AgentLaunch::resume` 在 `NewTab` 啟動,建立與啟動的規則和開新聊天相同。Tab 要開在 session 原本的資料夾:主機只確認對話紀錄還在,不比對資料夾。
 - 瀏覽資料夾在 `folders.rs`,起點是打招呼時主機說的家目錄。上一層與子資料夾的路徑照主機的系統組(Windows 與其他不同),使用端不自己拼。
 - 模型與推理強度的選項在 `launch_options.rs`,只列主機給的。`AgentLaunch::with_options` 換了內容就換識別碼;主機沒有這項功能時不送,不會悄悄用預設值啟動。
 - 終端機以 Pane 開啟(`open_pane_terminal`),不必有 Agent;只有終端機的 Tab 就是建立之後不啟動 Agent。以聊天開啟的 `open_terminal` 是同一條路。

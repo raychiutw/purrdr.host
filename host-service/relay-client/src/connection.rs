@@ -656,15 +656,16 @@ mod tests {
         }
 
         async fn starts_over(&mut self) {
-            self.starts_over_at("0.30.0").await;
+            self.starts_over_at("0.30.0", &["conversation_channel"]).await;
         }
 
-        async fn starts_over_at(&mut self, version: &str) {
+        async fn starts_over_at(&mut self, version: &str, features: &[&str]) {
             self.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
             let hello = self.request().await;
             assert_eq!(hello["type"], "hello");
             let mut welcome = welcome(&hello["request_id"]);
             welcome["host_service_version"] = json!(version);
+            welcome["features"] = json!(features);
             self.reply(welcome).await;
         }
 
@@ -707,7 +708,7 @@ mod tests {
         json!({
             "type": "welcome", "request_id": request_id, "protocol_version": 1, "host_service_version": "0.30.0",
             "herdr": {"version": "0.9.5", "protocol": 1, "capabilities": []}, "read_only": false,
-            "features": ["conversation_channel"]
+            "features": []
         })
     }
 
@@ -725,12 +726,16 @@ mod tests {
     }
 
     async fn connected_to(version: &str) -> (Relay, Arc<Connection>, Host) {
+        connected_with(version, &["conversation_channel"]).await
+    }
+
+    async fn connected_with(version: &str, features: &[&str]) -> (Relay, Arc<Connection>, Host) {
         let (mut relay, client) = Relay::new();
         let credentials = relay.credentials();
         let connecting = tokio::spawn(async move { client.connect(&credentials).await });
         let mut host = relay.answer().await;
         assert_eq!(host.asked.last_received_seq, 0);
-        host.starts_over_at(version).await;
+        host.starts_over_at(version, features).await;
         (relay, Arc::new(connecting.await.unwrap().unwrap()), host)
     }
 
@@ -802,15 +807,25 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn tabs_are_not_changed_on_a_host_that_cannot() {
-        let (_relay, connection, mut host) = connected_to("0.14.9").await;
         let tab = crate::TabId::from("t".to_owned());
-
+        let (_relay, connection, mut host) = connected_to("0.13.0").await;
         assert_eq!(connection.rename_tab(&tab, "帳本").await, Err(Error::HostTooOld));
         assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld));
-
         nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.14.9").await;
+        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld), "改名比關閉早有");
+        let renaming = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.rename_tab(&tab, "帳本").await }
+        });
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "tab.rename");
+        host.reply(json!({"type": "tab.rename.result", "request_id": asked["request_id"]})).await;
+        assert_eq!(renaming.await.unwrap(), Ok(()));
+
         let (_relay, connection, _host) = connected_to("0.15.0").await;
-        assert!(connection.supports(Capability::ManageTabs));
+        assert!(connection.supports(Capability::CloseTab));
     }
 
     #[tokio::test(start_paused = true)]
@@ -821,8 +836,15 @@ mod tests {
 
         assert_eq!(refused.reason, Error::HostTooOld);
         nothing_was_sent(&connection, &mut host).await;
-        let (_relay, connection, _host) = connected_to("0.6.1").await;
+        let (_relay, connection, mut host) = connected_to("0.6.1").await;
         assert!(connection.supports(Capability::Worktrees));
+        let workspace = Workspace {
+            id: WorkspaceId::from("w".to_owned()),
+            name: String::new(),
+            tabs: Vec::new(),
+        };
+        assert_eq!(connection.git_project(&workspace).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -866,7 +888,21 @@ mod tests {
         nothing_was_sent(&connection, &mut host).await;
         let (_relay, connection, _host) = connected_to("0.12.0").await;
         assert!(connection.supports(Capability::Folders) && !connection.supports(Capability::LaunchOptions));
-        assert_eq!(connection.folders(None).await.unwrap_err(), Error::FolderNotFound, "主機沒說家目錄在哪裡");
+        assert_eq!(connection.folders(None).await.unwrap_err(), Error::FolderUnreadable, "主機沒說家目錄在哪裡");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn launch_options_wait_as_long_as_the_host_does() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_launch_options"]).await;
+        let asking = tokio::spawn(async move { connection.launch_options(&AgentKind::from("agy".to_owned())).await });
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "agent.launch_options");
+
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "launch_options_unsupported", "message": ""}))
+            .await;
+
+        assert_eq!(asking.await.unwrap().unwrap_err(), Error::OptionsUnavailable);
     }
 
     #[tokio::test(start_paused = true)]

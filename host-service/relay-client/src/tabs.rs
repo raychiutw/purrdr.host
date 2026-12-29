@@ -23,7 +23,7 @@ pub(crate) async fn rename(host: &Host, tab: &TabId, name: &str) -> Result<(), E
     host.may_write()?;
     let (tab_id, label) = (tab.0.clone(), checked_name(name)?);
     let rename = |request_id| ClientMessage::TabRename(TabRename { request_id, tab_id, label });
-    match host.change(Capability::ManageTabs, REQUEST_TIMEOUT, Error::TabGone, rename).await? {
+    match host.change(Capability::RenameTab, REQUEST_TIMEOUT, Error::TabGone, rename).await? {
         ServerMessage::TabRenameResult(_) => Ok(()),
         _ => Err(Error::OutcomeUnknown),
     }
@@ -32,7 +32,7 @@ pub(crate) async fn rename(host: &Host, tab: &TabId, name: &str) -> Result<(), E
 pub(crate) async fn close(host: &Host, tab: &TabId) -> Result<(), Error> {
     let tab_id = tab.0.clone();
     let close = |request_id| ClientMessage::TabClose(TabClose { request_id, tab_id });
-    match host.change(Capability::ManageTabs, REQUEST_TIMEOUT, Error::TabGone, close).await? {
+    match host.change(Capability::CloseTab, REQUEST_TIMEOUT, Error::TabGone, close).await? {
         ServerMessage::TabCloseResult(_) => Ok(()),
         _ => Err(Error::OutcomeUnknown),
     }

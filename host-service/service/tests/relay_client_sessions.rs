@@ -131,9 +131,9 @@ async fn a_shortened_list_says_so(way: Way) {
 
 async fn sessions_that_are_running_are_left_out_or_recognised(way: Way) {
     let herdr = herdr_for_launching().await;
-    let mut running = snapshot(&[("w1", &[("w1:t1", "w1:p1", Some("idle"))])]);
+    let mut running = snapshot(&[("w1", &[("w1:t1", "w1:p1", Some("idle")), ("w1:t1", "w1:p2", Some("idle"))])]);
     let session = json!({"source": "herdr:claude", "agent": "claude", "kind": "id", "value": CLAUDE});
-    running["result"]["snapshot"]["agents"][0]["agent_session"] = session;
+    running["result"]["snapshot"]["agents"][1]["agent_session"] = session;
     herdr.set_reply("session.snapshot", running);
     let home = Home::with_sessions();
     let host = home.host(herdr).await;
@@ -142,10 +142,10 @@ async fn sessions_that_are_running_are_left_out_or_recognised(way: Way) {
     let listed = within(connection.recent_sessions()).await.unwrap();
     assert_eq!(ids(&listed), [(ELSEWHERE, "claude"), (CODEX, "codex")]);
 
-    let chat = &within(connection.chats()).await.unwrap()[0];
+    let workspaces = within(connection.workspaces()).await.unwrap();
     let listed = within(connection.sessions_in(folder())).await.unwrap();
-    let open: Vec<bool> = listed.sessions.iter().map(|session| session.is_open_in(chat)).collect();
-    assert_eq!(open, [true, false]);
+    let open: Vec<bool> = listed.sessions.iter().map(|session| session.is_open_in(&workspaces)).collect();
+    assert_eq!(open, [true, false], "不是 Tab 的第一個 Agent 也認得出來");
 
     host.herdr.set_reply("session.snapshot", refusal("something_new"));
     let listed = within(connection.recent_sessions()).await.unwrap();

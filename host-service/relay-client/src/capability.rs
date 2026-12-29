@@ -26,10 +26,14 @@ pub enum Capability {
     Workspaces,
     /// 列出可用的 Agent,建立 Workspace 與 Tab 並啟動 Agent。
     NewChats,
-    /// 替 Tab 改名與關閉 Tab。
-    ManageTabs,
+    /// 替 Tab 改名。
+    RenameTab,
+    /// 關閉 Tab。
+    CloseTab,
     /// 新增 worktree。
     Worktrees,
+    /// 判斷一個 Workspace 是不是 Git 專案。
+    GitProjects,
     /// 列出指定資料夾的舊 session。
     FolderSessions,
     /// 列出整台主機的舊 session。
@@ -60,8 +64,10 @@ impl Capability {
             Capability::TerminalReplay => Sign::Feature("terminal_replay"),
             Capability::Workspaces => Sign::Since(0, 17, 0),
             Capability::NewChats => Sign::Since(0, 22, 0),
-            Capability::ManageTabs => Sign::Since(0, 15, 0),
+            Capability::RenameTab => Sign::Since(0, 13, 1),
+            Capability::CloseTab => Sign::Since(0, 15, 0),
             Capability::Worktrees => Sign::Since(0, 6, 1),
+            Capability::GitProjects => Sign::Since(0, 7, 0),
             Capability::FolderSessions => Sign::Since(0, 7, 0),
             Capability::AllSessions => Sign::Feature("sessions_list_all"),
             Capability::Folders => Sign::Since(0, 12, 0),

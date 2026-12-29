@@ -33,7 +33,7 @@ pub(crate) async fn list(host: &Host, folder: Option<&str>) -> Result<FolderList
     host.require(Capability::Folders)?;
     let folder = match folder {
         Some(folder) => folder.to_owned(),
-        None => host.greeting.home().ok_or(Error::FolderNotFound)?,
+        None => host.greeting.home().ok_or(Error::FolderUnreadable)?,
     };
     let list = |request_id| {
         ClientMessage::DirectoryList(DirectoryList {
@@ -76,7 +76,6 @@ fn parent(folder: &str) -> Option<String> {
     let folder = folder.trim_end_matches(separators);
     let (above, _) = folder.rsplit_once(separators)?;
     let above = above.trim_end_matches(separators);
-    // 磁碟機、`/` 與 `\\伺服器\共用` 是最上層。
     if folder.starts_with(r"\\") {
         let depth = above.split(separators).filter(|part| !part.is_empty()).count();
         return (depth >= 2).then(|| above.to_owned());

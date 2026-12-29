@@ -3,10 +3,11 @@
 use purrdr_protocol::{ClientMessage, ResumableAgentKind, ServerMessage, SessionsList, SessionsListResult};
 
 use crate::capability::Capability;
-use crate::chats::{self, Chat, printable};
+use crate::chats::{self, printable};
 use crate::error::Error;
 use crate::host::Host;
 use crate::new_chat::AgentKind;
+use crate::workspaces::Workspace;
 
 /// 主機一次最多列幾筆;剛好這麼多時分不出後面還有沒有。
 const LISTED: usize = 50;
@@ -33,7 +34,7 @@ pub struct PastSessions {
     pub sessions: Vec<PastSession>,
     /// 清單到了主機的上限,可能還有更舊的沒列出來。
     pub may_have_more: bool,
-    /// 主機沒有排除正在執行的 session,清單裡可能有;以 [`PastSession::is_open_in`] 比對聊天。
+    /// 主機沒有排除正在執行的 session,清單裡可能有;以 [`PastSession::is_open_in`] 比對。
     pub may_include_running: bool,
 }
 
@@ -60,9 +61,11 @@ impl std::fmt::Debug for PastSession {
 }
 
 impl PastSession {
-    /// 這筆聊天現在就是這個 session。
-    pub fn is_open_in(&self, chat: &Chat) -> bool {
-        chat.conversation.as_ref().is_some_and(|conversation| conversation.value == self.id.0)
+    /// [`Connection::workspaces`](crate::Connection::workspaces) 的列表裡有 Agent 正在執行這個 session。
+    pub fn is_open_in(&self, workspaces: &[Workspace]) -> bool {
+        let tabs = workspaces.iter().flat_map(|workspace| &workspace.tabs);
+        let mut agents = tabs.flat_map(|tab| &tab.panes).filter_map(|pane| pane.agent.as_ref());
+        agents.any(|agent| agent.conversation.as_ref().is_some_and(|conversation| conversation.value == self.id.0))
     }
 }
 
