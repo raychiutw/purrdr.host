@@ -718,6 +718,9 @@ impl Dispatcher {
                 self.herdr_aware.store(accepts_herdr_state, Ordering::Release);
                 let accepts_sources = hello.accepts_agent_sources == Some(true);
                 self.shared.agent_sessions.accept_sources(accepts_sources);
+                self.shared
+                    .agent_sessions
+                    .accept_source_controls(hello.accepts_agent_source_controls == Some(true));
                 self.shared.agent_sessions.accept_agent_messages(hello.accepts_agent_messages == Some(true));
                 self.shared.remember_accepts_sources(device, accepts_sources).await;
                 let reply = self
@@ -1164,6 +1167,7 @@ impl SharedHandlers {
             PaneScope::None => false,
             PaneScope::HerdrOnly(pane_ids) => pane_ids.iter().any(|pane_id| self.agent_sessions.is_from_source(pane_id)),
             PaneScope::AnySource(pane_id) => !self.agent_sessions.may_see(pane_id),
+            PaneScope::Controls(pane_id) => !self.agent_sessions.reads_source_controls() && self.agent_sessions.is_from_source(pane_id),
         };
         if is_out_of_reach {
             return Err(Box::new(act_error(request_id, ActFailure::Unsupported)));
@@ -3393,8 +3397,10 @@ impl SharedHandlers {
             features.push(FEATURE_AGENT_SOURCES.to_owned());
             features.push(FEATURE_AGENT_TERMINAL_FIT.to_owned());
             features.push(FEATURE_AGENT_SOURCE_USAGE.to_owned());
-            features.push(FEATURE_AGENT_SOURCE_CONTROLS.to_owned());
             features.push(FEATURE_AGENT_SOURCE_CREATE.to_owned());
+        }
+        if self.agent_sessions.reads_source_controls() {
+            features.push(FEATURE_AGENT_SOURCE_CONTROLS.to_owned());
         }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));

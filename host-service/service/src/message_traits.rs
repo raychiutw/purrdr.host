@@ -15,6 +15,8 @@ pub(crate) enum PaneScope<'a> {
     None,
     HerdrOnly(Vec<&'a str>),
     AnySource(&'a str),
+    /// 其他來源的只給說過看得懂的 app。
+    Controls(&'a str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -284,9 +286,9 @@ impl<'a> PaneScope<'a> {
             M::PaneReportPresence(request) => herdr_only(&request.pane_id),
             M::PaneTerminalOpen(request) => PaneScope::AnySource(&request.target),
             M::PaneTerminalReplay(request) => PaneScope::AnySource(&request.target),
-            M::AgentControls(request) => PaneScope::AnySource(&request.pane_id),
+            M::AgentControls(request) => PaneScope::Controls(&request.pane_id),
             M::AgentBackground(request) => PaneScope::AnySource(&request.pane_id),
-            M::AgentControlsSwitch(request) => PaneScope::AnySource(&request.pane_id),
+            M::AgentControlsSwitch(request) => PaneScope::Controls(&request.pane_id),
             M::AgentStart(request) => herdr_only(&request.pane_id),
             M::UsageClaude(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
             M::UsageCodex(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
@@ -549,7 +551,7 @@ mod tests {
             let declared = match MessageTraits::of(&message).panes {
                 PaneScope::None => Vec::new(),
                 PaneScope::HerdrOnly(panes) => panes,
-                PaneScope::AnySource(pane) => vec![pane],
+                PaneScope::AnySource(pane) | PaneScope::Controls(pane) => vec![pane],
             };
 
             assert_eq!(declared, named, "{example}");

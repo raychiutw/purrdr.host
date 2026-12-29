@@ -25,7 +25,7 @@ async fn app(orca: &FakeOrca, pane: &str, home: Option<PathBuf>) -> (TestHostSer
     let service = start_service_paired_with_orca(unique_socket(), orca, home, None).await;
     let mut client = TestClient::connect(&service).await;
     let hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
-        "accepts_agent_sources": true, "accepts_herdr_state": true});
+        "accepts_agent_sources": true, "accepts_agent_source_controls": true, "accepts_herdr_state": true});
     let welcome = client.request(hello).await;
     assert!(welcome["features"].as_array().unwrap().contains(&json!("agent_source_controls")), "{welcome}");
     agent_until(&mut client, pane, |agent| agent["pane_id"] == pane).await;
@@ -105,6 +105,27 @@ async fn a_chat_shows_what_orca_reports_and_offers_only_that() {
         json!(["normal", "acceptEdits", "plan", "bypassPermissions", "auto"])
     );
     assert_eq!(read["ultracode"]["state"], "unsupported");
+}
+
+#[tokio::test]
+async fn an_app_that_does_not_know_these_results_neither_sees_nor_switches_controls() {
+    let orca = orca_with_a_chat().await;
+    let service = start_service_paired_with_orca(unique_socket(), &orca, None, None).await;
+    let mut client = TestClient::connect(&service).await;
+    let hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.61.20",
+        "accepts_agent_sources": true, "accepts_herdr_state": true});
+    let welcome = client.request(hello).await;
+    let features = welcome["features"].as_array().unwrap();
+    assert!(features.contains(&json!("agent_sources")), "{welcome}");
+    assert!(!features.contains(&json!("agent_source_controls")), "{welcome}");
+    agent_until(&mut client, CHAT, |agent| agent["pane_id"] == CHAT).await;
+
+    let read = controls(&mut client, CHAT).await;
+    assert_eq!(read["code"], "agent_action_unsupported", "{read}");
+    let request = json!({"type": "agent.controls.switch", "request_id": "switch", "pane_id": CHAT, "control": "model", "value": "claude-haiku-5-5"});
+    let refused = answer(&mut client, request).await;
+    assert_eq!(refused["code"], "agent_action_unsupported", "{refused}");
+    assert!(picks(&orca).is_empty());
 }
 
 #[tokio::test]

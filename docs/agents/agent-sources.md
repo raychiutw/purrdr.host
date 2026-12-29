@@ -102,6 +102,7 @@
   - 建議不在 journal 裡,只在沒有項目的 `batch` 帶 `promptSuggestion`(`null` 是拿掉)。每次訂閱後 Orca 都會重述現在的值,所以打開與重新開始的頁一律先帶空的 `suggestion`,不把舊的留給 app。
   - 有人訂閱時 Orca 才讓 Agent 產生建議;主機只在 app 開著對話時訂閱。Claude 啟動時沒有人在讀的話,Orca 會拿掉產生建議的啟動選項;之後才從 app 打開的,要等 Agent 重新啟動才有建議(`claude-structured-acquisition-launch.ts`)。
 - 模型、推理強度與權限模式(#523):
+  - 只給 hello 帶 `accepts_agent_source_controls` 的連線:已發行的 app 帶了 `accepts_agent_sources` 但不認得 `next_turn`,會顯示成沒切成功。沒帶的看不到 `agent_source_controls`,讀與切都回 `agent_action_unsupported`。
   - 來源以 `AgentControlling` 回報與切換;回 `None` 的對話(終端機裡的 Agent)由核心(`source_controls.rs`)照 herdr 同一套程序讀畫面、送鍵,先以只看畫面的連接做,要打字才接上能打字的。核心拿著 `AgentTerminals::turn` 的順位才送鍵,和回答、送訊息、停止不會交錯。
   - Orca 原生聊天(`orca/controls.rs`):`agentSession.setOption` 只記下選擇。模型與推理強度要 `current.confirmed` 有那一項、權限模式要 `runningPermissionMode` 變成目標才算 `switched`,否則是 `next_turn`;不看 Agent 種類。
   - Orca 回報的模型與推理強度是下一則訊息會用的值,沒有「這一輪正在用的」。回 `next_turn` 時該項帶切換前的值,之後的讀取就是新的值。

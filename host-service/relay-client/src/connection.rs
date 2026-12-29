@@ -1355,8 +1355,12 @@ mod tests {
         host.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
         let hello = host.request().await;
         assert_eq!(
-            (&hello["accepts_agent_messages"], hello.get("accepts_agent_sources")),
-            (&json!(true), None),
+            (
+                &hello["accepts_agent_messages"],
+                hello.get("accepts_agent_sources"),
+                hello.get("accepts_agent_source_controls")
+            ),
+            (&json!(true), None, None),
             "{hello}"
         );
         let mut welcome = welcome(&hello["request_id"]);

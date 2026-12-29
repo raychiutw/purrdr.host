@@ -407,6 +407,7 @@ impl Link {
             challenge: None,
             accepts_herdr_state: Some(true),
             accepts_agent_sources: accepts.other_sources.then_some(true),
+            accepts_agent_source_controls: accepts.other_sources.then_some(true),
             accepts_agent_messages: accepts.agent_messages.then_some(true),
             device_name: None,
         });
