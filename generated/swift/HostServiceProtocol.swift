@@ -5603,9 +5603,9 @@ extension HostServiceProtocol {
         public var resume: LaunchResumeSupport
         /// 只有 Claude 會是 true:主機服務的環境或 Claude settings 的 env 設了 CLAUDE_CODE_EFFORT_LEVEL,它的優先序高於 --effort,所以選的推理強度可能不生效;app 啟動後以 agent.controls 讀回實際值。
         public var effortMayBeIgnored: Bool
-        /// 啟動時可以選的權限模式(agent.start 的 permission_mode 值),和 support 無關。省略代表這種 Agent 沒有這項設定,或主機服務沒有宣告 launch_permission_modes。這台主機關掉 bypassPermissions 時不列它。未來可能增加值,app 要略過不認得的。
+        /// 啟動時可以選的權限模式(agent.start 的 permission_mode 值),和 support 無關。省略代表這種 Agent 沒有這項設定,或主機服務沒有宣告 launch_permission_modes。這台主機或 Claude 的設定(permissions.disableBypassPermissionsMode)關掉 bypassPermissions 時不列它。未來可能增加值,app 要略過不認得的。
         public var permissionModes: [String]?
-        /// 不指定 permission_mode 時會用的權限模式:使用者在主機上的設定(~/.claude/settings.json 的 permissions.defaultMode,default 寫成 manual)。沒有設定、讀不到或不是 agent.start 收得到的值時省略,app 只寫「預設」,不猜。可能不在 permission_modes 裡:這台主機不讓裝置指定 bypassPermissions,不影響使用者自己的設定。啟動資料夾自己的設定可能蓋過它。
+        /// 不指定 permission_mode 時會用的權限模式:主機上的 Claude 設定(組織的 managed-settings.json 優先,再來 ~/.claude/settings.json)的 permissions.defaultMode,default 寫成 manual。沒有設定、讀不到或不是 agent.start 收得到的值時省略,app 只寫「預設」,不猜。可能不在 permission_modes 裡:這台主機不讓裝置指定 bypassPermissions,不影響使用者自己的設定。啟動資料夾自己的設定可能蓋過它。
         public var defaultPermissionMode: String?
 
         public init(requestId: String, kind: String, support: String, models: [LaunchModel], defaultModel: String? = nil, resume: LaunchResumeSupport, effortMayBeIgnored: Bool, permissionModes: [String]? = nil, defaultPermissionMode: String? = nil) {

@@ -269,7 +269,8 @@ async fn a_missing_source_is_unsupported_and_so_is_an_unknown_agent() {
 
 #[tokio::test]
 async fn claude_offers_the_permission_modes_with_the_users_default() {
-    let modes = json!(["manual", "acceptEdits", "plan", "auto", "bypassPermissions"]);
+    let schema: Value = serde_json::from_str(include_str!("../../../protocol/host-service.schema.json")).unwrap();
+    let modes = &schema["$defs"]["ClaudePermissionMode"]["enum"];
     for (configured, expected) in [
         (json!("plan"), Some("plan")),
         (json!("default"), Some("manual")),
@@ -283,9 +284,31 @@ async fn claude_offers_the_permission_modes_with_the_users_default() {
 
         let reply = client.request(options("claude")).await;
 
-        assert_eq!(reply["permission_modes"], modes, "{configured}");
+        assert_eq!(&reply["permission_modes"], modes, "agent.start 收得到的都列出來:{configured}");
         assert_eq!(reply.get("default_permission_mode").and_then(Value::as_str), expected, "{configured}");
     }
+}
+
+#[tokio::test]
+async fn the_organizations_claude_settings_come_before_the_users() {
+    let home = claude_home(&json!({"permissions": {"defaultMode": "bypassPermissions"}}));
+    let managed = home.path().join("managed-settings.json");
+    let environment = TranscriptEnvironment {
+        claude_managed_settings: Some(managed.clone()),
+        ..environment(&home)
+    };
+    let herdr = herdr().await;
+    let service = start_service_with_launch_sources(herdr.socket.clone(), environment, no_agy()).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello("r1")).await;
+
+    std::fs::write(&managed, json!({"permissions": {"disableBypassPermissionsMode": "disable"}}).to_string()).unwrap();
+    let turned_off = client.request(options("claude")).await;
+    assert_eq!(turned_off["permission_modes"], json!(["manual", "acceptEdits", "plan", "auto"]));
+    assert!(turned_off.get("default_permission_mode").is_none(), "{turned_off}");
+
+    std::fs::write(&managed, json!({"permissions": {"defaultMode": "plan"}}).to_string()).unwrap();
+    assert_eq!(client.request(options("claude")).await["default_permission_mode"], "plan");
 }
 
 #[tokio::test]

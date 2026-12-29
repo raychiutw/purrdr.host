@@ -65,13 +65,13 @@ pub enum PermissionMode {
 impl PermissionMode {
     /// 不認得的是 `None`。
     fn from_host(value: &str) -> Option<Self> {
-        Some(match value {
-            "manual" => PermissionMode::Manual,
-            "acceptEdits" => PermissionMode::AcceptEdits,
-            "plan" => PermissionMode::Plan,
-            "auto" => PermissionMode::Auto,
-            "bypassPermissions" => PermissionMode::BypassPermissions,
-            _ => return None,
+        Some(match serde_json::from_value(value.into()).ok()? {
+            ClaudePermissionMode::Manual => PermissionMode::Manual,
+            ClaudePermissionMode::AcceptEdits => PermissionMode::AcceptEdits,
+            ClaudePermissionMode::Plan => PermissionMode::Plan,
+            ClaudePermissionMode::Auto => PermissionMode::Auto,
+            ClaudePermissionMode::BypassPermissions => PermissionMode::BypassPermissions,
+            ClaudePermissionMode::Unrecognized => return None,
         })
     }
 

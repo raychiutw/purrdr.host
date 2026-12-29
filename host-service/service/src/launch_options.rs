@@ -1,6 +1,6 @@
-//! 新增聊天可選的模型與推理強度(raychiutw/purrdr.host#413):清單、預設與啟動旗標。
+//! 新增聊天可選的模型、推理強度與權限模式(raychiutw/purrdr.host#413):清單、預設與啟動旗標。
 //!
-//! 清單只來自主機自己:Claude = Claude Code 的模型目錄快取;Codex = `models_cache.json` 裡 `visibility` 為 `list` 的模型;
+//! 模型與推理強度的清單只來自主機自己:Claude = Claude Code 的模型目錄快取;Codex = `models_cache.json` 裡 `visibility` 為 `list` 的模型;
 //! Antigravity = `agy models`。預設讀使用者在主機上的設定檔(唯讀),讀不到就不給。
 //! 值一律要是單純名稱(英數字、`.`、`_`、`-`):herdr 把旗標值交給 shell,不需要加引號才安全。
 
@@ -120,17 +120,26 @@ pub(crate) fn permission_modes(launcher: Launcher, environment: &TranscriptEnvir
     if launcher != Launcher::Claude {
         return None;
     }
-    let allows_bypass = host_policy::allows_bypass_permissions(state_directory);
-    let settings = claude_directory(environment).and_then(|directory| read_json(&directory.join("settings.json")));
-    let configured = settings.as_ref().and_then(|settings| settings["permissions"]["defaultMode"].as_str());
+    let user = claude_directory(environment).map(|directory| directory.join("settings.json"));
+    let layers: Vec<Value> = [environment.claude_managed_settings.clone(), user]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| read_json(&path))
+        .map(|settings| settings["permissions"].clone())
+        .collect();
+    let turned_off = layers.iter().any(|permissions| permissions["disableBypassPermissionsMode"] == "disable");
+    let offers_bypass = !turned_off && host_policy::allows_bypass_permissions(state_directory);
+    let configured = layers.iter().find_map(|permissions| permissions["defaultMode"].as_str());
     let default = configured.map(|mode| if mode == "default" { "manual" } else { mode });
     Some(PermissionModes {
         offered: CLAUDE_PERMISSION_MODES
             .into_iter()
-            .filter(|mode| allows_bypass || *mode != BYPASS_PERMISSIONS)
+            .filter(|mode| offers_bypass || *mode != BYPASS_PERMISSIONS)
             .map(str::to_owned)
             .collect(),
-        default: default.filter(|mode| CLAUDE_PERMISSION_MODES.contains(mode)).map(str::to_owned),
+        default: default
+            .filter(|mode| CLAUDE_PERMISSION_MODES.contains(mode) && !(turned_off && *mode == BYPASS_PERMISSIONS))
+            .map(str::to_owned),
     })
 }
 
