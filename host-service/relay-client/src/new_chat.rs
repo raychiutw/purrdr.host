@@ -74,6 +74,7 @@ pub struct NewTab {
     tab: Option<TabId>,
     pane: PaneId,
     usage: Usage,
+    discarding: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,8 +92,19 @@ struct Used {
 enum Closing {
     #[default]
     No,
-    Underway,
+    /// 送出了,可能已經關了。
+    Asked,
     Done,
+}
+
+impl Used {
+    fn settled(&self) -> Option<Discarded> {
+        match self.closing {
+            Closing::Done => Some(Discarded::AlreadyGone),
+            _ if !self.launches.is_empty() => Some(Discarded::Kept),
+            _ => None,
+        }
+    }
 }
 
 impl Usage {
@@ -128,6 +140,7 @@ pub(crate) async fn create_workspace(host: &Host, folder: &str, name: Option<&st
             tab: None,
             pane: PaneId(identified(created.root_pane_id)?),
             usage: Usage::default(),
+            discarding: Arc::default(),
         }),
         _ => Err(Error::OutcomeUnknown),
     }
@@ -149,6 +162,7 @@ pub(crate) async fn create_tab(host: &Host, workspace: &WorkspaceId, name: Optio
             tab: Some(TabId(identified(created.tab_id)?)),
             pane: PaneId(identified(created.root_pane_id)?),
             usage: Usage::default(),
+            discarding: Arc::default(),
         }),
         _ => Err(Error::OutcomeUnknown),
     }
@@ -285,24 +299,14 @@ pub enum Discarded {
 
 pub(crate) async fn discard(host: &Host, tab: &NewTab) -> Result<Discarded, Error> {
     host.may_write()?;
-    let settled = tab.usage.with(|used| match used.closing {
-        Closing::Done => Some(Discarded::AlreadyGone),
-        _ if !used.launches.is_empty() => Some(Discarded::Kept),
-        _ => {
-            used.closing = Closing::Underway;
-            None
-        }
-    });
-    if let Some(settled) = settled {
+    let _one_at_a_time = tab.discarding.lock().await;
+    if let Some(settled) = tab.usage.with(|used| used.settled()) {
         return Ok(settled);
     }
     let result = close_unused(host, tab).await;
-    tab.usage.with(|used| {
-        used.closing = match result {
-            Ok(Discarded::Closed | Discarded::AlreadyGone) => Closing::Done,
-            Ok(Discarded::Kept) | Err(_) => Closing::No,
-        }
-    });
+    if matches!(result, Ok(Discarded::Closed | Discarded::AlreadyGone)) {
+        tab.usage.with(|used| used.closing = Closing::Done);
+    }
     result
 }
 
@@ -332,11 +336,23 @@ async fn close_unused(host: &Host, created: &NewTab) -> Result<Discarded, Error>
     if seen != pane.terminal {
         return Ok(Discarded::AlreadyGone);
     }
+    let asking = created.usage.with(|used| match used.settled() {
+        Some(settled) => Err(settled),
+        None => Ok(std::mem::replace(&mut used.closing, Closing::Asked)),
+    });
+    let before = match asking {
+        Ok(before) => before,
+        Err(settled) => return Ok(settled),
+    };
     match close(host, created).await {
         Ok(ServerMessage::TabCloseResult(_) | ServerMessage::WorkspaceCloseResult(_)) => Ok(Discarded::Closed),
         Ok(_) => Err(Error::OutcomeUnknown),
         Err(Error::TabGone | Error::WorkspaceGone) => Ok(Discarded::AlreadyGone),
-        Err(error) => Err(error),
+        Err(Error::OutcomeUnknown) => Err(Error::OutcomeUnknown),
+        Err(error) => {
+            created.usage.with(|used| used.closing = before);
+            Err(error)
+        }
     }
 }
 

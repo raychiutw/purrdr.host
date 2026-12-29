@@ -781,19 +781,65 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_agent_is_not_started_in_a_tab_that_is_being_closed() {
+    async fn an_agent_is_not_started_in_a_tab_that_may_be_closed() {
         let (_relay, connection, mut host) = connected().await;
         let tab = half_created_tab(&connection, &mut host).await;
         let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
 
+        let (discarding, again) = (discard(&connection, &tab), discard(&connection, &tab));
+        let asked = host.request().await;
+        host.reply(half_created(&asked, "mine", "idle")).await;
+        let closing = host.request().await;
+        assert_eq!(closing["type"], "tab.close", "同時要關兩次時一次做完再做下一次");
+        assert_eq!(soon(connection.start_agent(&launch)).await.unwrap_err(), Error::PaneGone);
+        host.reply(json!({"type": "error", "request_id": closing["request_id"], "code": "herdr_error", "message": ""}))
+            .await;
+        let asked = host.request().await;
+        assert_eq!(soon(connection.start_agent(&launch)).await.unwrap_err(), Error::PaneGone, "可能已經關了");
+        host.reply(half_created(&asked, "mine", "idle")).await;
+        let closing = host.request().await;
+        host.reply(json!({"type": "tab.close.result", "request_id": closing["request_id"]})).await;
+        let mut results = [discarding.await.unwrap(), again.await.unwrap()];
+        results.sort_by_key(|result| result.is_err());
+        assert_eq!(results, [Ok(Discarded::Closed), Err(Error::OutcomeUnknown)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_close_does_not_settle_an_earlier_one_that_may_still_happen() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+        let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
+        for (herdr_code, reason) in [("timeout", Error::OutcomeUnknown), ("something_new", Error::HerdrRefused)] {
+            let discarding = discard(&connection, &tab);
+            let asked = host.request().await;
+            host.reply(half_created(&asked, "mine", "idle")).await;
+            let closing = host.request().await;
+            host.reply(json!({"type": "error", "request_id": closing["request_id"], "code": "herdr_error", "herdr_code": herdr_code, "message": ""}))
+                .await;
+            assert_eq!(discarding.await.unwrap(), Err(reason));
+        }
+        assert_eq!(soon(connection.start_agent(&launch)).await.unwrap_err(), Error::PaneGone);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_started_before_the_tab_is_closed_keeps_it() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+        let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
+
+        let abandoned = discard(&connection, &tab);
+        host.request().await;
+        abandoned.abort();
+        let _ = abandoned.await;
         let discarding = discard(&connection, &tab);
         let asked = host.request().await;
-        assert_eq!(soon(connection.start_agent(&launch)).await.unwrap_err(), Error::PaneGone);
-        host.reply(half_created(&asked, "mine", "working")).await;
+        let starting = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.start_agent(&launch).await }
+        });
+        assert_eq!(host.request().await["type"], "agent.start");
+        host.reply(half_created(&asked, "mine", "idle")).await;
         assert_eq!(discarding.await.unwrap(), Ok(Discarded::Kept));
-
-        let starting = tokio::spawn(async move { connection.start_agent(&launch).await });
-        assert_eq!(host.request().await["type"], "agent.start", "沒有關掉就還能啟動");
         starting.abort();
     }
 
