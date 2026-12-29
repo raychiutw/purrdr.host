@@ -314,6 +314,11 @@ pub(crate) trait Follow: Send + 'static {
 
     /// 從頭同步並跟著,直到主機那一端的訂閱沒了(回 `Ok`,要重新同步)或出錯(說明原因,過一會兒再試)。
     fn follow(&mut self, host: &Host, outlet: &mut Outlet<Self::Update>) -> impl Future<Output = Result<(), Error>> + Send;
+
+    /// 等著重試時,有人要求現在就試。
+    fn hurried(&mut self) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
 }
 
 /// 在背景跟著主機,放掉就停止。
@@ -342,6 +347,11 @@ impl<T> Drop for Feed<T> {
     }
 }
 
+/// 連續第幾次(從零算起)重試之前等多久。
+pub(crate) fn backoff(retries: u32) -> Duration {
+    (RETRY * (1 << retries.min(5))).min(RETRY_LIMIT)
+}
+
 /// 重新同步直到連線不在了。
 async fn keep_up<F: Follow>(host: Host, mut outlet: Outlet<F::Update>, mut following: F) {
     let mut retries = 0;
@@ -363,7 +373,8 @@ async fn keep_up<F: Follow>(host: Host, mut outlet: Outlet<F::Update>, mut follo
         }
         if failed || retries > 0 {
             tokio::select! {
-                () = sleep((RETRY * (1 << retries.min(5))).min(RETRY_LIMIT)) => {}
+                () = sleep(backoff(retries)) => {}
+                () = following.hurried() => continue,
                 () = host.leaving.closed() => {}
             }
         }

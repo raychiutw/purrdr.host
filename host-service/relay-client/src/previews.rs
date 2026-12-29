@@ -39,6 +39,8 @@ struct Known {
     /// 上次讀到哪裡;主機產生的,原樣帶回。
     version: Option<String>,
     message: Option<LastMessage>,
+    /// 上一次讀取時主機沒有回答的原因。
+    failed: Option<Error>,
 }
 
 struct Wanted {
@@ -50,11 +52,10 @@ struct Wanted {
 
 /// 一次讀取的結果。
 struct Reading {
-    /// 定位得到的;`path` 都有值。
-    asked: Vec<Wanted>,
-    previews: Result<Vec<ConversationPreview>, Error>,
-    /// 主機忙或連線有問題,沒辦法定位的。
-    unanswered: Vec<Wanted>,
+    /// 主機回答了的;讀不到最後一句的是空的。
+    answered: Vec<(Wanted, Option<ConversationPreview>)>,
+    /// 主機忙或連線有問題,沒有回答的。
+    unanswered: Vec<(Wanted, Error)>,
 }
 
 impl Previews {
@@ -69,6 +70,29 @@ impl Previews {
         }
         self.reading = None;
         self.due = self.known.keys().cloned().collect();
+    }
+
+    /// 有事件提到的聊天:帶著已知的版本再核對一次。當下可能還沒寫完,之後再補讀一次。
+    pub(crate) fn check(&mut self, pane: Option<&str>) {
+        let Some(pane) = pane.filter(|pane| self.known.contains_key(*pane)) else {
+            return;
+        };
+        self.due.insert(pane.to_owned());
+        self.later.insert(pane.to_owned());
+        self.schedule();
+    }
+
+    /// 每一個都再核對一次。
+    pub(crate) fn check_all(&mut self) {
+        self.due = self.known.keys().cloned().collect();
+    }
+
+    /// 該讀的都讀完了的結果;還沒讀完是 `None`。
+    pub(crate) fn settled(&self, host: &Host) -> Option<Result<(), Error>> {
+        if !host.greeting.supports(Capability::Conversations) {
+            return Some(Ok(()));
+        }
+        (self.reading.is_none() && self.due.is_empty()).then(|| self.known.values().find_map(|known| known.failed).map_or(Ok(()), Err))
     }
 
     /// 依最新的列表決定要讀哪些。
@@ -90,6 +114,7 @@ impl Previews {
                 path: None,
                 version: None,
                 message: None,
+                failed: None,
             });
             self.due.insert(pane.clone());
             if before.is_some() || chat.status == ChatStatus::Working {
@@ -108,8 +133,8 @@ impl Previews {
         }
     }
 
-    /// 等到有最後一句變了。隨時可以打斷,下次接著做。
-    pub(crate) async fn changed(&mut self, host: &Host) {
+    /// 等到讀完一次。隨時可以打斷,下次接著做。
+    pub(crate) async fn progress(&mut self, host: &Host) {
         if !host.greeting.supports(Capability::Conversations) {
             return std::future::pending().await;
         }
@@ -121,9 +146,8 @@ impl Previews {
                 (Some(reading), _) => {
                     let reading = reading.await;
                     self.reading = None;
-                    if self.take(reading) {
-                        return;
-                    }
+                    self.take(reading);
+                    return;
                 }
                 (None, Some(at)) => {
                     sleep_until(at).await;
@@ -159,43 +183,35 @@ impl Previews {
             .collect()
     }
 
-    /// 收下結果;回有沒有哪一句變了。
-    fn take(&mut self, reading: Reading) -> bool {
-        let mut retry: Vec<Wanted> = reading.unanswered;
-        let mut changed = false;
-        match reading.previews {
-            Ok(previews) => {
-                for asked in reading.asked {
-                    let Some(known) = self.known.get_mut(&asked.pane).filter(|known| known.conversation == asked.conversation) else {
-                        continue;
-                    };
-                    let preview = previews.iter().find(|preview| preview.key == asked.pane);
-                    // 讀不到的不在結果裡;檔案可能換了地方。
-                    known.path = preview.and(asked.path);
-                    if let Some(preview) = preview {
-                        changed |= known.update(preview);
-                    }
+    fn take(&mut self, reading: Reading) {
+        for (asked, preview) in reading.answered {
+            if let Some(known) = self.still(&asked) {
+                known.failed = None;
+                // 讀不到時檔案可能換了地方。
+                known.path = preview.as_ref().and(asked.path);
+                if let Some(preview) = preview {
+                    known.update(&preview);
                 }
-            }
-            Err(_) => {
-                for asked in &reading.asked {
-                    if let Some(known) = self.known.get_mut(&asked.pane) {
-                        known.path = None;
-                    }
-                }
-                retry.extend(reading.asked);
             }
         }
-        let known = &self.known;
-        self.later
-            .extend(retry.into_iter().map(|wanted| wanted.pane).filter(|pane| known.contains_key(pane)));
+        for (asked, error) in reading.unanswered {
+            if let Some(known) = self.still(&asked) {
+                known.failed = Some(error);
+                known.path = None;
+                self.later.insert(asked.pane);
+            }
+        }
         self.schedule();
-        changed
+    }
+
+    /// 問的那個對話還在的話,它的現況。
+    fn still(&mut self, asked: &Wanted) -> Option<&mut Known> {
+        self.known.get_mut(&asked.pane).filter(|known| known.conversation == asked.conversation)
     }
 }
 
 impl Known {
-    fn update(&mut self, preview: &ConversationPreview) -> bool {
+    fn update(&mut self, preview: &ConversationPreview) {
         self.version = Some(preview.version.clone());
         let message = match (&preview.text, preview.change) {
             (Some(text), _) => Some(LastMessage {
@@ -206,11 +222,9 @@ impl Known {
             }),
             (None, TranscriptPreviewChange::Whole) => None,
             // 只看了附加的部分,裡面沒有新的話。
-            (None, _) => return false,
+            (None, _) => return,
         };
-        let changed = self.message != message;
         self.message = message;
-        changed
     }
 }
 
@@ -229,19 +243,27 @@ async fn read(host: Host, wanted: Vec<Wanted>) -> Reading {
         .buffer_unordered(LOCATING)
         .collect()
         .await;
-    let (mut asked, mut unanswered) = (Vec::new(), Vec::new());
+    let (mut asked, mut answered, mut unanswered) = (Vec::new(), Vec::new(), Vec::new());
     for (mut wanted, path) in located {
         match path {
             Ok(path) => {
                 wanted.path = Some(path);
                 asked.push(wanted);
             }
-            Err(Error::ConversationUnavailable) => {}
-            Err(_) => unanswered.push(wanted),
+            Err(Error::ConversationUnavailable) => answered.push((wanted, None)),
+            Err(error) => unanswered.push((wanted, error)),
         }
     }
-    let previews = if asked.is_empty() { Ok(Vec::new()) } else { ask(&host, &asked).await };
-    Reading { asked, previews, unanswered }
+    if !asked.is_empty() {
+        match ask(&host, &asked).await {
+            Ok(previews) => answered.extend(asked.into_iter().map(|wanted| {
+                let preview = previews.iter().find(|preview| preview.key == wanted.pane).cloned();
+                (wanted, preview)
+            })),
+            Err(error) => unanswered.extend(asked.into_iter().map(|wanted| (wanted, error))),
+        }
+    }
+    Reading { answered, unanswered }
 }
 
 async fn ask(host: &Host, asked: &[Wanted]) -> Result<Vec<ConversationPreview>, Error> {

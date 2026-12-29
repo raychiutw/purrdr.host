@@ -29,6 +29,7 @@ mod new_chat;
 mod other_sources;
 mod pairing;
 mod previews;
+mod refresh;
 mod requests;
 mod resume;
 mod secure_wire;
@@ -75,6 +76,7 @@ pub use message::{DelegationKind, DelegationResult, FileAction, Message, OutputI
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
 pub use other_sources::{Ability, ChatSource, OtherChat, OtherChatUpdates, OtherChats, SourceId, SourceState};
 pub use pairing::{Pairing, Stage};
+pub use refresh::Refresher;
 pub use requests::{
     AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Completeness, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question,
     QuestionOption, QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,

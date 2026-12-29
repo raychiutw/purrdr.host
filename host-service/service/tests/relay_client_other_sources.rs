@@ -96,6 +96,21 @@ async fn other_chats_are_listed_only_when_asked_for(way: Way) {
     );
 }
 
+async fn other_chats_are_read_again_when_asked(way: Way) {
+    let seeds = seeds();
+    let host = host_with(&[&seeds]).await;
+    let connection = host.connect_including_other_sources(way).await;
+    let mut updates = connection.watch_other_chats();
+    let refresher = updates.refresher();
+    updated(&mut updates, |listed| listed.chats.len() == 2).await;
+
+    assert_eq!(within(refresher.refresh()).await, Ok(()));
+
+    let plain = host.connect(way).await;
+    let refused = plain.watch_other_chats();
+    assert_eq!(within(refused.refresher().refresh()).await, Err(Error::HostTooOld));
+}
+
 async fn chats_of_a_source_that_went_away_stay_and_come_back(way: Way) {
     let seeds = seeds();
     let host = host_with(&[&seeds]).await;
@@ -252,6 +267,7 @@ async fn a_conversation_from_before_reconnecting_is_opened_again_from_the_list(w
 
 crate::each_way! {
     other_chats_are_listed_only_when_asked_for
+    other_chats_are_read_again_when_asked
     chats_of_a_source_that_went_away_stay_and_come_back
     a_chat_that_needs_you_or_is_done_is_told
     other_chats_are_listed_without_herdr

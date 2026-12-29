@@ -2138,6 +2138,263 @@ mod tests {
         }
     }
 
+    impl Host {
+        /// 開始讀列表與最後一句,都是 `v1`;回訂閱的編號。
+        async fn shows_with_last_messages(&mut self, updates: &mut ChatUpdates, chats: &[(&str, &str, &str)]) -> Value {
+            let stream = self.shows(chats).await;
+            next_messages(updates).await;
+            let (_, asked) = self.locates().await;
+            let previews: Vec<_> = asked["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| preview(&entry["key"], "v1", "舊的"))
+                .collect();
+            self.previews(&asked, &previews).await;
+            next_messages(updates).await;
+            stream
+        }
+
+        async fn pushes(&mut self, stream: &Value, event: &str, pane: &str) {
+            self.reply(json!({"type": "events.event", "stream_id": stream, "event": event, "pane_id": pane}))
+                .await;
+        }
+
+        /// 不接受訂閱。
+        async fn refuses_to_subscribe(&mut self, code: &str, herdr_code: Option<&str>) {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "events.subscribe");
+            self.reply(json!({"type": "error", "request_id": asked["request_id"], "code": code, "herdr_code": herdr_code, "message": "x"}))
+                .await;
+        }
+
+        async fn lists(&mut self, chats: &[(&str, &str, &str)]) {
+            let asked = self.request().await;
+            self.reply(listed(&asked, chats)).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_an_event_mentions_is_checked_again_even_if_its_status_is_the_same_as_before() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_chats();
+        let chats = [("a", "idle", "s1"), ("b", "idle", "s2")];
+        let stream = host.shows_with_last_messages(&mut updates, &chats).await;
+
+        host.pushes(&stream, "pane_agent_status_changed", "a").await;
+        host.pushes(&stream, "pane_agent_status_changed", "a").await;
+        host.lists(&chats).await;
+        let asked = soon(host.request()).await;
+        assert_eq!(entries(&asked), [("/s1", Some("v1"))], "只問事件提到的,帶已知的版本");
+        host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v2", "新的")]).await;
+        assert_eq!(next_messages(&mut updates).await, some(&["新的", "舊的"]));
+
+        let asked = host.request().await;
+        assert_eq!(entries(&asked), [("/s1", Some("v2"))], "當下可能還沒寫完,之後再補讀一次");
+        host.previews(&asked, &[unchanged(&asked["entries"][0]["key"], "v2")]).await;
+        assert!(timeout(Duration::from_secs(40), updates.next()).await.is_err(), "沒變就不給");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_that_closed_before_the_subscription_is_not_an_error_and_refusals_are_not_repeated_quickly() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_chats();
+        host.lists(&[("a", "idle", "s1"), ("b", "idle", "s2")]).await;
+        assert_eq!(soon(updates.next()).await.unwrap().unwrap().len(), 2);
+        host.refuses_to_subscribe("herdr_error", Some("pane_not_found")).await;
+
+        let refused = Instant::now();
+        host.lists(&[("a", "idle", "s1")]).await;
+        assert_eq!(refused.elapsed().as_secs(), 0, "第一次馬上重讀");
+        assert_eq!(soon(updates.next()).await.unwrap().map(|chats| chats.len()), Ok(1), "不說 herdr 沒有回應");
+
+        let mut waits = Vec::new();
+        for _ in 0..4 {
+            let started = Instant::now();
+            let mut asked = host.request().await;
+            while asked["type"] != "events.subscribe" {
+                if asked["type"] == "agents.list" {
+                    host.reply(listed(&asked, &[("a", "idle", "s1")])).await;
+                } else {
+                    host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "internal_error", "message": "x"}))
+                        .await;
+                }
+                asked = host.request().await;
+            }
+            waits.push(started.elapsed().as_secs());
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "herdr_error", "herdr_code": "pane_not_found", "message": "x"}))
+                .await;
+        }
+        assert!(waits.windows(2).skip(1).all(|pair| pair[0] < pair[1]), "越隔越久:{waits:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_herdr_without_events_is_asked_again_every_thirty_seconds_and_that_is_not_an_error() {
+        for (code, herdr_code) in [("herdr_capability_missing", None), ("herdr_error", Some("invalid_request"))] {
+            let (_relay, connection, mut host) = connected().await;
+            let mut updates = connection.watch_chats();
+            host.lists(&[("a", "idle", "s1")]).await;
+            next_messages(&mut updates).await;
+            host.refuses_to_subscribe(code, herdr_code).await;
+            let (_, asked) = host.locates().await;
+            host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v1", "舊的")]).await;
+            assert_eq!(next_messages(&mut updates).await, some(&["舊的"]));
+
+            for round in 1..=2 {
+                let before = Instant::now();
+                host.lists(&[("a", "idle", "s1")]).await;
+                assert_eq!(before.elapsed().as_secs(), 30, "{round}");
+                host.refuses_to_subscribe(code, herdr_code).await;
+                let asked = host.request().await;
+                assert_eq!(entries(&asked), [("/s1", Some("v1"))]);
+                host.previews(&asked, &[unchanged(&asked["entries"][0]["key"], "v1")]).await;
+            }
+            assert!(timeout(Duration::from_millis(1), updates.next()).await.is_err(), "沒變就不給,也沒有錯誤");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_reads_everything_once_for_everyone_waiting_and_says_when_it_is_done() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_chats();
+        let chats = [("a", "idle", "s1")];
+        host.shows_with_last_messages(&mut updates, &chats).await;
+        let refresher = updates.refresher();
+        let refresh = || {
+            let refresher = refresher.clone();
+            tokio::spawn(async move { refresher.refresh().await })
+        };
+
+        let first = refresh();
+        let asked = soon(host.request()).await;
+        let second = refresh();
+        host.reply(listed(&asked, &chats)).await;
+        let asked = soon(host.request()).await;
+        assert_eq!(entries(&asked), [("/s1", Some("v1"))], "沒變的不重新傳內容");
+        let third = refresh();
+        sleep(Duration::from_secs(1)).await;
+        assert!(!first.is_finished());
+        host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v2", "新的")]).await;
+        for refreshed in [first, second, third] {
+            assert_eq!(soon(refreshed).await.unwrap(), Ok(()));
+        }
+        assert_eq!(next_messages(&mut updates).await, some(&["新的"]));
+        assert!(timeout(Duration::from_secs(20), host.request()).await.is_err(), "只讀一次");
+        host.channel.send(Frame::Ping).await;
+
+        let failing = refresh();
+        host.lists(&chats).await;
+        let asked = host.request().await;
+        host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "internal_error", "message": "x"}))
+            .await;
+        assert_eq!(soon(failing).await.unwrap(), Err(Error::HostBusy), "最後一句沒有讀到");
+        assert!(timeout(Duration::from_secs(1), updates.next()).await.is_err(), "原來的內容留著");
+
+        let failing = refresh();
+        let asked = host.request().await;
+        host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "herdr_error", "message": "x"}))
+            .await;
+        assert_eq!(soon(failing).await.unwrap(), Err(Error::HerdrFailed));
+        assert_eq!(soon(updates.next()).await, Some(Err(Error::HerdrFailed)));
+
+        let started = Instant::now();
+        let hurried = refresh();
+        host.shows(&chats).await;
+        let (_, asked) = host.locates().await;
+        host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v2", "新的")]).await;
+        assert_eq!(soon(hurried).await.unwrap(), Ok(()));
+        assert!(started.elapsed() < Duration::from_millis(500), "不等重試的時間");
+
+        drop(updates);
+        assert_eq!(soon(refresher.refresh()).await, Err(Error::ConnectionFailed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_last_message_is_checked_after_subscribing_again_because_events_in_between_are_lost() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_chats();
+        let stream = host.shows_with_last_messages(&mut updates, &[("a", "idle", "s1"), ("b", "idle", "s2")]).await;
+
+        let chats = [("a", "idle", "s1"), ("b", "idle", "s2"), ("c", "idle", "s3")];
+        host.pushes(&stream, "pane_agent_detected", "c").await;
+        host.lists(&chats).await;
+        let mut asked = host.request().await;
+        while asked["type"] == "events.unsubscribe" {
+            asked = host.request().await;
+        }
+        assert_eq!(asked["type"], "events.subscribe");
+        host.reply(json!({"type": "events.subscribe.result", "request_id": asked["request_id"], "stream_id": asked["stream_id"]}))
+            .await;
+        host.lists(&chats).await;
+
+        let (located, asked) = host.locates().await;
+        assert_eq!(located, ["s3"]);
+        assert_eq!(entries(&asked), [("/s1", Some("v1")), ("/s2", Some("v1")), ("/s3", None)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_that_missed_one_last_message_fails_even_if_another_was_read_afterwards() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_chats();
+        let chats = [("a", "idle", "s1"), ("b", "idle", "s2")];
+        let stream = host.shows_with_last_messages(&mut updates, &chats).await;
+        let refresher = updates.refresher();
+        let refreshed = tokio::spawn(async move { refresher.refresh().await });
+        host.lists(&chats).await;
+        let both = host.request().await;
+        assert_eq!(entries(&both).len(), 2);
+        host.pushes(&stream, "pane_agent_status_changed", "a").await;
+        host.lists(&chats).await;
+        host.reply(json!({"type": "error", "request_id": both["request_id"], "code": "internal_error", "message": "x"}))
+            .await;
+
+        let (_, asked) = host.locates().await;
+        assert_eq!(entries(&asked), [("/s1", Some("v1"))]);
+        host.previews(&asked, &[unchanged(&asked["entries"][0]["key"], "v1")]).await;
+
+        assert_eq!(soon(refreshed).await.unwrap(), Err(Error::HostBusy));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_is_not_held_up_by_a_long_wait_and_does_not_make_the_next_wait_longer() {
+        let (_relay, connection, mut host) = connected().await;
+        let updates = connection.watch_chats();
+        let chats = [("a", "idle", "s1")];
+        for _ in 0..5 {
+            let stream = host.shows(&chats).await;
+            host.locates().await;
+            host.reply(json!({"type": "events.ended", "stream_id": stream})).await;
+        }
+        let stream = host.shows(&chats).await;
+        host.locates().await;
+        let refresher = updates.refresher();
+        let refreshed = tokio::spawn(async move { refresher.refresh().await });
+        host.lists(&chats).await;
+        host.reply(json!({"type": "events.ended", "stream_id": stream})).await;
+        let ended = Instant::now();
+        host.shows(&chats).await;
+        assert!(ended.elapsed() < Duration::from_secs(3), "{:?}", ended.elapsed());
+        let (_, asked) = host.locates().await;
+        host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v1", "新的")]).await;
+        assert_eq!(soon(refreshed).await.unwrap(), Ok(()));
+
+        let (_relay, connection, mut host) = connected().await;
+        let updates = connection.watch_chats();
+        for round in 0..6 {
+            let refresher = updates.refresher();
+            let refreshed = (round > 0).then(|| tokio::spawn(async move { refresher.refresh().await }));
+            let asked = host.request().await;
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "herdr_error", "message": "x"}))
+                .await;
+            if let Some(refreshed) = refreshed {
+                assert_eq!(soon(refreshed).await.unwrap(), Err(Error::HerdrFailed));
+            }
+        }
+        let failed = Instant::now();
+        host.request().await;
+        assert!(failed.elapsed() < Duration::from_secs(3), "{:?}", failed.elapsed());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_new_conversation_drops_the_old_last_message() {
         let (_relay, connection, mut host) = connected().await;

@@ -217,6 +217,93 @@ async fn watched_chats_catch_up_after_the_connection_drops(way: Way) {
     }
 }
 
+/// 跑完一輪又回到原來的狀態:兩個事件一起到,列表和之前一樣。
+fn a_whole_turn(herdr: &FakeHerdr, pane: &str) {
+    for status in ["working", "idle"] {
+        herdr.push_event(json!({"event": "pane_agent_status_changed", "data": {"pane_id": pane, "agent_status": status}}));
+    }
+}
+
+async fn a_turn_that_ended_as_it_began_still_updates_the_last_message(way: Way) {
+    let home = Home::new();
+    home.write(&user("u1", "一"));
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect(way).await;
+    let mut updates = connection.watch_chats();
+    next_chats(&mut updates).await;
+    next_chats(&mut updates).await;
+    watching(&host.herdr, &["w1:p1"]).await;
+
+    home.append(&user("u2", "二"));
+    a_whole_turn(&host.herdr, "w1:p1");
+    assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "二");
+
+    host.drop_client().await;
+    home.append(&user("u3", "三"));
+    a_whole_turn(&host.herdr, "w1:p1");
+    assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "三");
+    if way == Way::Relay {
+        assert!(host.log().contains("relay app resumed"), "{}", host.log());
+    }
+}
+
+async fn a_chat_closed_while_the_connection_was_away_is_gone_and_the_others_go_on(way: Way) {
+    let host = RelayHost::start(herdr_with(&[("w1:p1", "idle"), ("w1:p2", "working")]).await).await;
+    let connection = host.connect(way).await;
+    let mut updates = connection.watch_chats();
+    next_chats(&mut updates).await;
+    watching(&host.herdr, &["w1:p1", "w1:p2"]).await;
+
+    host.drop_client().await;
+    host.herdr.set_reply("session.snapshot", panes(&[("w1:p2", "working")]));
+    host.herdr.push_event(json!({"event": "pane_exited", "data": {"pane_id": "w1:p1"}}));
+    assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p2", ChatStatus::Working)]);
+
+    host.herdr
+        .wait_until(|herdr| !herdr.last_subscription().iter().any(|(_, pane)| pane.as_deref() == Some("w1:p1")))
+        .await;
+    status_changes(&host.herdr, &[("w1:p2", "done")], "w1:p2");
+    assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p2", ChatStatus::Done)]);
+}
+
+async fn a_chat_that_closes_before_the_subscription_is_not_a_herdr_failure(way: Way) {
+    let herdr = herdr_with(&[("w1:p1", "idle"), ("w1:p2", "idle")]).await;
+    let host = RelayHost::start(herdr).await;
+    let connection = host.connect(way).await;
+    let gate = host.herdr.hold_next("events.subscribe");
+    let gone = json!({"id": "", "error": {"code": "pane_not_found", "message": "pane w1:p1 not found"}});
+    let mut updates = connection.watch_chats();
+    next_chats(&mut updates).await;
+    host.herdr.reply_once("events.subscribe", gone);
+    host.herdr.set_reply("session.snapshot", panes(&[("w1:p2", "idle")]));
+    gate.release();
+
+    assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p2", ChatStatus::Idle)]);
+    watching(&host.herdr, &["w1:p2"]).await;
+    status_changes(&host.herdr, &[("w1:p2", "blocked")], "w1:p2");
+    assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p2", ChatStatus::NeedsYou)]);
+}
+
+async fn chats_are_read_again_when_asked_even_without_herdr_events(way: Way) {
+    let home = Home::new();
+    home.write(&user("u1", "一"));
+    let host = host_with_conversation(&home).await;
+    let unknown = json!({"id": "", "error": {"code": "invalid_request", "message": "invalid request: unknown variant `events.subscribe`"}});
+    host.herdr.set_reply("events.subscribe", unknown);
+    let connection = host.connect(way).await;
+    let mut updates = connection.watch_chats();
+    next_chats(&mut updates).await;
+    next_chats(&mut updates).await;
+
+    home.append(&user("u2", "二"));
+    host.herdr.set_reply("session.snapshot", panes(&[("w1:p1", "done")]));
+    assert_eq!(within(updates.refresher().refresh()).await, Ok(()));
+
+    assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "一");
+    let read = next_chats(&mut updates).await.remove(0);
+    assert_eq!((read.status, read.last_message.unwrap().text.as_str()), (ChatStatus::Done, "二"));
+}
+
 async fn watched_chats_start_over_when_the_host_forgot_the_session(way: Way) {
     let host = RelayHost::start(herdr_with(&[("w1:p1", "working")]).await).await;
     let connection = host.connect(way).await;
@@ -674,6 +761,10 @@ crate::each_way! {
     a_connection_tells_what_the_host_supports_and_whether_the_device_is_read_only
     a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_again
     watched_chats_get_the_last_message_of_each_conversation
+    a_turn_that_ended_as_it_began_still_updates_the_last_message
+    a_chat_closed_while_the_connection_was_away_is_gone_and_the_others_go_on
+    a_chat_that_closes_before_the_subscription_is_not_a_herdr_failure
+    chats_are_read_again_when_asked_even_without_herdr_events
     the_host_judges_whether_a_last_message_may_hold_a_secret
     watched_chats_follow_status_changes_and_new_agents
     watched_chats_catch_up_after_the_connection_drops

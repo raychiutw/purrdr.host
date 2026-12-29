@@ -9,6 +9,7 @@ use crate::chats::{self, ChatId, ChatStatus, printable, shown};
 use crate::conversation::ConversationId;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet};
+use crate::refresh::{Refresher, Refreshes, refreshing};
 
 /// herdr 以外的來源與它們的聊天,都依主機回報的順序。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -181,22 +182,34 @@ fn other_chat(agent: Agent) -> Option<OtherChat> {
 }
 
 /// 其他來源與它們的聊天的變化。放掉就停止。
-pub struct OtherChatUpdates(Feed<OtherChats>);
+pub struct OtherChatUpdates {
+    updates: Feed<OtherChats>,
+    refresher: Refresher,
+}
 
 impl OtherChatUpdates {
     pub(crate) fn start(host: Host) -> Self {
-        OtherChatUpdates(Feed::start(host, Watch::default()))
+        let (refresher, refreshes) = refreshing();
+        OtherChatUpdates {
+            updates: Feed::start(host, Watch { shown: None, refreshes }),
+            refresher,
+        }
     }
 
     /// 下一次的完整列表:先是現在的,之後每次有變才再給。錯誤表示暫時讀不到、仍在重試;`None` 是連線不在了。可以取消。
     pub async fn next(&mut self) -> Option<Result<OtherChats, Error>> {
-        self.0.next().await
+        self.updates.next().await
+    }
+
+    /// 要求立刻重讀。
+    pub fn refresher(&self) -> Refresher {
+        self.refresher.clone()
     }
 }
 
-#[derive(Default)]
 struct Watch {
     shown: Option<OtherChats>,
+    refreshes: Refreshes,
 }
 
 impl Watch {
@@ -206,7 +219,26 @@ impl Watch {
             self.shown = Some(listed.clone());
             outlet.publish(listed).await;
         }
+        self.refreshes.finish(Ok(()));
         Ok(())
+    }
+
+    async fn keep_watching(&mut self, host: &Host, outlet: &mut Outlet<OtherChats>) -> Result<(), Error> {
+        host.require(Capability::OtherSources)?;
+        let mut events = chats::subscribe(host, &["agent_sources.changed"], &BTreeSet::new()).await?;
+        loop {
+            self.read(host, outlet).await?;
+            tokio::select! {
+                first = events.next() => {
+                    let Some(first) = first else { return Ok(()) };
+                    let mut changes = std::iter::once(first).chain(std::iter::from_fn(|| events.ready()));
+                    if changes.any(|change| matches!(change, ServerMessage::EventsEnded(_))) {
+                        return Ok(());
+                    }
+                }
+                () = self.refreshes.requested() => {}
+            }
+        }
     }
 }
 
@@ -214,15 +246,14 @@ impl Follow for Watch {
     type Update = OtherChats;
 
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<OtherChats>) -> Result<(), Error> {
-        host.require(Capability::OtherSources)?;
-        let mut events = chats::subscribe(host, &["agent_sources.changed"], &BTreeSet::new()).await?;
-        loop {
-            self.read(host, outlet).await?;
-            let Some(first) = events.next().await else { return Ok(()) };
-            let mut changes = std::iter::once(first).chain(std::iter::from_fn(|| events.ready()));
-            if changes.any(|change| matches!(change, ServerMessage::EventsEnded(_))) {
-                return Ok(());
-            }
+        let result = self.keep_watching(host, outlet).await;
+        if let Err(error) = result {
+            self.refreshes.finish(Err(error));
         }
+        result
+    }
+
+    async fn hurried(&mut self) {
+        self.refreshes.hurried().await;
     }
 }
