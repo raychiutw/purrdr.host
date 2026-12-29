@@ -182,6 +182,10 @@ pub enum Error {
     FileExists,
     /// 路徑不是資料夾。
     NotAFolder,
+    /// 要取代的同名項目一個是檔案、一個是資料夾;什麼都沒做。
+    DifferentKind,
+    /// 要被取代的資料夾裡有主機保護的項目;什麼都沒做。
+    HoldsProtected,
     /// 不是 UTF-8 的文字檔;只能下載。
     NotText,
     /// 主機上的檔案或要存的內容超過 [`TEXT_LIMIT`](crate::TEXT_LIMIT);什麼都沒寫。
@@ -279,6 +283,8 @@ impl Error {
             ErrorCode::FilesPermissionDenied => Error::FileAccessDenied,
             ErrorCode::FilesNotFile => Error::NotAFile,
             ErrorCode::FilesNotDirectory => Error::NotAFolder,
+            ErrorCode::FilesKindMismatch => Error::DifferentKind,
+            ErrorCode::FilesProtected => Error::HoldsProtected,
             ErrorCode::FilesNotUtf8 => Error::NotText,
             ErrorCode::FilesTooLarge => Error::FileTooLarge,
             ErrorCode::FilesVersionMismatch => Error::FileChanged,
@@ -492,6 +498,8 @@ impl std::fmt::Display for Error {
             Error::FileChanged => "This file changed while it was being read; open it again.",
             Error::FileExists => "Something with this name is already there, so it was left alone; use another name, or move the other one first.",
             Error::NotAFolder => "This path is a file, not a folder.",
+            Error::DifferentKind => "One of these is a file and the other is a folder, so it was not replaced; use another name, or move the other one first.",
+            Error::HoldsProtected => "The folder with this name holds something the host protects, so it was not replaced; use another name, or look at it on the host.",
             Error::NotText => "This is not a text file, so it cannot be edited here; download it instead.",
             Error::TextTooLarge => "This file or text is larger than 1 MB, which is the most that can be edited here; download the file, or make the text shorter.",
             Error::OutsideAllowedRoots => {

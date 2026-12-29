@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use purrdr_protocol::{
-    self as protocol, ClientMessage, ErrorCode, FilesCopy, FilesDelete, FilesItemResult, FilesList, FilesMkdir, FilesMove, FilesRename, FilesRoots,
-    ServerMessage,
+    self as protocol, ClientMessage, ErrorCode, FileConflictChoice, FileConflictResult, FilesCopy, FilesDelete, FilesItemResult, FilesList, FilesMkdir,
+    FilesMove, FilesRename, FilesRoots, ServerMessage,
 };
 
 use crate::capability::Capability;
@@ -15,7 +15,7 @@ use crate::host::{Host, REQUEST_TIMEOUT};
 use crate::local_files::is_plain_name;
 
 /// 搬移、複製與刪除整個資料夾的上限。
-const BATCH_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const BATCH_TIMEOUT: Duration = Duration::from_secs(600);
 const COUNT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 允許的根目錄與上限;只能在主機上改。
@@ -83,6 +83,63 @@ pub struct ItemOutcome<T> {
     pub path: String,
     /// [`Error::HostBusy`] 是主機沒說的其他原因,例如磁碟滿了。
     pub result: Result<T, Error>,
+}
+
+/// 目的地已經有同名的項目時怎麼處理。沒有指定時照主機原本的規則:搬移、複製與改名不做,上傳加編號,都不覆蓋。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameName {
+    /// 新的完整準備好才一次換掉原本的,失敗時原本的還在。資料夾整個換掉,不合併;檔案與資料夾不互相取代([`Error::DifferentKind`])。
+    Replace,
+    /// 原本的不動,新的加上編號。
+    KeepBoth,
+    /// 這一個不做。
+    Skip,
+}
+
+impl SameName {
+    pub(crate) fn asked(self) -> FileConflictChoice {
+        match self {
+            SameName::Replace => FileConflictChoice::Replace,
+            SameName::KeepBoth => FileConflictChoice::KeepBoth,
+            SameName::Skip => FileConflictChoice::Skip,
+        }
+    }
+}
+
+/// 遇到同名的項目時,最後怎麼處理了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SameNameOutcome {
+    Replaced,
+    /// 兩個都在,新的名稱加了編號。
+    KeptBoth,
+    /// 什麼都沒做。
+    Skipped,
+    /// 要取代的資料夾裡有沒傳成的,所以沒有換上,原本的還在;原因在 [`Transferred::skipped`](crate::Transferred::skipped)。
+    NotReplaced,
+}
+
+impl SameNameOutcome {
+    /// 不認得的當成結果不明。
+    pub(crate) fn of(result: Option<FileConflictResult>) -> Result<Option<Self>, Error> {
+        Ok(match result {
+            None => None,
+            Some(FileConflictResult::Replaced) => Some(SameNameOutcome::Replaced),
+            Some(FileConflictResult::KeptBoth) => Some(SameNameOutcome::KeptBoth),
+            Some(FileConflictResult::Skipped) => Some(SameNameOutcome::Skipped),
+            Some(FileConflictResult::Unrecognized) => return Err(Error::OutcomeUnknown),
+        })
+    }
+}
+
+/// 搬移、複製或改名之後的一個項目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Placed {
+    /// 現在的完整路徑;略過時是原來的。
+    pub path: String,
+    /// 沒有遇到同名的時是空的。
+    pub same_name: Option<SameNameOutcome>,
 }
 
 /// 刪除一個項目會少掉多少,包括它自己是檔案的時候。
@@ -164,7 +221,18 @@ pub(crate) async fn create_folder(host: &Host, folder: &str, name: &str) -> Resu
     }
 }
 
-pub(crate) async fn rename(host: &Host, path: &str, name: &str) -> Result<String, Error> {
+/// 主機不認得指定的處理時會照原本的規則做,所以先看它有沒有這項能力。
+pub(crate) fn may_choose(host: &Host, same_name: Option<SameName>) -> Result<(), Error> {
+    if same_name.is_none() {
+        return Ok(());
+    }
+    host.may_write()?;
+    host.require(Capability::SameNameChoices)
+}
+
+pub(crate) async fn rename(host: &Host, path: &str, name: &str, same_name: Option<SameName>) -> Result<Placed, Error> {
+    may_choose(host, same_name)?;
+    let on_conflict = same_name.map(SameName::asked);
     let new_name = one_name(name)?.to_owned();
     let path = path.to_owned();
     let ask = |request_id| {
@@ -172,43 +240,59 @@ pub(crate) async fn rename(host: &Host, path: &str, name: &str) -> Result<String
             request_id,
             path,
             new_name,
-            on_conflict: None,
+            on_conflict,
         })
     };
     match host.change(Capability::FileManagement, REQUEST_TIMEOUT, Error::InvalidFolder, ask).await? {
-        ServerMessage::FilesRenameResult(renamed) => Ok(renamed.new_path),
+        ServerMessage::FilesRenameResult(renamed) => Ok(Placed {
+            path: renamed.new_path,
+            same_name: SameNameOutcome::of(renamed.conflict)?,
+        }),
         _ => Err(Error::OutcomeUnknown),
     }
 }
 
-pub(crate) async fn move_to(host: &Host, paths: &[String], folder: &str) -> Result<Vec<ItemOutcome<String>>, Error> {
+pub(crate) async fn move_to(host: &Host, paths: &[String], folder: &str, same_name: Option<SameName>) -> Result<Vec<ItemOutcome<Placed>>, Error> {
+    may_choose(host, same_name)?;
+    let on_conflict = same_name.map(SameName::asked);
     let ask = |request_id| {
         ClientMessage::FilesMove(FilesMove {
             request_id,
             paths: paths.to_vec(),
             destination_directory: folder.to_owned(),
-            on_conflict: None,
+            on_conflict,
         })
     };
     match host.change(Capability::FileManagement, BATCH_TIMEOUT, Error::InvalidFolder, ask).await? {
-        ServerMessage::FilesMoveResult(moved) => Ok(each(paths, moved.results, Error::OutcomeUnknown, |item| item.destination_path)),
+        ServerMessage::FilesMoveResult(moved) => Ok(each(paths, moved.results, Error::OutcomeUnknown, placed)),
         _ => Err(Error::OutcomeUnknown),
     }
 }
 
-pub(crate) async fn copy_to(host: &Host, paths: &[String], folder: &str) -> Result<Vec<ItemOutcome<String>>, Error> {
+pub(crate) async fn copy_to(host: &Host, paths: &[String], folder: &str, same_name: Option<SameName>) -> Result<Vec<ItemOutcome<Placed>>, Error> {
+    may_choose(host, same_name)?;
+    let on_conflict = same_name.map(SameName::asked);
     let ask = |request_id| {
         ClientMessage::FilesCopy(FilesCopy {
             request_id,
             paths: paths.to_vec(),
             destination_directory: folder.to_owned(),
-            on_conflict: None,
+            on_conflict,
         })
     };
     match host.change(Capability::FileManagement, BATCH_TIMEOUT, Error::InvalidFolder, ask).await? {
-        ServerMessage::FilesCopyResult(copied) => Ok(each(paths, copied.results, Error::OutcomeUnknown, |item| item.destination_path)),
+        ServerMessage::FilesCopyResult(copied) => Ok(each(paths, copied.results, Error::OutcomeUnknown, placed)),
         _ => Err(Error::OutcomeUnknown),
     }
+}
+
+fn placed(item: FilesItemResult) -> Option<Placed> {
+    let same_name = SameNameOutcome::of(item.conflict).ok()?;
+    let path = match same_name {
+        Some(SameNameOutcome::Skipped) => item.path,
+        _ => item.destination_path?,
+    };
+    Some(Placed { path, same_name })
 }
 
 pub(crate) async fn delete(host: &Host, paths: &[String]) -> Result<Vec<ItemOutcome<()>>, Error> {

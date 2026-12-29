@@ -23,6 +23,8 @@ const UPDATES: usize = 16;
 pub(crate) const TELLS: usize = 256;
 /// 主機一條連線最多同時收幾個放進資料夾的上傳。
 pub(crate) const FOLDER_UPLOADS: usize = 8;
+/// 主機一條連線最多同時準備幾個要取代同名的資料夾。
+pub(crate) const FOLDER_REPLACEMENTS: usize = 8;
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_LIMIT: Duration = Duration::from_secs(30);
 
@@ -113,6 +115,7 @@ pub(crate) struct Host {
     pub(crate) greeting: Greeting,
     /// 同時上傳到資料夾的名額;主機一條連線最多收 [`FOLDER_UPLOADS`] 個。
     pub(crate) uploads: Arc<Semaphore>,
+    pub(crate) replacements: Arc<Semaphore>,
 }
 
 impl Host {

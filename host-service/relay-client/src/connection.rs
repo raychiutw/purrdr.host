@@ -24,11 +24,11 @@ use crate::conversation::{Conversation, ConversationId};
 use crate::credentials::ConnectionMethod;
 use crate::devices::{self, PairedDevice};
 use crate::error::Error;
-use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents};
+use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName};
 use crate::files::{self, HostFile};
 use crate::folders::{self, FolderListing};
 use crate::herdr_setup::{self, HerdrSetup};
-use crate::host::{Effect, FOLDER_UPLOADS, Host, Request, Subscription, TELLS, Tell};
+use crate::host::{Effect, FOLDER_REPLACEMENTS, FOLDER_UPLOADS, Host, Request, Subscription, TELLS, Tell};
 use crate::host_service::{self, HostServiceStatus, HostServiceUpdate, UpdateChannel};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
 use crate::message::{OutputId, WorkflowId};
@@ -102,6 +102,7 @@ impl Connection {
             heard: Arc::default(),
             greeting: Greeting::default(),
             uploads: Arc::new(Semaphore::new(FOLDER_UPLOADS)),
+            replacements: Arc::new(Semaphore::new(FOLDER_REPLACEMENTS)),
         };
         host.greeting.update(&mut link);
         let trouble = host.trouble.clone();
@@ -604,20 +605,21 @@ impl Connection {
         file_management::create_folder(&self.host, folder, name).await
     }
 
-    /// 替檔案或資料夾改名,留在原來的資料夾;回新的完整路徑。不覆蓋、不自動重送,同 [`Connection::create_folder`]。
-    pub async fn rename_file(&self, path: &str, name: &str) -> Result<String, Error> {
-        file_management::rename(&self.host, path, name).await
+    /// 替檔案或資料夾改名,留在原來的資料夾。那裡已經有同名的時照 `same_name`;沒有指定時不改,是 [`Error::FileExists`]。
+    /// 指定了而主機沒有 [`Capability::SameNameChoices`] 是 [`Error::HostTooOld`],什麼都沒送。不自動重送,同 [`Connection::create_folder`]。
+    pub async fn rename_file(&self, path: &str, name: &str, same_name: Option<SameName>) -> Result<Placed, Error> {
+        file_management::rename(&self.host, path, name, same_name).await
     }
 
-    /// 把檔案與資料夾搬到另一個資料夾,每一個各有結果,成功時是新的完整路徑。不覆蓋、不合併。
+    /// 把檔案與資料夾搬到另一個資料夾,每一個各有結果。同名的處理同 [`Connection::rename_file`],每一個都一樣。
     /// 最多等十分鐘,不自動重送:[`Error::OutcomeUnknown`] 時可能做了一部分,重新讀取兩邊的資料夾。搬到另一個磁碟的資料夾失敗時,也可能兩邊都有。
-    pub async fn move_files(&self, paths: &[String], folder: &str) -> Result<Vec<ItemOutcome<String>>, Error> {
-        file_management::move_to(&self.host, paths, folder).await
+    pub async fn move_files(&self, paths: &[String], folder: &str, same_name: Option<SameName>) -> Result<Vec<ItemOutcome<Placed>>, Error> {
+        file_management::move_to(&self.host, paths, folder, same_name).await
     }
 
     /// 同 [`Connection::move_files`],但留下原來的。資料夾裡主機保護的檔案不會複製過去。
-    pub async fn copy_files(&self, paths: &[String], folder: &str) -> Result<Vec<ItemOutcome<String>>, Error> {
-        file_management::copy_to(&self.host, paths, folder).await
+    pub async fn copy_files(&self, paths: &[String], folder: &str, same_name: Option<SameName>) -> Result<Vec<ItemOutcome<Placed>>, Error> {
+        file_management::copy_to(&self.host, paths, folder, same_name).await
     }
 
     /// 刪除之前看每一個裡面有多少;什麼都不刪。主機一分鐘內算不完或連線中斷是 [`Error::NotCounted`]。唯讀裝置不能算。
@@ -631,18 +633,26 @@ impl Connection {
         file_management::delete(&self.host, paths).await
     }
 
-    /// 把這台電腦上的檔案或整個資料夾傳到允許的根目錄裡的 `folder`,名稱照舊;那裡已經有同名的就加上編號,不覆蓋,看 [`Transferred::path`]。
+    /// 把這台電腦上的檔案或整個資料夾傳到允許的根目錄裡的 `folder`,名稱照舊。那裡已經有同名的時照 `same_name`,看 [`Transferred::same_name`];沒有指定時加上編號,不覆蓋。指定了而主機沒有 [`Capability::SameNameChoices`] 是 [`Error::HostTooOld`],什麼都沒傳。
+    /// 取代時全部傳完才一次換掉原本的,在那之前取消或失敗時原本的還在,傳到一半的不會留下。資料夾裡有一個沒傳成(不含連結)就停下、不換上,是 [`SameNameOutcome::NotReplaced`](crate::SameNameOutcome::NotReplaced)。
     /// 每個檔案傳完才換成正式的名稱。資料夾裡傳不了的略過,其他的繼續,看 [`Transferred::skipped`];連結不跟著走。
     ///
     /// 一個檔案的上限看連線方式;經中繼有檔案超過 [`RELAY_CONFIRMATION`](crate::RELAY_CONFIRMATION) 時先以 [`Error::RelayQuotaUnconfirmed`] 結束,什麼都沒傳,問過使用者再以 [`RelayQuota::Confirmed`] 重來。
     /// 主機自己最多收 [`FILE_LIMIT`](crate::FILE_LIMIT),超過的是 [`Error::FileTooLarge`]。
     ///
-    /// 可以取消:放掉就不再傳,傳到一半的檔案不會留下,資料夾裡已經傳完的會留著。不自動重試;[`Error::OutcomeUnknown`] 時重新讀取資料夾。
-    pub async fn upload_to(&self, folder: &str, from: &Path, quota: RelayQuota, progress: impl FnMut(TransferProgress)) -> Result<Transferred<String>, Error> {
-        transfers::upload(&self.host, from, folder, self.transfer_rule(quota), progress).await
+    /// 可以取消:放掉就不再傳,傳到一半的檔案不會留下;不是取代時,資料夾裡已經傳完的會留著。不自動重試;[`Error::OutcomeUnknown`] 時重新讀取資料夾。
+    pub async fn upload_to(
+        &self,
+        folder: &str,
+        from: &Path,
+        quota: RelayQuota,
+        same_name: Option<SameName>,
+        progress: impl FnMut(TransferProgress),
+    ) -> Result<Transferred<String>, Error> {
+        transfers::upload(&self.host, from, folder, self.transfer_rule(quota), same_name, progress).await
     }
 
-    /// 把允許的根目錄裡的檔案或整個資料夾傳到這台電腦的 `into` 資料夾裡;同名、大小、取消與略過的規則同 [`Connection::upload_to`],只是沒有主機的上限。
+    /// 把允許的根目錄裡的檔案或整個資料夾傳到這台電腦的 `into` 資料夾裡;同名時加上編號,不覆蓋;大小、取消與略過的規則同 [`Connection::upload_to`],只是沒有主機的上限。
     /// 主機不讓裝置看的(例如 `.env`、`.ssh`、指到範圍外的連結)與名稱不是文字的,主機不會列出,所以不在 [`Transferred::skipped`] 裡:下載完不代表可以刪掉主機上的。
     /// 途中檔案被改過是 [`Error::FileChanged`],不會拼出兩個版本。名稱會跑到 `into` 外面的不下載。唯讀裝置也能用。
     pub async fn download_to(&self, into: &Path, path: &str, quota: RelayQuota, progress: impl FnMut(TransferProgress)) -> Result<Transferred<PathBuf>, Error> {
@@ -1787,9 +1797,9 @@ mod tests {
         assert_eq!(connection.allowed_roots().await, Err(Error::HostTooOld));
         assert_eq!(connection.folder_contents("/a").await, Err(Error::HostTooOld));
         assert_eq!(connection.create_folder("/a", "b").await, Err(Error::HostTooOld));
-        assert_eq!(connection.rename_file("/a", "b").await, Err(Error::HostTooOld));
-        assert_eq!(connection.move_files(&paths, "/d").await, Err(Error::HostTooOld));
-        assert_eq!(connection.copy_files(&paths, "/d").await, Err(Error::HostTooOld));
+        assert_eq!(connection.rename_file("/a", "b", None).await, Err(Error::HostTooOld));
+        assert_eq!(connection.move_files(&paths, "/d", None).await, Err(Error::HostTooOld));
+        assert_eq!(connection.copy_files(&paths, "/d", None).await, Err(Error::HostTooOld));
         assert_eq!(connection.count_files(&paths).await, Err(Error::HostTooOld));
         assert_eq!(connection.delete_files(&paths).await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
@@ -1797,7 +1807,7 @@ mod tests {
         let (mut relay, connection, mut host) = connected_with("0.30.0", &["file_management"]).await;
         for name in ["", ".", "..", "a/b", r"a\b", "a\nb"] {
             assert_eq!(connection.create_folder("/a", name).await, Err(Error::InvalidName), "{name:?}");
-            assert_eq!(connection.rename_file("/a", name).await, Err(Error::InvalidName), "{name:?}");
+            assert_eq!(connection.rename_file("/a", name, None).await, Err(Error::InvalidName), "{name:?}");
         }
         nothing_was_sent(&connection, &mut host).await;
 
@@ -1844,7 +1854,7 @@ mod tests {
         let ask = RelayQuota::Ask;
 
         let (_relay, connection, mut host) = connected().await;
-        assert_eq!(connection.upload_to("/a", &from, ask, |_| ()).await, Err(Error::HostTooOld));
+        assert_eq!(connection.upload_to("/a", &from, ask, None, |_| ()).await, Err(Error::HostTooOld));
         assert_eq!(connection.download_to(&into, "/a", ask, |_| ()).await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
 
@@ -1873,7 +1883,7 @@ mod tests {
         };
         let (downloaded, ()) = tokio::join!(connection.download_to(&into, "/a/photos", ask, |_| ()), answering);
         let downloaded = downloaded.unwrap();
-        assert_eq!((&downloaded.path, downloaded.is_renamed), (&into.join("photos"), false));
+        assert_eq!((&downloaded.path, downloaded.same_name), (&into.join("photos"), None));
         let skipped: Vec<_> = downloaded.skipped.iter().map(|skipped| (skipped.path.as_str(), skipped.reason)).collect();
         let refused = crate::SkipReason::Failed(Error::InvalidName);
         assert_eq!(
@@ -1901,12 +1911,87 @@ mod tests {
                 host.starts_over_at("0.30.0", &["file_management", "folder_upload"]).await;
                 host
             };
-            let (uploaded, reconnected) = tokio::join!(connection.upload_to("/a", &from, ask, |_| ()), lost);
+            let (uploaded, reconnected) = tokio::join!(connection.upload_to("/a", &from, ask, None, |_| ()), lost);
             host = reconnected;
             assert_eq!(uploaded, Err(expected));
             if answered == 0 {
                 assert_eq!(host.request().await["type"], "folder.upload.chunk", "請主機丟掉收到一半的");
             }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_cannot_take_a_same_name_choice_is_sent_nothing_and_an_unclear_end_is_not_repeated() {
+        let folder = std::env::temp_dir().join(format!("purrdr-same-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("photos")).unwrap();
+        let (from, ask) = (folder.join("photos"), RelayQuota::Ask);
+        let paths = ["/a/x".to_owned()];
+
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["file_management", "folder_upload"]).await;
+        for choice in [SameName::Replace, SameName::KeepBoth, SameName::Skip] {
+            let choice = Some(choice);
+            assert_eq!(connection.rename_file("/a", "b", choice).await, Err(Error::HostTooOld));
+            assert_eq!(connection.move_files(&paths, "/d", choice).await, Err(Error::HostTooOld));
+            assert_eq!(connection.copy_files(&paths, "/d", choice).await, Err(Error::HostTooOld));
+            assert_eq!(connection.upload_to("/d", &from, ask, choice, |_| ()).await, Err(Error::HostTooOld));
+        }
+        nothing_was_sent(&connection, &mut host).await;
+
+        let features = ["file_management", "folder_upload", "file_conflicts"];
+        let (mut relay, connection, mut host) = connected_with("0.30.0", &features).await;
+        let replace = Some(SameName::Replace);
+        let lost = async {
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["on_conflict"]), (&json!("files.move"), &json!("replace")));
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.starts_over_at("0.30.0", &features).await;
+            host
+        };
+        let (moved, mut host) = tokio::join!(connection.move_files(&paths, "/d", replace), lost);
+        assert_eq!(moved, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let lost = async {
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "files.mkdir");
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "files_already_exists", "message": ""}))
+                .await;
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["name"]), (&json!("folder.replace.start"), &json!("photos")));
+            host.reply(json!({"type": "folder.replace.start.result", "request_id": asked["request_id"], "path": "/d/.staged"}))
+                .await;
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["path"]), (&json!("folder.replace.finish"), &json!("/d/.staged")));
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.starts_over_at("0.30.0", &features).await;
+            host
+        };
+        let (uploaded, mut host) = tokio::join!(connection.upload_to("/d", &from, ask, replace, |_| ()), lost);
+        assert_eq!(uploaded, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+
+        for (code, expected) in [
+            ("files_not_found", Error::UploadFailed),
+            ("directory_not_allowed", Error::FileAccessDenied),
+            ("files_protected", Error::HoldsProtected),
+        ] {
+            let refusing = async {
+                for answer in [
+                    json!({"type": "error", "code": "files_already_exists", "message": ""}),
+                    json!({"type": "folder.replace.start.result", "path": "/d/.staged"}),
+                    json!({"type": "error", "code": code, "message": ""}),
+                ] {
+                    let mut answer = answer;
+                    answer["request_id"] = host.request().await["request_id"].take();
+                    host.reply(answer).await;
+                }
+            };
+            let (uploaded, ()) = tokio::join!(connection.upload_to("/d", &from, ask, replace, |_| ()), refusing);
+            assert_eq!(uploaded, Err(expected), "{code}");
         }
         std::fs::remove_dir_all(&folder).unwrap();
     }

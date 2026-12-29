@@ -112,6 +112,8 @@ pub enum Capability {
     FileManagement,
     /// 上傳到主機檔案管理的範圍裡([`Connection::upload_to`](crate::Connection::upload_to));傳整個資料夾還要 [`Capability::FileManagement`]。
     FolderUploads,
+    /// 搬移、複製、改名與上傳時指定同名的怎麼處理([`SameName`](crate::SameName))。
+    SameNameChoices,
     /// 主機使用者的登入 Shell;經中繼時不能用。
     LoginShells,
 }
@@ -179,6 +181,7 @@ impl Capability {
             Capability::StatusBar => Sign::Since(0, 29, 1),
             Capability::FileManagement => Sign::Feature("file_management"),
             Capability::FolderUploads => Sign::Feature("folder_upload"),
+            Capability::SameNameChoices => Sign::Feature("file_conflicts"),
             Capability::LoginShells => Sign::Feature("login_shell"),
         }
     }

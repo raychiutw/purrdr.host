@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use purrdr_relay_client::{Error, RelayQuota, SkipReason, Transferred};
+use purrdr_relay_client::{Error, RelayQuota, SameName, SameNameOutcome, SkipReason, Transferred};
 
 use crate::relay_client_file_management::{Disk, text};
 use crate::support::relay_host::{Way, within};
@@ -33,8 +33,12 @@ fn inside(folder: &Path) -> Vec<String> {
 
 /// 傳到一半的檔案都不在了。
 async fn becomes_empty(folder: &Path) {
+    shrinks_to(folder, 0).await;
+}
+
+async fn shrinks_to(folder: &Path, count: usize) {
     within(async {
-        while !inside(folder).is_empty() {
+        while inside(folder).len() > count {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -57,20 +61,25 @@ async fn a_file_goes_there_and_back_without_replacing_anything(way: Way) {
     let (photo, to) = (here.home.join("photo.png"), there.path("to"));
 
     let mut progress = Vec::new();
-    let uploaded = within(connection.upload_to(&to, &photo, ASK, |at| progress.push((at.done, at.total))))
+    let uploaded = within(connection.upload_to(&to, &photo, ASK, None, |at| progress.push((at.done, at.total))))
         .await
         .unwrap();
     let expected = there.home.join("to").join("photo.png");
-    assert_eq!((uploaded.path.as_str(), uploaded.is_renamed), (text(&expected).as_str(), false));
+    assert_eq!((uploaded.path.as_str(), uploaded.same_name), (text(&expected).as_str(), None));
     assert!(std::fs::read(&expected).unwrap() == content());
     assert!(progress.len() > 2 && progress.is_sorted(), "{progress:?}");
     assert_eq!(progress.last(), Some(&(1_200_000, 1_200_000)));
 
     std::fs::write(&expected, "不能覆蓋").unwrap();
-    let again = within(connection.upload_to(&to, &photo, ASK, |_| ())).await.unwrap();
-    assert_eq!((again.path, again.is_renamed), (text(&there.home.join("to").join("photo (1).png")), true));
+    let again = within(connection.upload_to(&to, &photo, ASK, None, |_| ())).await.unwrap();
+    assert_eq!(
+        (again.path, again.same_name),
+        (text(&there.home.join("to").join("photo (1).png")), Some(SameNameOutcome::KeptBoth))
+    );
     assert_eq!(std::fs::read_to_string(&expected).unwrap(), "不能覆蓋");
-    let empty = within(connection.upload_to(&to, &here.home.join("empty.txt"), ASK, |_| ())).await.unwrap();
+    let empty = within(connection.upload_to(&to, &here.home.join("empty.txt"), ASK, None, |_| ()))
+        .await
+        .unwrap();
     assert_eq!(std::fs::read(empty.path).unwrap(), b"");
     assert_eq!(inside(&there.home.join("to")), ["empty.txt", "kept.txt", "photo (1).png", "photo.png"]);
 
@@ -79,19 +88,22 @@ async fn a_file_goes_there_and_back_without_replacing_anything(way: Way) {
     let mut progress = Vec::new();
     let downloaded = watcher.download_to(&here.outside, &from, ASK, |at| progress.push((at.done, at.total)));
     let downloaded = within(downloaded).await.unwrap();
-    assert_eq!((&downloaded.path, downloaded.is_renamed), (&here.outside.join("photo (1).png"), false));
+    assert_eq!((&downloaded.path, downloaded.same_name), (&here.outside.join("photo (1).png"), None));
     assert!(std::fs::read(&downloaded.path).unwrap() == content());
     assert!(progress.len() > 2 && progress.last() == Some(&(1_200_000, 1_200_000)), "{progress:?}");
     std::fs::write(&downloaded.path, "不能覆蓋").unwrap();
     let again = within(watcher.download_to(&here.outside, &from, ASK, |_| ())).await.unwrap();
-    assert_eq!((&again.path, again.is_renamed), (&here.outside.join("photo (1) (1).png"), true));
+    assert_eq!(
+        (&again.path, again.same_name),
+        (&here.outside.join("photo (1) (1).png"), Some(SameNameOutcome::KeptBoth))
+    );
     let empty = text(&there.home.join("to").join("empty.txt"));
     let empty = within(watcher.download_to(&here.outside, &empty, ASK, |_| ())).await.unwrap();
     assert_eq!(std::fs::read(empty.path).unwrap(), b"");
     assert_eq!(std::fs::read_to_string(&downloaded.path).unwrap(), "不能覆蓋");
     assert_eq!(inside(&here.outside), ["empty.txt", "photo (1) (1).png", "photo (1).png"]);
 
-    assert_eq!(within(watcher.upload_to(&to, &photo, ASK, |_| ())).await, Err(Error::ReadOnly));
+    assert_eq!(within(watcher.upload_to(&to, &photo, ASK, None, |_| ())).await, Err(Error::ReadOnly));
 }
 
 async fn what_cannot_be_transferred_says_why_and_leaves_nothing(way: Way) {
@@ -109,7 +121,7 @@ async fn what_cannot_be_transferred_says_why_and_leaves_nothing(way: Way) {
         (home.clone(), here.home.join("nothing"), Error::LocalFile),
     ] {
         assert_eq!(
-            within(connection.upload_to(&folder, &from, ASK, |_| ())).await,
+            within(connection.upload_to(&folder, &from, ASK, None, |_| ())).await,
             Err(reason),
             "{folder} {from:?}"
         );
@@ -144,10 +156,13 @@ async fn a_folder_goes_there_and_back_and_what_was_left_out_is_listed(way: Way) 
     std::os::unix::fs::symlink(&here.outside, project.join("way-out")).unwrap();
 
     let mut progress = Vec::new();
-    let uploaded = within(connection.upload_to(&home, &project, ASK, |at| progress.push((at.done, at.total))))
+    let uploaded = within(connection.upload_to(&home, &project, ASK, None, |at| progress.push((at.done, at.total))))
         .await
         .unwrap();
-    assert_eq!((uploaded.path.as_str(), uploaded.is_renamed), (there.path("project (1)").as_str(), true));
+    assert_eq!(
+        (uploaded.path.as_str(), uploaded.same_name),
+        (there.path("project (1)").as_str(), Some(SameNameOutcome::KeptBoth))
+    );
     let mut expected = vec![(".env", SkipReason::Failed(Error::FileAccessDenied))];
     if cfg!(unix) {
         expected.push(("way-out", SkipReason::Link));
@@ -165,14 +180,17 @@ async fn a_folder_goes_there_and_back_and_what_was_left_out_is_listed(way: Way) 
     std::os::unix::fs::symlink(&arrived, arrived.join("src/loop")).unwrap();
     let from = text(&arrived);
     let downloaded = within(connection.download_to(&here.outside, &from, ASK, |_| ())).await.unwrap();
-    assert_eq!((&downloaded.path, downloaded.is_renamed), (&here.outside.join("project (1)"), false));
+    assert_eq!((&downloaded.path, downloaded.same_name), (&here.outside.join("project (1)"), None));
     let expected = if cfg!(unix) { vec![("src/loop", SkipReason::Link)] } else { vec![] };
     assert_eq!(skipped(&downloaded), expected);
     assert_eq!(inside(&downloaded.path), ["empty", "readme.md", "src"]);
     assert_eq!(inside(&downloaded.path.join("src")), ["main.rs"]);
     assert_eq!(std::fs::read_to_string(downloaded.path.join("readme.md")).unwrap(), "project/readme.md");
     let again = within(connection.download_to(&here.outside, &from, ASK, |_| ())).await.unwrap();
-    assert_eq!((again.path, again.is_renamed), (here.outside.join("project (1) (1)"), true));
+    assert_eq!(
+        (again.path, again.same_name),
+        (here.outside.join("project (1) (1)"), Some(SameNameOutcome::KeptBoth))
+    );
 }
 
 async fn large_files_are_stopped_or_asked_about_before_anything_is_sent(way: Way) {
@@ -191,14 +209,17 @@ async fn large_files_are_stopped_or_asked_about_before_anything_is_sent(way: Way
 
     for quota in [ASK, CONFIRMED] {
         let huge = here.home.join("huge.bin");
-        assert_eq!(within(connection.upload_to(&to, &huge, quota, |_| ())).await, Err(Error::TransferTooLarge));
+        assert_eq!(
+            within(connection.upload_to(&to, &huge, quota, None, |_| ())).await,
+            Err(Error::TransferTooLarge)
+        );
         let huge = there.path("huge.bin");
         let downloaded = within(connection.download_to(&here.outside, &huge, quota, |_| ())).await;
         assert_eq!(downloaded, Err(Error::TransferTooLarge));
     }
     if is_relay {
         for name in ["folder", "folder/large.bin"] {
-            let uploaded = within(connection.upload_to(&to, &here.home.join(name), ASK, |_| ())).await;
+            let uploaded = within(connection.upload_to(&to, &here.home.join(name), ASK, None, |_| ())).await;
             assert_eq!(uploaded, Err(Error::RelayQuotaUnconfirmed), "{name}");
             let downloaded = within(connection.download_to(&here.outside, &text(&there.home.join(name)), ASK, |_| ())).await;
             assert_eq!(downloaded, Err(Error::RelayQuotaUnconfirmed), "{name}");
@@ -208,7 +229,7 @@ async fn large_files_are_stopped_or_asked_about_before_anything_is_sent(way: Way
 
     let quota = if is_relay { CONFIRMED } else { ASK };
     sparse(&here.home.join("folder").join("beyond-host.bin"), 25 * MIB + 1);
-    let uploaded = within(connection.upload_to(&to, &here.home.join("folder"), quota, |_| ())).await.unwrap();
+    let uploaded = within(connection.upload_to(&to, &here.home.join("folder"), quota, None, |_| ())).await.unwrap();
     assert_eq!(skipped(&uploaded), [("beyond-host.bin", SkipReason::Failed(Error::FileTooLarge))]);
     let arrived = std::fs::metadata(there.home.join("to/folder/large.bin")).unwrap();
     assert_eq!(arrived.len(), 10 * MIB + 1);
@@ -248,16 +269,18 @@ async fn a_cancelled_or_changed_transfer_leaves_nothing_behind(way: Way) {
     let to = there.path("to");
 
     for _ in 0..9 {
-        cancelled(async |mut progress| connection.upload_to(&to, &from, ASK, |_| progress()).await).await;
+        cancelled(async |mut progress| connection.upload_to(&to, &from, ASK, None, |_| progress()).await).await;
     }
     becomes_empty(&there.home.join("to")).await;
-    let small = within(connection.upload_to(&to, &here.home.join("small.txt"), ASK, |_| ())).await.unwrap();
+    let small = within(connection.upload_to(&to, &here.home.join("small.txt"), ASK, None, |_| ()))
+        .await
+        .unwrap();
     std::fs::remove_file(small.path).unwrap();
     cancelled(async |mut progress| connection.download_to(&here.outside, &text(&stored), ASK, |_| progress()).await).await;
     becomes_empty(&here.outside).await;
 
     let mut is_first = true;
-    let uploaded = within(connection.upload_to(&to, &from, ASK, |_| {
+    let uploaded = within(connection.upload_to(&to, &from, ASK, None, |_| {
         if std::mem::take(&mut is_first) {
             std::fs::write(&from, vec![8; large.len() + 1]).unwrap();
         }
@@ -275,6 +298,78 @@ async fn a_cancelled_or_changed_transfer_leaves_nothing_behind(way: Way) {
     assert_eq!(inside(&here.outside), Vec::<String>::new());
 }
 
+async fn an_upload_replaces_keeps_both_or_is_left_out_as_asked(way: Way) {
+    use SameNameOutcome::{KeptBoth, NotReplaced, Replaced, Skipped};
+    let here = Disk::with(&["a.txt", "folder/new.txt", "folder/inner/deep.txt", "kind/x.txt"]);
+    let there = Disk::with(&["folder/old.txt", "kind"]);
+    std::fs::write(there.home.join("a.txt"), "old").unwrap();
+    let host = there.host().await;
+    let connection = host.connect(way).await;
+    let home = text(&there.home);
+    let (a, folder) = (here.home.join("a.txt"), here.home.join("folder"));
+    let upload = async |from: &Path, same_name| {
+        let uploaded = within(connection.upload_to(&home, from, ASK, Some(same_name), |_| ())).await;
+        uploaded.map(|uploaded| (uploaded.path, uploaded.same_name))
+    };
+
+    for (from, name) in [(&a, "a.txt"), (&folder, "folder")] {
+        assert_eq!(upload(from, SameName::Skip).await, Ok((there.path(name), Some(Skipped))));
+    }
+    assert_eq!(std::fs::read_to_string(there.home.join("a.txt")).unwrap(), "old");
+    assert_eq!(inside(&there.home.join("folder")), ["old.txt"]);
+
+    assert_eq!(upload(&a, SameName::KeepBoth).await, Ok((there.path("a (1).txt"), Some(KeptBoth))));
+    assert_eq!(upload(&folder, SameName::KeepBoth).await, Ok((there.path("folder (1)"), Some(KeptBoth))));
+
+    std::fs::write(folder.join(".env"), "TOKEN=1").unwrap();
+    let partly = within(connection.upload_to(&home, &folder, ASK, Some(SameName::Replace), |_| ()))
+        .await
+        .unwrap();
+    assert_eq!((partly.path.clone(), partly.same_name), (there.path("folder"), Some(NotReplaced)));
+    assert_eq!(skipped(&partly), [(".env", SkipReason::Failed(Error::FileAccessDenied))]);
+    assert_eq!(inside(&there.home.join("folder")), ["old.txt"], "少了一個就不換掉原本的");
+    std::fs::remove_file(folder.join(".env")).unwrap();
+
+    assert_eq!(upload(&a, SameName::Replace).await, Ok((there.path("a.txt"), Some(Replaced))));
+    assert_eq!(std::fs::read_to_string(there.home.join("a.txt")).unwrap(), "a.txt");
+    assert_eq!(upload(&folder, SameName::Replace).await, Ok((there.path("folder"), Some(Replaced))));
+    assert_eq!(inside(&there.home.join("folder")), ["inner", "new.txt"]);
+    assert_eq!(inside(&there.home.join("folder").join("inner")), ["deep.txt"]);
+    assert_eq!(upload(&here.home.join("kind"), SameName::Replace).await, Err(Error::DifferentKind));
+    shrinks_to(&there.home, 5).await;
+    assert_eq!(inside(&there.home), ["a (1).txt", "a.txt", "folder", "folder (1)", "kind"]);
+
+    let watcher = host.connect_read_only(way).await;
+    let refused = within(watcher.upload_to(&home, &a, ASK, Some(SameName::Replace), |_| ())).await;
+    assert_eq!(refused, Err(Error::ReadOnly));
+}
+
+async fn cancelling_a_replacement_leaves_the_old_one(way: Way) {
+    let here = Disk::with(&[]);
+    let there = Disk::with(&["to/folder/old.txt", "to/large.bin"]);
+    let large = here.home.join("large.bin");
+    std::fs::create_dir(here.home.join("folder")).unwrap();
+    std::fs::write(&large, vec![7; (9 * MIB) as usize]).unwrap();
+    std::fs::copy(&large, here.home.join("folder").join("large.bin")).unwrap();
+    let host = there.host().await;
+    let connection = host.connect(way).await;
+    let to = there.path("to");
+
+    for from in [here.home.join("folder"), large] {
+        for _ in 0..9 {
+            let start = async |mut progress: Box<dyn FnMut() + Send>| connection.upload_to(&to, &from, ASK, Some(SameName::Replace), |_| progress()).await;
+            cancelled(start).await;
+        }
+    }
+    let to = there.home.join("to");
+    shrinks_to(&to, 2).await;
+    assert_eq!(
+        (inside(&to), inside(&to.join("folder"))),
+        (vec!["folder".to_owned(), "large.bin".to_owned()], vec!["old.txt".to_owned()])
+    );
+    assert_eq!(std::fs::read_to_string(to.join("large.bin")).unwrap(), "to/large.bin");
+}
+
 async fn many_uploads_at_once_wait_for_their_turn(way: Way) {
     let names: Vec<String> = (0..12).map(|number| format!("{number:02}.txt")).collect();
     let here = Disk::with(&names.iter().map(String::as_str).collect::<Vec<_>>());
@@ -285,13 +380,36 @@ async fn many_uploads_at_once_wait_for_their_turn(way: Way) {
         .iter()
         .map(|name| {
             let (connection, to, from) = (connection.clone(), text(&there.home), here.home.join(name));
-            tokio::spawn(async move { connection.upload_to(&to, &from, ASK, |_| ()).await })
+            tokio::spawn(async move { connection.upload_to(&to, &from, ASK, None, |_| ()).await })
         })
         .collect();
     for upload in uploads {
         within(upload).await.unwrap().unwrap();
     }
     assert_eq!(inside(&there.home).len(), 13);
+}
+
+async fn many_replacements_at_once_wait_for_their_turn(way: Way) {
+    let folders: Vec<String> = (0..11).map(|number| format!("{number:02}")).collect();
+    let files = |name: &str| folders.iter().map(|folder| format!("{folder}/{name}")).collect::<Vec<_>>();
+    let (new, old) = (files("new.txt"), files("old.txt"));
+    let here = Disk::with(&new.iter().map(String::as_str).collect::<Vec<_>>());
+    let there = Disk::with(&old.iter().map(String::as_str).collect::<Vec<_>>());
+    let host = there.host().await;
+    let connection = Arc::new(host.connect(way).await);
+    let uploads: Vec<_> = folders
+        .iter()
+        .map(|folder| {
+            let (connection, to, from) = (connection.clone(), text(&there.home), here.home.join(folder));
+            tokio::spawn(async move { connection.upload_to(&to, &from, ASK, Some(SameName::Replace), |_| ()).await })
+        })
+        .collect();
+    for upload in uploads {
+        assert_eq!(within(upload).await.unwrap().unwrap().same_name, Some(SameNameOutcome::Replaced));
+    }
+    for folder in &folders {
+        assert_eq!(inside(&there.home.join(folder)), ["new.txt"]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -316,7 +434,10 @@ async fn a_file_that_became_large_while_its_folder_was_going_through_the_relay_i
 }
 
 crate::each_way! {
+    an_upload_replaces_keeps_both_or_is_left_out_as_asked
+    cancelling_a_replacement_leaves_the_old_one
     many_uploads_at_once_wait_for_their_turn
+    many_replacements_at_once_wait_for_their_turn
     a_file_goes_there_and_back_without_replacing_anything
     what_cannot_be_transferred_says_why_and_leaves_nothing
     a_folder_goes_there_and_back_and_what_was_left_out_is_listed

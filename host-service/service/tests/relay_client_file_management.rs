@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::transcript::TranscriptEnvironment;
-use purrdr_relay_client::{Error, FolderContents, ItemOutcome};
+use purrdr_relay_client::{Error, FolderContents, ItemOutcome, Placed, SameName, SameNameOutcome};
 use tempfile::TempDir;
 
 use crate::relay_client_operations::herdr_with;
@@ -71,6 +71,15 @@ fn outcomes<T: Clone>(items: &[ItemOutcome<T>]) -> Vec<(&str, Result<T, Error>)>
     items.iter().map(|item| (item.path.as_str(), item.result.clone())).collect()
 }
 
+/// 每一個現在的位置,與遇到同名時怎麼處理了。
+fn placed(items: &[ItemOutcome<Placed>]) -> Vec<Result<(String, Option<SameNameOutcome>), Error>> {
+    items.iter().map(|item| item.result.clone().map(where_it_is)).collect()
+}
+
+fn where_it_is(placed: Placed) -> (String, Option<SameNameOutcome>) {
+    (placed.path, placed.same_name)
+}
+
 async fn the_allowed_roots_are_browsed_a_page_at_a_time(way: Way) {
     let disk = Disk::with(&["Projects/ledger/main.rs", "notes.txt", ".ssh/id_ed25519"]);
     for number in 0..501 {
@@ -117,11 +126,11 @@ async fn folders_are_made_and_things_are_renamed_without_replacing_anything(way:
     let made = within(connection.create_folder(&text(&disk.home), "資料")).await;
     assert_eq!(made, Ok(disk.path("資料")));
     assert!(disk.home.join("資料").is_dir());
-    let renamed = within(connection.rename_file(&disk.path("notes.txt"), "筆記.txt")).await;
-    assert_eq!(renamed, Ok(disk.path("筆記.txt")));
+    let renamed = within(connection.rename_file(&disk.path("notes.txt"), "筆記.txt", None)).await;
+    assert_eq!(renamed.map(where_it_is), Ok((disk.path("筆記.txt"), None)));
     assert!(disk.has("筆記.txt") && !disk.has("notes.txt"));
 
-    let renamed = within(connection.rename_file(&disk.path("筆記.txt"), "taken.txt")).await;
+    let renamed = within(connection.rename_file(&disk.path("筆記.txt"), "taken.txt", None)).await;
     assert_eq!(renamed, Err(Error::FileExists));
     assert_eq!(std::fs::read_to_string(disk.home.join("taken.txt")).unwrap(), "taken.txt");
     let home = text(&disk.home);
@@ -131,12 +140,16 @@ async fn folders_are_made_and_things_are_renamed_without_replacing_anything(way:
         within(connection.create_folder(&text(&disk.outside), "x")).await,
         Err(Error::OutsideAllowedRoots)
     );
-    assert_eq!(within(connection.rename_file(&home, "x")).await, Err(Error::OutsideAllowedRoots), "根目錄本身");
-    assert_eq!(within(connection.rename_file("relative", "x")).await, Err(Error::InvalidFolder));
+    assert_eq!(
+        within(connection.rename_file(&home, "x", None)).await,
+        Err(Error::OutsideAllowedRoots),
+        "根目錄本身"
+    );
+    assert_eq!(within(connection.rename_file("relative", "x", None)).await, Err(Error::InvalidFolder));
 
     let watcher = host.connect_read_only(way).await;
     assert_eq!(within(watcher.create_folder(&home, "x")).await, Err(Error::ReadOnly));
-    assert_eq!(within(watcher.rename_file(&disk.path("taken.txt"), "x")).await, Err(Error::ReadOnly));
+    assert_eq!(within(watcher.rename_file(&disk.path("taken.txt"), "x", None)).await, Err(Error::ReadOnly));
     assert!(!disk.has("x"));
 }
 
@@ -155,21 +168,21 @@ async fn every_item_moved_copied_or_deleted_has_its_own_outcome(way: Way) {
     let (gone, secret) = (disk.path("gone"), disk.path("secret"));
     let inside = |folder: &str, name: &str| text(&disk.home.join(folder).join(name));
 
-    let moved = within(connection.move_files(&[a.clone(), b.clone(), gone.clone()], &disk.path("to")))
+    let moved = within(connection.move_files(&[a.clone(), b.clone(), gone.clone()], &disk.path("to"), None))
         .await
         .unwrap();
-    let expected = [
-        (a.as_str(), Ok(inside("to", "a.txt"))),
-        (b.as_str(), Err(Error::FileExists)),
-        (gone.as_str(), Err(Error::FileNotFound)),
-    ];
-    assert_eq!(outcomes(&moved), expected);
+    let expected = [Ok((inside("to", "a.txt"), None)), Err(Error::FileExists), Err(Error::FileNotFound)];
+    assert_eq!(placed(&moved), expected);
+    let asked: Vec<_> = moved.iter().map(|item| item.path.clone()).collect();
+    assert_eq!(asked, [a.clone(), b.clone(), gone.clone()]);
     assert!(disk.has("to/a.txt") && !disk.has("a.txt") && disk.has("b.txt"));
 
-    let copied = within(connection.copy_files(std::slice::from_ref(&project), &disk.path("to"))).await.unwrap();
-    assert_eq!(outcomes(&copied), [(project.as_str(), Ok(inside("to", "project")))]);
+    let copied = within(connection.copy_files(std::slice::from_ref(&project), &disk.path("to"), None))
+        .await
+        .unwrap();
+    assert_eq!(placed(&copied), [Ok((inside("to", "project"), None))]);
     assert!(disk.has("to/project/src/main.rs") && disk.has("project/src/main.rs"));
-    let into_itself = within(connection.move_files(std::slice::from_ref(&project), &inside("project", "src")))
+    let into_itself = within(connection.move_files(std::slice::from_ref(&project), &inside("project", "src"), None))
         .await
         .unwrap();
     assert_eq!(into_itself[0].result, Err(Error::OutsideAllowedRoots));
@@ -186,8 +199,8 @@ async fn every_item_moved_copied_or_deleted_has_its_own_outcome(way: Way) {
     let one = std::slice::from_ref(&b);
     assert_eq!(within(watcher.delete_files(one)).await, Err(Error::ReadOnly));
     assert_eq!(within(watcher.count_files(one)).await, Err(Error::ReadOnly));
-    assert_eq!(within(watcher.move_files(one, &project)).await, Err(Error::ReadOnly));
-    assert_eq!(within(watcher.copy_files(one, &project)).await, Err(Error::ReadOnly));
+    assert_eq!(within(watcher.move_files(one, &project, None)).await, Err(Error::ReadOnly));
+    assert_eq!(within(watcher.copy_files(one, &project, None)).await, Err(Error::ReadOnly));
     assert!(disk.has("b.txt"));
 
     let deleted = within(connection.delete_files(&[project.clone(), b.clone(), secret.clone()])).await.unwrap();
@@ -198,6 +211,59 @@ async fn every_item_moved_copied_or_deleted_has_its_own_outcome(way: Way) {
     ];
     assert_eq!(outcomes(&deleted), expected);
     assert!(!disk.has("project") && !disk.has("b.txt") && disk.has("secret/.ssh/id_ed25519"));
+}
+
+async fn a_name_that_is_taken_is_replaced_kept_beside_or_left_as_asked(way: Way) {
+    use SameNameOutcome::{KeptBoth, Replaced, Skipped};
+    let disk = Disk::with(&[
+        "a.txt",
+        "folder/new.txt",
+        "guarded/x.txt",
+        "to/a.txt",
+        "to/folder/old.txt",
+        "to/guarded/.env",
+        "to/kind/x.txt",
+        "kind",
+    ]);
+    let host = disk.host().await;
+    let connection = host.connect(way).await;
+    let to = disk.path("to");
+    let there = |name: &str| text(&disk.home.join("to").join(name));
+    let (a, folder) = (disk.path("a.txt"), disk.path("folder"));
+
+    let skipped = within(connection.move_files(std::slice::from_ref(&a), &to, Some(SameName::Skip)))
+        .await
+        .unwrap();
+    assert_eq!(placed(&skipped), [Ok((a.clone(), Some(Skipped)))]);
+    assert_eq!(std::fs::read_to_string(there("a.txt")).unwrap(), "to/a.txt");
+
+    let both = within(connection.copy_files(std::slice::from_ref(&a), &to, Some(SameName::KeepBoth)))
+        .await
+        .unwrap();
+    assert_eq!(placed(&both), [Ok((there("a (1).txt"), Some(KeptBoth)))]);
+
+    let items = [a.clone(), folder.clone(), disk.path("guarded"), disk.path("kind")];
+    let replaced = within(connection.copy_files(&items, &to, Some(SameName::Replace))).await.unwrap();
+    let expected = [
+        Ok((there("a.txt"), Some(Replaced))),
+        Ok((there("folder"), Some(Replaced))),
+        Err(Error::HoldsProtected),
+        Err(Error::DifferentKind),
+    ];
+    assert_eq!(placed(&replaced), expected);
+    assert_eq!(std::fs::read_to_string(there("a.txt")).unwrap(), "a.txt");
+    assert!(disk.has("to/folder/new.txt") && !disk.has("to/folder/old.txt"));
+    assert!(disk.has("to/guarded/.env") && disk.has("to/kind/x.txt"));
+
+    let renamed = within(connection.rename_file(&there("a (1).txt"), "a.txt", Some(SameName::Replace))).await;
+    assert_eq!(renamed.map(where_it_is), Ok((there("a.txt"), Some(Replaced))));
+    assert!(!disk.has("to/a (1).txt"));
+    let itself = within(connection.rename_file(&there("a.txt"), "a.txt", Some(SameName::Replace))).await;
+    assert_eq!(itself, Err(Error::OutsideAllowedRoots));
+
+    let watcher = host.connect_read_only(way).await;
+    let refused = within(watcher.copy_files(&items, &to, Some(SameName::Replace))).await;
+    assert_eq!(refused, Err(Error::ReadOnly));
 }
 
 #[cfg(unix)]
@@ -223,6 +289,7 @@ crate::each_way! {
     the_allowed_roots_are_browsed_a_page_at_a_time
     folders_are_made_and_things_are_renamed_without_replacing_anything
     every_item_moved_copied_or_deleted_has_its_own_outcome
+    a_name_that_is_taken_is_replaced_kept_beside_or_left_as_asked
 }
 
 #[cfg(unix)]

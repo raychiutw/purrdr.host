@@ -87,7 +87,9 @@ pub use credentials::{ConnectionMethod, Credentials};
 pub use delegated::{Delegated, DelegatedState, delegated};
 pub use devices::{DeviceTransport, LastConnected, PairedDevice};
 pub use error::Error;
-pub use file_management::{AllowedRoot, AllowedRoots, FileCount, FileEntry, FolderContents, ItemOutcome, MoreFolderContents};
+pub use file_management::{
+    AllowedRoot, AllowedRoots, FileCount, FileEntry, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName, SameNameOutcome,
+};
 pub use files::{FILE_LIMIT, HostFile};
 pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
