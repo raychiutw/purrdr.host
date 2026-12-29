@@ -23,6 +23,7 @@ use crate::new_chat::{self, AgentLaunch, AvailableAgent, Discarded, Launched, Ne
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
+use crate::sessions::{self, PastSessions};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, StopReport};
 use crate::tabs;
@@ -136,6 +137,16 @@ impl Connection {
     /// 主機上可以用來開新聊天的 Agent。
     pub async fn agents(&self) -> Result<Vec<AvailableAgent>, Error> {
         new_chat::agents(&self.host).await
+    }
+
+    /// 主機上最近的舊 session,不分資料夾,不含正在執行的。只有 [`Capability::FolderSessions`] 的主機回 [`Error::HostTooOld`],改用 [`Connection::sessions_in`]。
+    pub async fn recent_sessions(&self) -> Result<PastSessions, Error> {
+        sessions::recent(&self.host).await
+    }
+
+    /// 在主機的 `folder` 開過的舊 session;`folder` 是主機上的完整路徑,不存在時清單是空的。
+    pub async fn sessions_in(&self, folder: &str) -> Result<PastSessions, Error> {
+        sessions::in_folder(&self.host, folder).await
     }
 
     /// 在主機的 `folder` 建立 Workspace,聊天開在它的第一個 Tab。`folder` 是主機上的完整路徑;沒有 `name` 時以資料夾命名。
@@ -785,6 +796,35 @@ mod tests {
         nothing_was_sent(&connection, &mut host).await;
         let (_relay, connection, _host) = connected_to("0.6.1").await;
         assert!(connection.supports(Capability::Worktrees));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_only_lists_sessions_of_one_folder_is_told_apart() {
+        let (_relay, connection, mut host) = connected_to("0.6.9").await;
+        assert_eq!(connection.sessions_in("/a").await.unwrap_err(), Error::HostTooOld);
+        assert_eq!(connection.recent_sessions().await.unwrap_err(), Error::HostTooOld);
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.7.0").await;
+        assert!(connection.supports(Capability::FolderSessions) && !connection.supports(Capability::AllSessions));
+        assert_eq!(connection.recent_sessions().await.unwrap_err(), Error::HostTooOld);
+        let listing = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.sessions_in("/a").await }
+        });
+        for (kind, modified) in [("claude", "2025-11-20T00:00:00Z"), ("codex", "2025-11-21T00:00:00Z")] {
+            let asked = host.request().await;
+            assert_eq!(
+                (&asked["type"], &asked["cwd"], &asked["agent_kind"]),
+                (&json!("sessions.list"), &json!("/a"), &json!(kind))
+            );
+            let sessions = json!([{"id": kind, "modified": modified}]);
+            host.reply(json!({"type": "sessions.list.result", "request_id": asked["request_id"], "sessions": sessions}))
+                .await;
+        }
+        let listed = listing.await.unwrap().unwrap().sessions;
+        let listed: Vec<_> = listed.iter().map(|session| (session.agent.as_str(), session.folder.as_deref())).collect();
+        assert_eq!(listed, [("codex", Some("/a")), ("claude", Some("/a"))], "舊主機不說種類與資料夾");
     }
 
     fn half_created(asked: &Value, terminal: &str, shell_activity: &str) -> Value {

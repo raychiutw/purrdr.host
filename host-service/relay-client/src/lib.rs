@@ -25,6 +25,7 @@ mod requests;
 mod resume;
 mod secure_wire;
 mod send;
+mod sessions;
 mod ssh;
 mod ssh_command;
 mod ssh_destination;
@@ -59,6 +60,7 @@ pub use requests::{
     QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
 };
 pub use send::{Delivery, OutgoingMessage};
+pub use sessions::{PastSession, PastSessions, SessionId};
 pub use ssh::{SshJoin, SshSettings};
 pub use ssh_destination::SshDestination;
 pub use ssh_host_key::SshHostKey;

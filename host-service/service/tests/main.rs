@@ -145,6 +145,7 @@ mod relay_client_https;
 mod relay_client_new_chat;
 mod relay_client_operations;
 mod relay_client_requests;
+mod relay_client_sessions;
 #[cfg(unix)]
 mod relay_client_ssh;
 mod relay_client_tabs;

@@ -12,6 +12,7 @@ use crate::chats::{self, TabId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
 use crate::send::new_key;
+use crate::sessions::{PastSession, SessionId};
 use crate::tabs::checked_name;
 use crate::workspaces::{self, PaneId, WorkspaceId};
 
@@ -54,7 +55,7 @@ pub struct AvailableAgent {
 
 pub(crate) async fn agents(host: &Host) -> Result<Vec<AvailableAgent>, Error> {
     let installed = |request_id| ClientMessage::AgentsInstalled(AgentsInstalled { request_id });
-    let ServerMessage::AgentsInstalledResult(result) = host.read(Capability::NewChats, installed).await? else {
+    let ServerMessage::AgentsInstalledResult(result) = host.read(Capability::NewChats, Error::HostTooOld, installed).await? else {
         return Err(Error::ConnectionFailed);
     };
     let installed = result.agents.into_iter().filter(|agent| agent.installed);
@@ -181,6 +182,7 @@ fn identified(id: String) -> Result<String, Error> {
 pub struct AgentLaunch {
     pane: PaneId,
     kind: AgentKind,
+    session: Option<SessionId>,
     key: String,
     usage: Usage,
 }
@@ -190,8 +192,17 @@ impl AgentLaunch {
         Ok(AgentLaunch {
             pane: tab.pane.clone(),
             kind: kind.clone(),
+            session: None,
             key: new_key()?,
             usage: tab.usage.clone(),
+        })
+    }
+
+    /// 接續舊的 session;它的對話紀錄不在了是 [`Error::SessionGone`]。
+    pub fn resume(tab: &NewTab, session: &PastSession) -> Result<Self, Error> {
+        Ok(AgentLaunch {
+            session: Some(session.id.clone()),
+            ..AgentLaunch::new(tab, &session.agent)?
         })
     }
 }
@@ -252,7 +263,7 @@ async fn send_start(host: &Host, launch: &AgentLaunch, key: String) -> Result<La
             kind: launch.kind.0.clone(),
             permission_mode: None,
             args: None,
-            resume_session: None,
+            resume_session: launch.session.as_ref().map(|session| session.0.clone()),
             model: None,
             effort: None,
             timeout_ms: Some(LAUNCH_WAIT_MS),

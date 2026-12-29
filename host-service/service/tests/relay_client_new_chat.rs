@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, recorded};
 
-const FOLDER: &str = "/Users/demo/Projects/ledger";
+pub(crate) const FOLDER: &str = "/Users/demo/Projects/ledger";
 
 /// (Tab, Pane, Agent 狀態);沒有狀態的是終端機。
 pub(crate) type Place<'a> = (&'a str, &'a str, Option<&'a str>);

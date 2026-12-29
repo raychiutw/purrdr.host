@@ -110,6 +110,8 @@ pub enum Error {
     NotGitProject,
     /// 主機上的 git 沒有建立 worktree,例如資料夾已經存在,或分支正在別的 worktree 使用。
     WorktreeRefused,
+    /// 主機上已經沒有這個 session 的對話紀錄;什麼都沒做。
+    SessionGone,
     /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
@@ -156,6 +158,7 @@ impl Error {
         match (answer.code, answer.herdr_code.as_deref()) {
             (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld,
             (ErrorCode::DirectoryNotFound, _) => Error::FolderNotFound,
+            (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
             (ErrorCode::HerdrError, Some(code)) => match code {
                 "workspace_not_found" => Error::WorkspaceGone,
                 "tab_not_found" => Error::TabGone,
@@ -282,6 +285,7 @@ impl std::fmt::Display for Error {
             Error::WorktreeRefused => {
                 "Git on the host did not create the worktree; its folder may already exist, or the branch may be in use in another worktree."
             }
+            Error::SessionGone => "The host no longer has this session, so nothing was started; choose another one, or start a new chat.",
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",

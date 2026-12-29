@@ -30,6 +30,10 @@ pub enum Capability {
     ManageTabs,
     /// 新增 worktree。
     Worktrees,
+    /// 列出指定資料夾的舊 session。
+    FolderSessions,
+    /// 列出整台主機的舊 session。
+    AllSessions,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -54,6 +58,8 @@ impl Capability {
             Capability::NewChats => Sign::Since(0, 22, 0),
             Capability::ManageTabs => Sign::Since(0, 15, 0),
             Capability::Worktrees => Sign::Since(0, 6, 1),
+            Capability::FolderSessions => Sign::Since(0, 7, 0),
+            Capability::AllSessions => Sign::Feature("sessions_list_all"),
         }
     }
 }

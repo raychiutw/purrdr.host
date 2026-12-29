@@ -129,10 +129,11 @@ impl Host {
         self.ask(REQUEST_TIMEOUT, &Arc::default(), message).await
     }
 
-    /// 主機有這項功能才送的讀取;主機以錯誤回應時就是那個原因。
-    pub(crate) async fn read(&self, capability: Capability, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
+    /// 主機有這項功能才送的讀取;主機以錯誤回應時就是那個原因。功能有而主機仍說訊息不合格時是 `rejected`。
+    pub(crate) async fn read(&self, capability: Capability, rejected: Error, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
         self.require(capability)?;
         match self.request(message).await? {
+            ServerMessage::ErrorMessage(error) if error.code == ErrorCode::InvalidMessage => Err(rejected),
             ServerMessage::ErrorMessage(error) => Err(Error::reason(&error)),
             reply => Ok(reply),
         }
