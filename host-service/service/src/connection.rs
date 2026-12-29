@@ -1,7 +1,7 @@
 //! 一條 app 連線(WebSocket 或其他通道):解析協定訊息，轉成 herdr 請求。只處理協定定義的訊息種類。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -51,7 +51,8 @@ impl FilesLocation {
         crate::file_scope::FileScope::load(&self.state_directory, self.home.as_deref())
     }
 }
-use crate::files_transfer;
+use crate::file_replacement::FolderReplacement;
+use crate::files_transfer::{self, Transfer};
 use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
@@ -71,11 +72,12 @@ use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
     AdeStatusResult, Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget,
     AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList,
-    DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult, FileStat,
-    FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult,
-    FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer,
-    HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
-    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
+    DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileConflictResult, FileRead, FileReadResult,
+    FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderReplaceFinish,
+    FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding,
+    FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult,
+    HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
+    PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
     PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
     QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
     ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
@@ -146,6 +148,8 @@ const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 const FEATURE_RELAY_MODE: &str = "relay_mode";
 const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
+/// files.* 與 folder.upload.start 的 on_conflict、folder.replace.*(#551)。
+const FEATURE_FILE_CONFLICTS: &str = "file_conflicts";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 /// herdr.setup／herdr.setup.status(#432)。
@@ -189,6 +193,9 @@ fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessa
 
 /// 一條連線同時進行的資料夾上傳上限(每個佔一個暫存檔)。
 const MAXIMUM_FOLDER_UPLOADS: usize = 8;
+
+/// 一條連線同時準備的資料夾取代上限(每個佔一個暫存資料夾)。
+const MAXIMUM_FOLDER_REPLACEMENTS: usize = 8;
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -318,6 +325,7 @@ pub(crate) async fn serve(
         uploads: context.uploads.clone(),
         pending_uploads: HashMap::new(),
         pending_folder_uploads: HashMap::new(),
+        folder_replacements: HashMap::new(),
         queue_changes: context
             .observer
             .as_ref()
@@ -1060,6 +1068,8 @@ struct ClientConnection {
     pending_uploads: HashMap<String, PendingUpload>,
     /// 進行中的資料夾上傳(#174),規則同 `pending_uploads`。
     pending_folder_uploads: HashMap<String, PendingFolderUpload>,
+    /// 準備中的資料夾取代(#551),以暫存資料夾為 key;連線結束時一併刪掉。
+    folder_replacements: HashMap<String, FolderReplacement>,
     /// 把 queue.changed 轉給這條連線的 task。
     queue_changes: Option<JoinHandle<()>>,
     /// Agent 請求訂閱(權限請求)。
@@ -1269,24 +1279,24 @@ impl SharedHandlers {
                 blocking(move || files_api::roots(request.request_id, &state_directory, home.as_deref())).await
             }
             ClientMessage::FilesMove(request) => {
-                self.files_transfer(
-                    files_transfer::Mode::Move,
-                    request.request_id,
-                    request.paths,
-                    request.destination_directory,
-                    device,
-                )
-                .await
+                let transfer = Transfer {
+                    mode: files_transfer::Mode::Move,
+                    request_id: request.request_id,
+                    paths: request.paths,
+                    destination_directory: request.destination_directory,
+                    on_conflict: request.on_conflict,
+                };
+                self.files_transfer(transfer, device).await
             }
             ClientMessage::FilesCopy(request) => {
-                self.files_transfer(
-                    files_transfer::Mode::Copy,
-                    request.request_id,
-                    request.paths,
-                    request.destination_directory,
-                    device,
-                )
-                .await
+                let transfer = Transfer {
+                    mode: files_transfer::Mode::Copy,
+                    request_id: request.request_id,
+                    paths: request.paths,
+                    destination_directory: request.destination_directory,
+                    on_conflict: request.on_conflict,
+                };
+                self.files_transfer(transfer, device).await
             }
             ClientMessage::FilesList(request) => {
                 let scope = FilesLocation::of(&self.files);
@@ -1479,6 +1489,8 @@ impl SharedHandlers {
             | ClientMessage::FileUploadChunk(_)
             | ClientMessage::FolderUploadStart(_)
             | ClientMessage::FolderUploadChunk(_)
+            | ClientMessage::FolderReplaceStart(_)
+            | ClientMessage::FolderReplaceFinish(_)
             | ClientMessage::DeviceApprovalsSubscribe(_) => return None,
         };
         Some(reply)
@@ -1542,6 +1554,8 @@ impl ClientConnection {
             ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
             ClientMessage::FolderUploadStart(request) => self.folder_upload_start(request, device).await,
             ClientMessage::FolderUploadChunk(request) => self.folder_upload_chunk(request, device).await,
+            ClientMessage::FolderReplaceStart(request) => self.folder_replace_start(request, device).await,
+            ClientMessage::FolderReplaceFinish(request) => self.folder_replace_finish(request, device).await,
             _ => return None,
         };
         Some(reply)
@@ -2029,10 +2043,10 @@ fn shell_not_found(request_id: String) -> ServerMessage {
 
 impl SharedHandlers {
     /// `files.move`／`files.copy`(#302):邏輯與逐項稽核在 `files_transfer`。
-    async fn files_transfer(&self, mode: files_transfer::Mode, request_id: String, paths: Vec<String>, destination: String, device: &Device) -> ServerMessage {
+    async fn files_transfer(&self, transfer: Transfer, device: &Device) -> ServerMessage {
         let scope = FilesLocation::of(&self.files);
         let (audit, device_id) = (self.audit.clone(), device.device_id.clone());
-        blocking(move || files_transfer::handle(mode, request_id, &paths, &destination, &scope.load(), &audit, &device_id)).await
+        blocking(move || files_transfer::handle(transfer, &scope.load(), &audit, &device_id)).await
     }
 
     fn queue_list(&self, request: QueueList) -> ServerMessage {
@@ -2127,7 +2141,7 @@ impl SharedHandlers {
                 let Some(agent_kind) = request.agent_kind else {
                     return error(Some(request.request_id), ErrorCode::InvalidMessage, "agent_kind is required with cwd");
                 };
-                if !std::path::Path::new(&cwd).is_absolute() {
+                if !Path::new(&cwd).is_absolute() {
                     return error(Some(request.request_id), ErrorCode::InvalidMessage, "cwd must be an absolute path");
                 }
                 blocking(move || session_history::list(&environment, &cwd, agent_kind)).await
@@ -2883,24 +2897,33 @@ impl ClientConnection {
             }
         }
         let started = blocking(move || {
-            PendingFolderUpload::begin(
+            let pending = PendingFolderUpload::begin(
                 &FolderUploadRequest {
                     folder: &declaration.folder,
                     name: &declaration.name,
                     size,
                     transfer_size,
                     encoding: declaration.encoding.unwrap_or(FolderUploadEncoding::Identity),
+                    on_conflict: declaration.on_conflict,
                 },
                 &state_directory,
-            )
+            )?;
+            Ok::<_, FolderUploadFailure>((!pending.check_same_name()?).then_some(pending))
         })
         .await;
         match started {
             Ok(pending) => {
-                self.pending_folder_uploads.insert(request.request_id.clone(), pending);
+                let conflict = pending.is_none().then_some(FileConflictResult::Skipped);
+                match pending {
+                    Some(pending) => {
+                        self.pending_folder_uploads.insert(request.request_id.clone(), pending);
+                    }
+                    None => self.audit_files_upload(device, request.folder, size, files_transfer::audit_result(None, conflict)),
+                }
                 ServerMessage::FolderUploadStartResult(FolderUploadStartResult {
                     upload_id: request.request_id.clone(),
                     request_id: request.request_id,
+                    conflict,
                 })
             }
             Err(failure) => {
@@ -2934,18 +2957,37 @@ impl ClientConnection {
                     received: received as i64,
                     path: None,
                     renamed: None,
+                    conflict: None,
                 })
             }
-            Ok(FolderChunkOutcome::Stored { received, path, renamed }) => {
+            Ok(FolderChunkOutcome::Skipped { received }) => {
+                let conflict = Some(FileConflictResult::Skipped);
+                self.audit_files_upload(device, pending.folder_display(), pending.size(), files_transfer::audit_result(None, conflict));
+                ServerMessage::FolderUploadChunkResult(FolderUploadChunkResult {
+                    request_id: request.request_id,
+                    upload_id: request.upload_id,
+                    received: received as i64,
+                    path: None,
+                    renamed: None,
+                    conflict,
+                })
+            }
+            Ok(FolderChunkOutcome::Stored {
+                received,
+                path,
+                renamed,
+                conflict,
+            }) => {
                 let path = path.to_string_lossy().into_owned();
                 self.audit_upload(device, Some(path.clone()), pending.size(), "stored");
-                self.audit_files_upload(device, path.clone(), pending.size(), "ok".to_owned());
+                self.audit_files_upload(device, path.clone(), pending.size(), files_transfer::audit_result(None, conflict));
                 ServerMessage::FolderUploadChunkResult(FolderUploadChunkResult {
                     request_id: request.request_id,
                     upload_id: request.upload_id,
                     received: received as i64,
                     path: Some(path),
                     renamed: renamed.then_some(true),
+                    conflict,
                 })
             }
             Err(failure) => {
@@ -2954,6 +2996,70 @@ impl ClientConnection {
                 folder_upload_error(request.request_id, failure)
             }
         }
+    }
+
+    /// 上傳的資料夾要取代同名的(#551):先給一個暫存資料夾。
+    async fn folder_replace_start(&mut self, request: FolderReplaceStart, device: &Device) -> ServerMessage {
+        self.folder_replacements.retain(|stage, _| Path::new(stage).exists());
+        if self.folder_replacements.len() >= MAXIMUM_FOLDER_REPLACEMENTS {
+            return error(Some(request.request_id), ErrorCode::InvalidMessage, "too many folders are being replaced");
+        }
+        let files = FilesLocation::of(&self.files);
+        let (folder, name) = (request.folder.clone(), request.name.clone());
+        match blocking(move || FolderReplacement::begin(&files.load(), &folder, &name)).await {
+            Ok(replacement) => {
+                let path = replacement.stage().to_string_lossy().into_owned();
+                self.folder_replacements.insert(path.clone(), replacement);
+                ServerMessage::FolderReplaceStartResult(FolderReplaceStartResult {
+                    request_id: request.request_id,
+                    path,
+                })
+            }
+            Err((code, message)) => {
+                self.audit_folder_replacement(device, Path::new(&request.folder).join(&request.name), Some(code), None);
+                error(Some(request.request_id), code, message)
+            }
+        }
+    }
+
+    async fn folder_replace_finish(&mut self, request: FolderReplaceFinish, device: &Device) -> ServerMessage {
+        let stage = Path::new(&request.path);
+        if self.pending_folder_uploads.values().any(|upload| upload.folder().starts_with(stage)) {
+            return error(
+                Some(request.request_id),
+                ErrorCode::InvalidMessage,
+                "a file is still being uploaded into this folder",
+            );
+        }
+        let Some(replacement) = self.folder_replacements.remove(&request.path) else {
+            return error(
+                Some(request.request_id),
+                ErrorCode::FilesNotFound,
+                "this connection has no such folder to put in place",
+            );
+        };
+        let target = replacement.target().to_owned();
+        let files = FilesLocation::of(&self.files);
+        match blocking(move || replacement.finish(&files.load())).await {
+            Ok((path, replaced)) => {
+                let conflict = replaced.then_some(FileConflictResult::Replaced);
+                self.audit_folder_replacement(device, target, None, conflict);
+                ServerMessage::FolderReplaceFinishResult(FolderReplaceFinishResult {
+                    request_id: request.request_id,
+                    path: path.to_string_lossy().into_owned(),
+                    conflict,
+                })
+            }
+            Err((code, message)) => {
+                self.audit_folder_replacement(device, target, Some(code), None);
+                error(Some(request.request_id), code, message)
+            }
+        }
+    }
+
+    fn audit_folder_replacement(&self, device: &Device, target: PathBuf, code: Option<ErrorCode>, conflict: Option<FileConflictResult>) {
+        let (target, result) = (target.to_string_lossy().into_owned(), files_transfer::audit_result(code, conflict));
+        files_api::record_action(&self.audit, &device.device_id, "upload_folder", target, None, result, None);
     }
 
     /// 對話紀錄只能依 herdr 目前回報的 agent_session 定位(#59)。
@@ -3181,6 +3287,7 @@ impl SharedHandlers {
             FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
             // files.* 全部可用才宣告(#303);沒有任何情境會讓主機服務關掉整個 files 功能,所以無條件宣告。
             FEATURE_FILE_MANAGEMENT.to_owned(),
+            FEATURE_FILE_CONFLICTS.to_owned(),
             // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
             FEATURE_QUESTION_ANSWERS.to_owned(),
             FEATURE_AGENT_CONTROLS.to_owned(),
@@ -3693,6 +3800,7 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
         FolderUploadFailure::Invalid(message) => error(Some(request_id), ErrorCode::InvalidMessage, &message),
         FolderUploadFailure::NotFound => error(Some(request_id), ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"),
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
+        FolderUploadFailure::KindMismatch => error(Some(request_id), ErrorCode::FilesKindMismatch, "a folder with the same name is there"),
         FolderUploadFailure::Storage(storage_error) => error(Some(request_id), ErrorCode::InternalError, &format!("cannot write the upload: {storage_error}")),
     }
 }

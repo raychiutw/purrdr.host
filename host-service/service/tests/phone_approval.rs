@@ -256,6 +256,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "codex_approval",
             "antigravity_approval",
             "file_management",
+            "file_conflicts",
             "question_answers",
             "agent_controls",
             "herdr_setup",

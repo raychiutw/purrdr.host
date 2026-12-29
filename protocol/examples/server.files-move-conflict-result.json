@@ -1,0 +1,1 @@
+{"type":"files.move.result","request_id":"r70","results":[{"path":"/Users/demo/Projects/journal.md","ok":true,"destination_path":"/Users/demo/Projects/archive/journal.md","conflict":"replaced"},{"path":"/Users/demo/Projects/notes","ok":false,"error_code":"files_kind_mismatch"}]}

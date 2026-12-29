@@ -47,7 +47,7 @@ mod platform {
     use std::os::unix::fs::MetadataExt;
     use std::path::{Component, Path};
 
-    use rustix::fs::{AtFlags, Mode, OFlags};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
     use super::Directory;
 
@@ -95,6 +95,15 @@ mod platform {
         /// 資料夾裡檔案的大小(不跟隨 symlink)。
         pub fn len_of(&self, name: &str) -> io::Result<u64> {
             Ok(rustix::fs::statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW)?.st_size as u64)
+        }
+
+        /// `name` 是不是資料夾(symlink 本身不是);沒有這個項目是 `None`。
+        pub fn is_directory(&self, name: &str) -> io::Result<Option<bool>> {
+            match rustix::fs::statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode).is_dir())),
+                Err(rustix::io::Errno::NOENT) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
         }
 
         /// 硬連結 `from` 成 `to`;`to` 已存在(含 symlink)回 `AlreadyExists`,不覆蓋、不跟隨。
@@ -151,6 +160,14 @@ mod platform {
 
         pub fn len_of(&self, name: &str) -> io::Result<u64> {
             Ok(std::fs::symlink_metadata(self.path.join(name))?.len())
+        }
+
+        pub fn is_directory(&self, name: &str) -> io::Result<Option<bool>> {
+            match std::fs::symlink_metadata(self.path.join(name)) {
+                Ok(metadata) => Ok(Some(metadata.is_dir())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            }
         }
 
         pub fn link(&self, from: &str, to: &str) -> io::Result<()> {

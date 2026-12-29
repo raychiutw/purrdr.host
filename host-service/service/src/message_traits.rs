@@ -92,7 +92,9 @@ impl<'a> MessageTraits<'a> {
             | M::AgentRequestsUnsubscribe(_)
             | M::DeviceApprovalsSubscribe(_)
             | M::FileUploadStart(_)
-            | M::FolderUploadStart(_) => (Required, Handled, Every, Ordered),
+            | M::FolderUploadStart(_)
+            | M::FolderReplaceStart(_)
+            | M::FolderReplaceFinish(_) => (Required, Handled, Every, Ordered),
             M::TranscriptWindow(_)
             | M::TranscriptFollow(_)
             | M::TranscriptUnfollow(_)
@@ -296,6 +298,8 @@ impl<'a> PaneScope<'a> {
             | M::DeviceApprovalsSubscribe(_)
             | M::FileUploadStart(_)
             | M::FolderUploadStart(_)
+            | M::FolderReplaceStart(_)
+            | M::FolderReplaceFinish(_)
             | M::TranscriptWindow(_)
             | M::TranscriptFollow(_)
             | M::TranscriptUnfollow(_)

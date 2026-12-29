@@ -53,6 +53,7 @@ mod device_token;
 mod directory_list;
 mod event_stream;
 mod fake_herdr_hold;
+mod file_conflicts;
 mod file_roots;
 mod file_upload;
 mod files_download;

@@ -61,6 +61,11 @@ impl FileScope {
         &self.roots
     }
 
+    /// 主機服務資料夾。
+    pub(crate) fn state_directory(&self) -> &Path {
+        &self.state_directory
+    }
+
     /// `resolved` 就是某個允許根目錄本身(刪除、搬走根目錄要拒絕)。
     pub fn is_root(&self, resolved: &Path) -> bool {
         self.roots

@@ -69,6 +69,8 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         | ErrorCode::FilesPermissionDenied
         | ErrorCode::FilesNotFile
         | ErrorCode::FilesNotDirectory
+        | ErrorCode::FilesKindMismatch
+        | ErrorCode::FilesProtected
         | ErrorCode::FilesUnsupported => ErrorCode::InternalError,
         other => other,
     }

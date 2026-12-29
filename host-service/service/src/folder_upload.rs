@@ -5,7 +5,8 @@
 //! `folder_upload_policy`)→ 開啟**解析後**的資料夾(`folder_directory`:不跟隨任何一層 symlink、必須是驗證過的那一個)，
 //! 以開到的 handle 實際所在的路徑再比對一次 → 在這個資料夾建隱藏暫存檔。之後的寫入全部落在這個 handle 指的資料夾
 //! (Unix 以 dirfd 相對操作;Windows 持有不允許刪除／改名的 handle),檢查之後資料夾才被換掉也寫不到別處。
-//! 收滿後再確認資料夾沒被換掉,gzip 解壓(超過宣告大小就中止)，以硬連結(不覆蓋)取得最終檔名、同名時改名 `name (1).ext`,
+//! 收滿後再確認資料夾沒被換掉,gzip 解壓(超過宣告大小就中止)，以硬連結(不覆蓋)取得最終檔名、同名時改名 `name (1).ext`
+//! (請求指定取代或略過時照指定的,#551),
 //! 最後刪暫存檔;失敗或連線結束時暫存檔一律刪除。
 
 use std::fs::File;
@@ -14,14 +15,15 @@ use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
 
+use crate::file_replacement::{MAXIMUM_PLACEMENTS, actual_path};
 use crate::folder_directory::{Directory, same_path};
 use crate::folder_upload_policy::{NameProblem, check_file_name, is_denied_folder};
 use crate::host_files;
-use crate::protocol::{FolderUploadEncoding, MAXIMUM_FILE_CHUNK, MAXIMUM_FILE_SIZE};
+use crate::protocol::{FileConflictChoice, FileConflictResult, FolderUploadEncoding, MAXIMUM_FILE_CHUNK, MAXIMUM_FILE_SIZE};
 use crate::uploads::random_base36;
 
 /// 同一個名稱最多試幾個編號。
-const MAXIMUM_RENAME_ATTEMPTS: u32 = 10_000;
+pub(crate) const MAXIMUM_RENAME_ATTEMPTS: u32 = 10_000;
 
 /// 資料夾在檢查與開啟之間、或上傳途中被換掉。
 const FOLDER_CHANGED: &str = "the folder changed during the upload";
@@ -37,6 +39,8 @@ pub(crate) enum FolderUploadFailure {
     NotFound,
     /// 存取規則不允許(系統目錄、排除清單、敏感位置、敏感檔名,或資料夾在上傳途中被換掉)。
     NotAllowed(&'static str),
+    /// 要取代的同名項目是資料夾。
+    KindMismatch,
     Storage(io::Error),
 }
 
@@ -48,6 +52,7 @@ impl FolderUploadFailure {
             FolderUploadFailure::Invalid(_) => "invalid",
             FolderUploadFailure::NotFound => "not_found",
             FolderUploadFailure::NotAllowed(_) => "denied",
+            FolderUploadFailure::KindMismatch => "files_kind_mismatch",
             FolderUploadFailure::Storage(_) => "failed",
         }
     }
@@ -56,8 +61,27 @@ impl FolderUploadFailure {
 /// 一個分塊寫入後的狀態。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FolderChunkOutcome {
-    Partial { received: u64 },
-    Stored { received: u64, path: PathBuf, renamed: bool },
+    Partial {
+        received: u64,
+    },
+    Stored {
+        received: u64,
+        path: PathBuf,
+        renamed: bool,
+        conflict: Option<FileConflictResult>,
+    },
+    /// 上傳途中出現了同名項目而且要略過,內容丟掉了。
+    Skipped {
+        received: u64,
+    },
+}
+
+/// 存成的檔案。
+#[derive(Debug)]
+struct Stored {
+    name: String,
+    renamed: bool,
+    conflict: Option<FileConflictResult>,
 }
 
 /// 一次上傳的宣告。
@@ -70,6 +94,8 @@ pub(crate) struct FolderUploadRequest<'a> {
     /// 傳輸大小;gzip 時是壓縮後的。
     pub transfer_size: u64,
     pub encoding: FolderUploadEncoding,
+    /// 沒帶與 `KeepBoth` 都是改名。
+    pub on_conflict: Option<FileConflictChoice>,
 }
 
 /// 進行中的上傳;drop 時還沒存成正式檔就刪掉暫存檔。
@@ -83,6 +109,7 @@ pub(crate) struct PendingFolderUpload {
     size: u64,
     transfer_size: u64,
     encoding: FolderUploadEncoding,
+    on_conflict: Option<FileConflictChoice>,
     state_directory: PathBuf,
     /// 暫存檔在 `directory` 裡的檔名。
     temporary: String,
@@ -186,11 +213,41 @@ impl PendingFolderUpload {
             size: request.size,
             transfer_size: request.transfer_size,
             encoding: request.encoding,
+            on_conflict: request.on_conflict,
             state_directory: state,
             temporary,
             file: Some(file),
             received: 0,
         })
+    }
+
+    /// 先看同名的項目:`true` 是要略過,不必傳了;不能取代就拒絕。放掉就刪掉暫存檔。
+    pub fn check_same_name(&self) -> Result<bool, FolderUploadFailure> {
+        match self.on_conflict {
+            Some(FileConflictChoice::Replace) => self.to_replace().map(|_| false),
+            Some(FileConflictChoice::Skip) => Ok(self.directory.is_directory(&self.name).map_err(FolderUploadFailure::Storage)?.is_some()),
+            _ => Ok(false),
+        }
+    }
+
+    /// 要取代的檔案在磁碟上真正的名稱(大小寫、Windows 的短檔名);沒有同名的是 `None`。真正的名稱也要是能上傳的。
+    fn to_replace(&self) -> Result<Option<String>, FolderUploadFailure> {
+        match self.directory.is_directory(&self.name).map_err(FolderUploadFailure::Storage)? {
+            None => Ok(None),
+            Some(true) => Err(FolderUploadFailure::KindMismatch),
+            Some(false) => {
+                let folder = self.allowed_current_folder().ok_or(FolderUploadFailure::NotAllowed(FOLDER_CHANGED))?;
+                let actual = actual_path(&folder.join(&self.name)).map_err(FolderUploadFailure::Storage)?;
+                let name = actual.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                check_file_name(&folder.to_string_lossy(), &name, windows()).map_err(name_failure)?;
+                Ok(Some(name))
+            }
+        }
+    }
+
+    /// 解析過的目標資料夾。
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
     /// 目標資料夾(稽核用)。
@@ -228,11 +285,15 @@ impl PendingFolderUpload {
         let file = self.file.take().expect("剛寫入的暫存檔");
         file.sync_all().map_err(FolderUploadFailure::Storage)?;
         drop(file);
-        let (path, renamed) = self.store(after_check)?;
-        Ok(FolderChunkOutcome::Stored {
-            received: self.received,
-            path,
-            renamed,
+        let received = self.received;
+        Ok(match self.store(after_check)? {
+            Some((path, stored)) => FolderChunkOutcome::Stored {
+                received,
+                path,
+                renamed: stored.renamed,
+                conflict: stored.conflict,
+            },
+            None => FolderChunkOutcome::Skipped { received },
         })
     }
 
@@ -241,8 +302,8 @@ impl PendingFolderUpload {
         self.directory.current_path().filter(|actual| !is_forbidden(actual, &self.state_directory))
     }
 
-    /// 收滿之後:確認資料夾沒被換掉、解壓、取得最終檔名。任何失敗都刪掉暫存檔(含解壓產生的)。
-    fn store(&self, after_check: impl FnOnce()) -> Result<(PathBuf, bool), FolderUploadFailure> {
+    /// 收滿之後:確認資料夾沒被換掉、解壓、取得最終檔名。任何失敗都刪掉暫存檔(含解壓產生的)。略過時是 `None`。
+    fn store(&self, after_check: impl FnOnce()) -> Result<Option<(PathBuf, Stored)>, FolderUploadFailure> {
         // 開始之後資料夾(或它的上層)可能被換成 symlink:解析後的路徑與開著的資料夾都必須還是自己，而且仍通過規則。
         // 這只是提早回報;真正的保證是下面全部落在開著的資料夾，這之後才被換掉也寫不到別處。
         let unchanged = host_files::resolve(&self.folder).as_deref() == Some(self.folder.as_path())
@@ -276,19 +337,52 @@ impl PendingFolderUpload {
             let _ = self.directory.remove(&content);
             return Err(FolderUploadFailure::Invalid(format!("content is {size} bytes but size says {}", self.size)));
         }
-        let (name, renamed) = match claim_name(&self.directory, &content, &self.name) {
-            Ok(claimed) => claimed,
+        let stored = match self.put(&content) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => {
+                let _ = self.directory.remove(&content);
+                return Ok(None);
+            }
             Err(failure) => {
                 let _ = self.directory.remove(&content);
                 return Err(failure);
             }
         };
-        // 回開著的資料夾現在實際的路徑。途中被整個搬進不允許的位置(能這樣做的人本來就寫得進那裡)就收回。
+        // 回開著的資料夾現在實際的路徑。途中被整個搬進不允許的位置(能這樣做的人本來就寫得進那裡)就收回;已經取代掉原本的就留著,不然兩份都沒了。
         match self.allowed_current_folder() {
-            Some(folder) => Ok((folder.join(name), renamed)),
+            Some(folder) => Ok(Some((folder.join(&stored.name), stored))),
             None => {
-                let _ = self.directory.remove(&name);
+                if stored.conflict != Some(FileConflictResult::Replaced) {
+                    let _ = self.directory.remove(&stored.name);
+                }
                 Err(FolderUploadFailure::NotAllowed(FOLDER_CHANGED))
+            }
+        }
+    }
+
+    /// 把 `content` 存成要的檔名,同名照指定的處理;略過時是 `None`,`content` 還在。
+    fn put(&self, content: &str) -> Result<Option<Stored>, FolderUploadFailure> {
+        let stored = |name: String, renamed, conflict| Ok(Some(Stored { name, renamed, conflict }));
+        match self.on_conflict {
+            Some(FileConflictChoice::Skip) => match claim(&self.directory, content, &self.name).map_err(FolderUploadFailure::Storage)? {
+                true => stored(self.name.clone(), false, None),
+                false => Ok(None),
+            },
+            Some(FileConflictChoice::Replace) => {
+                for _ in 0..MAXIMUM_PLACEMENTS {
+                    if let Some(name) = self.to_replace()? {
+                        self.directory.rename(content, &name).map_err(FolderUploadFailure::Storage)?;
+                        return stored(name, false, Some(FileConflictResult::Replaced));
+                    }
+                    if claim(&self.directory, content, &self.name).map_err(FolderUploadFailure::Storage)? {
+                        return stored(self.name.clone(), false, None);
+                    }
+                }
+                Err(FolderUploadFailure::Storage(io::ErrorKind::AlreadyExists.into()))
+            }
+            choice => {
+                let (name, renamed) = claim_name(&self.directory, content, &self.name)?;
+                stored(name, renamed, choice.filter(|_| renamed).map(|_| FileConflictResult::KeptBoth))
             }
         }
     }
@@ -405,6 +499,7 @@ mod tests {
             size: 1,
             transfer_size: 1,
             encoding: FolderUploadEncoding::Unrecognized,
+            on_conflict: None,
         };
 
         let failure = PendingFolderUpload::begin(&request, Path::new("/nonexistent-state")).unwrap_err();
@@ -467,6 +562,7 @@ mod tests {
             size: 5,
             transfer_size: 5,
             encoding: FolderUploadEncoding::Identity,
+            on_conflict: None,
         };
         let mut upload = PendingFolderUpload::begin(&request, &state).unwrap();
 
@@ -529,6 +625,7 @@ mod race_tests {
                 size,
                 transfer_size: size,
                 encoding: FolderUploadEncoding::Identity,
+                on_conflict: None,
             };
             PendingFolderUpload::begin_observed(&request, &self.state, observe)
         }
@@ -571,7 +668,8 @@ mod race_tests {
             FolderChunkOutcome::Stored {
                 received: 10,
                 path: moved.join("a.txt"),
-                renamed: false
+                renamed: false,
+                conflict: None,
             },
             "回實際寫入的路徑"
         );
@@ -593,6 +691,7 @@ mod race_tests {
             size: 10,
             transfer_size: compressed.len() as u64,
             encoding: FolderUploadEncoding::Gzip,
+            on_conflict: None,
         };
         let mut upload = PendingFolderUpload::begin(&request, &scene.state).unwrap();
 
@@ -627,7 +726,8 @@ mod race_tests {
             FolderChunkOutcome::Stored {
                 received: 3,
                 path: moved.join("a (1).txt"),
-                renamed: true
+                renamed: true,
+                conflict: None,
             }
         );
         assert_eq!(std::fs::read(moved.join("a.txt")).unwrap(), b"old", "不覆蓋");
@@ -646,6 +746,22 @@ mod race_tests {
 
         assert!(matches!(outcome, Err(FolderUploadFailure::NotAllowed(_))), "{outcome:?}");
         assert!(names(&inside_ssh).is_empty(), "{:?}", names(&inside_ssh));
+    }
+
+    #[test]
+    fn a_folder_moved_into_a_denied_place_keeps_the_file_that_was_to_be_replaced() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        std::fs::write(folder.join("a.txt"), b"old").unwrap();
+        let inside_ssh = scene.folder(".ssh").join("Documents");
+        let mut upload = scene.begin(&folder, 5, |_| {}).unwrap();
+        upload.on_conflict = Some(FileConflictChoice::Replace);
+
+        let outcome = upload.append_observed(0, b"hello", || std::fs::rename(&folder, &inside_ssh).unwrap());
+
+        assert!(matches!(outcome, Err(FolderUploadFailure::NotAllowed(_))), "{outcome:?}");
+        assert_eq!(names(&inside_ssh), ["a.txt"]);
+        assert_eq!(std::fs::read(inside_ssh.join("a.txt")).unwrap(), b"old");
     }
 
     #[test]

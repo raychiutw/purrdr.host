@@ -136,15 +136,20 @@ pub struct TreeCounts {
 /// 子樹裡有任何會被排除清單命中的項目就整個拒絕(`files_permission_denied`),什麼都不動。
 /// `relocated` 是這個資料夾動作後的新位置:新路徑也要過檢查,否則搬到別處可能讓子項目落在排除位置。
 pub fn scan_tree(scope: &FileScope, directory: &Path, relocated: Option<&Path>) -> Result<TreeCounts, ErrorCode> {
+    scan_tree_or(scope, directory, relocated, ErrorCode::FilesPermissionDenied)
+}
+
+/// 同 [`scan_tree`],有受保護的項目時回 `protected`。
+pub(crate) fn scan_tree_or(scope: &FileScope, directory: &Path, relocated: Option<&Path>, protected: ErrorCode) -> Result<TreeCounts, ErrorCode> {
     let mut counts = TreeCounts { files: 0, directories: 0 };
     for child in fs::read_dir(directory).map_err(|error| io_code(&error))? {
         let child = child.map_err(|error| io_code(&error))?;
         let new_child = relocated.map(|base| base.join(child.file_name()));
         if scope.check_resolved(&child.path()).is_err() || new_child.as_ref().is_some_and(|path| scope.check_resolved(path).is_err()) {
-            return Err(ErrorCode::FilesPermissionDenied);
+            return Err(protected);
         }
         if child.file_type().map_err(|error| io_code(&error))?.is_dir() {
-            let inner = scan_tree(scope, &child.path(), new_child.as_deref())?;
+            let inner = scan_tree_or(scope, &child.path(), new_child.as_deref(), protected)?;
             counts.files += inner.files;
             counts.directories += inner.directories + 1;
         } else {

@@ -377,6 +377,7 @@ async fn start_upload(host: Host, folder: String, name: String, size: u64) -> Re
             size: size as i64,
             encoding: None,
             transfer_size: None,
+            on_conflict: None,
         })
     };
     match host.change(Capability::FolderUploads, CHUNK_TIMEOUT, Error::InvalidName, start).await {

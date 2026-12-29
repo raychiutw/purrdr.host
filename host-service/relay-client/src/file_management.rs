@@ -167,7 +167,14 @@ pub(crate) async fn create_folder(host: &Host, folder: &str, name: &str) -> Resu
 pub(crate) async fn rename(host: &Host, path: &str, name: &str) -> Result<String, Error> {
     let new_name = one_name(name)?.to_owned();
     let path = path.to_owned();
-    let ask = |request_id| ClientMessage::FilesRename(FilesRename { request_id, path, new_name });
+    let ask = |request_id| {
+        ClientMessage::FilesRename(FilesRename {
+            request_id,
+            path,
+            new_name,
+            on_conflict: None,
+        })
+    };
     match host.change(Capability::FileManagement, REQUEST_TIMEOUT, Error::InvalidFolder, ask).await? {
         ServerMessage::FilesRenameResult(renamed) => Ok(renamed.new_path),
         _ => Err(Error::OutcomeUnknown),
@@ -180,6 +187,7 @@ pub(crate) async fn move_to(host: &Host, paths: &[String], folder: &str) -> Resu
             request_id,
             paths: paths.to_vec(),
             destination_directory: folder.to_owned(),
+            on_conflict: None,
         })
     };
     match host.change(Capability::FileManagement, BATCH_TIMEOUT, Error::InvalidFolder, ask).await? {
@@ -194,6 +202,7 @@ pub(crate) async fn copy_to(host: &Host, paths: &[String], folder: &str) -> Resu
             request_id,
             paths: paths.to_vec(),
             destination_directory: folder.to_owned(),
+            on_conflict: None,
         })
     };
     match host.change(Capability::FileManagement, BATCH_TIMEOUT, Error::InvalidFolder, ask).await? {

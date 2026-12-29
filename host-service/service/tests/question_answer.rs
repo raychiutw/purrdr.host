@@ -330,6 +330,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "codex_approval",
             "antigravity_approval",
             "file_management",
+            "file_conflicts",
             "question_answers",
             "agent_controls",
             "herdr_setup",

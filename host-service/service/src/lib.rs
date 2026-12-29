@@ -63,6 +63,7 @@ pub mod device_approval;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
+pub mod file_replacement;
 pub mod file_roots;
 pub mod file_scope;
 mod files_api;
@@ -492,6 +493,10 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
             .collect();
         (!directories.is_empty()).then(|| uploads::spawn_cleanup(directories, log.clone(), std::time::SystemTime::now))
     };
+    let unfinished = file_replacement::Unfinished::under(&config.state_directory);
+    if !unfinished.is_empty() {
+        tokio::task::spawn_blocking(move || unfinished.tidy());
+    }
     let socket_path = config.herdr_socket.path().to_owned();
     let herdr = HerdrClient::new(config.herdr_socket).with_request_timeout(config.herdr_request_timeout);
     let agent_state = herdr_state::HerdrState::new(herdr.clone())
