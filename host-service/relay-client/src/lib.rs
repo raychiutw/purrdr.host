@@ -28,6 +28,7 @@ mod launch_options;
 mod layouts;
 mod message;
 mod new_chat;
+mod notes;
 mod other_sources;
 mod pairing;
 mod previews;
@@ -78,6 +79,7 @@ pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMod
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
 pub use message::{DelegationKind, DelegationResult, FileAction, Message, OutputId, Part, Role, TaskId, WorkflowId};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
+pub use notes::{Note, NoteAction};
 pub use other_sources::{Ability, ChatSource, OtherChat, OtherChatUpdates, OtherChats, SourceId, SourceState};
 pub use pairing::{Pairing, Stage};
 pub use refresh::Refresher;

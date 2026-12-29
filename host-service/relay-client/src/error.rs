@@ -158,6 +158,12 @@ pub enum Error {
     NotAFile,
     /// 查詢之後檔案被改過;重新查詢再讀。
     FileChanged,
+    /// 註記已經換成別的,已經在別處處理掉,或不能這樣處理;什麼都沒改,重新讀取。
+    NoteGone,
+    /// Claude Code 外掛同時在改註記,或主機寫不進外掛的檔案;可以再試。
+    NotesChanged,
+    /// 主機上外掛存註記的檔案壞了,不改它。
+    NotesUnreadable,
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
@@ -214,6 +220,9 @@ impl Error {
             (ErrorCode::AgentActionUnsupported, _) => Error::ActionUnsupported,
             (ErrorCode::UploadTooLarge, _) => Error::FileTooLarge,
             (ErrorCode::FileChanged, _) => Error::FileChanged,
+            (ErrorCode::YouShouldKnowConflict, _) => Error::NotesChanged,
+            (ErrorCode::YouShouldKnowNoteChanged | ErrorCode::YouShouldKnowNotFound, _) => Error::NoteGone,
+            (ErrorCode::YouShouldKnowInvalidStore, _) => Error::NotesUnreadable,
             (ErrorCode::NotGitRepository, _) => Error::NotGitProject,
             (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
             (ErrorCode::ClaudeCliNotFound | ErrorCode::CodexNotFound, _) => Error::AgentNotInstalled,
@@ -384,6 +393,9 @@ impl std::fmt::Display for Error {
             Error::FileUnreadable => "The host cannot read this file; check its permissions there.",
             Error::NotAFile => "This path is a folder or something else that cannot be read as a file.",
             Error::FileChanged => "This file changed while it was being read; open it again.",
+            Error::NoteGone => "This note changed or was already handled on the host, so nothing was changed.",
+            Error::NotesChanged => "Claude Code was updating the notes at the same time, or the host could not write them; try again.",
+            Error::NotesUnreadable => "The notes file on the host is damaged, so Purrdr left it alone.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The host did not confirm the change, so it may or may not have happened; check on the host before trying again."

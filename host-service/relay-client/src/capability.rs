@@ -80,6 +80,10 @@ pub enum Capability {
     Attachments,
     /// 讀取對話提到的主機檔案。
     Files,
+    /// 讀取 You Should Know 註記、早就知道與復原。
+    Notes,
+    /// 展開註記的說明與關閉註記。
+    NoteActions,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -129,6 +133,8 @@ impl Capability {
             Capability::OtherSlashCommands => Sign::Feature("slash_list_sources"),
             Capability::Attachments => Sign::Since(0, 6, 1),
             Capability::Files => Sign::Since(0, 4, 0),
+            Capability::Notes => Sign::Since(0, 22, 0),
+            Capability::NoteActions => Sign::Feature("you_should_know_actions"),
         }
     }
 }

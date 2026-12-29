@@ -26,6 +26,7 @@ use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
 use crate::message::{OutputId, WorkflowId};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
+use crate::notes::{self, Note, NoteAction};
 use crate::other_sources::{self, OtherChat, OtherChatUpdates, OtherChats};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
@@ -325,6 +326,22 @@ impl Connection {
     /// 讀取查詢到的檔案的內容,每讀完一塊以已經讀了幾 bytes 呼叫 `progress`。查詢之後檔案被改過就是 [`Error::FileChanged`],不會拼出兩個版本。可以取消。
     pub async fn read_file(&self, file: &HostFile, progress: impl FnMut(u64)) -> Result<Vec<u8>, Error> {
         files::read(&self.host, file, progress).await
+    }
+
+    /// 聊天目前的 You Should Know 註記。主機上的 Claude Code 沒有裝外掛、外掛沒有資料、聊天還不知道是哪個對話,或沒有註記時都是 `None`。
+    pub async fn note(&self, chat: &Chat) -> Result<Option<Note>, Error> {
+        notes::read(&self.host, chat).await
+    }
+
+    /// 處理一則註記,會改寫主機上 Claude Code 外掛的檔案:使用端在每台主機第一次處理之前要先說明並取得使用者同意。
+    /// 別處同時改過就重讀再判斷,註記還是同一則才改;不是了就是 [`Error::NoteGone`]。
+    pub async fn handle_note(&self, note: &Note, action: NoteAction) -> Result<(), Error> {
+        notes::handle(&self.host, note, action).await
+    }
+
+    /// 復原 Purrdr 在這台主機上對註記做過的修改。外掛之後又改過的話,只拿掉 Purrdr 加的「早就知道」,關掉與展開的不會回來。這台主機從來沒有改過時回 `false`。
+    pub async fn restore_notes(&self) -> Result<bool, Error> {
+        notes::restore(&self.host).await
     }
 
     /// 聊天可用的 slash 指令與 skill,每次都重新讀;Agent 內建的指令不在裡面。`None` 是主機不知道這種 Agent 有哪些。
@@ -1325,6 +1342,92 @@ mod tests {
         assert_eq!(usage.limits.len(), 1, "不認得的週期不猜");
         assert_eq!((usage.limits[0].period, usage.limits[0].used_percentage), (crate::UsagePeriod::Month, 2.5));
         assert_eq!(usage.account, None, "沒有 email 認不出是誰的方案");
+    }
+
+    /// 回一份有這則註記的檔案。
+    async fn has_note(host: &mut Host, version: &str, view: Value) {
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "you_should_know.read");
+        let store = json!({"sessions": [{"id": "s1", "view": view}]}).to_string();
+        host.reply(json!({"type": "you_should_know.read.result", "request_id": asked["request_id"], "found": true, "version": version, "store": store}))
+            .await;
+    }
+
+    async fn chat_with_session(connection: &Arc<Connection>, host: &mut Host) -> Chat {
+        let listing = list(connection);
+        host.lists(&[("w:p", "idle", "s1")]).await;
+        listing.await.unwrap().unwrap().remove(0)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_note_changed_at_the_same_time_is_read_again_and_handled_only_if_it_is_still_the_same_one() {
+        let same = json!({"kind": "offer", "line": "先備份", "shownAt": 1});
+        let another = json!({"kind": "offer", "line": "別的", "shownAt": 2});
+        for (now, conflicts, expected) in [
+            (&same, 1, Ok(())),
+            (&same, 2, Err(Error::NotesChanged)),
+            (&another, 1, Err(Error::NoteGone)),
+            (&json!(null), 1, Err(Error::NoteGone)),
+        ] {
+            let (_relay, connection, mut host) = connected().await;
+            let chat = chat_with_session(&connection, &mut host).await;
+            let (note, ()) = tokio::join!(connection.note(&chat), has_note(&mut host, "v1", same.clone()));
+            let note = note.unwrap().unwrap();
+            let playing = async {
+                let mut versions = Vec::new();
+                loop {
+                    let asked = host.request().await;
+                    assert_eq!(asked["type"], "you_should_know.knew_it");
+                    versions.push(asked["expected_version"].clone());
+                    if versions.len() > conflicts {
+                        host.reply(json!({"type": "you_should_know.knew_it.result", "request_id": asked["request_id"], "version": "v3"}))
+                            .await;
+                        return versions;
+                    }
+                    host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "you_should_know_conflict", "message": "x"}))
+                        .await;
+                    if versions.len() == 2 {
+                        return versions;
+                    }
+                    has_note(&mut host, "v2", now.clone()).await;
+                    if expected == Err(Error::NoteGone) {
+                        return versions;
+                    }
+                }
+            };
+            let (handled, versions) = tokio::join!(connection.handle_note(&note, NoteAction::KnewIt), playing);
+            assert_eq!(handled, expected);
+            let sent = if expected == Err(Error::NoteGone) { vec!["v1"] } else { vec!["v1", "v2"] };
+            assert_eq!(versions, sent, "再試時帶新的版本");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_cannot_change_notes_is_not_asked_and_a_lost_answer_is_not_sent_again() {
+        let (_relay, connection, mut host) = connected_to("0.21.0").await;
+        let chat = chat_with_session(&connection, &mut host).await;
+        assert_eq!(connection.note(&chat).await, Err(Error::HostTooOld));
+        assert_eq!(connection.restore_notes().await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected().await;
+        let chat = chat_with_session(&connection, &mut host).await;
+        let view = json!({"kind": "offer", "line": "先備份"});
+        let (note, ()) = tokio::join!(connection.note(&chat), has_note(&mut host, "v1", view));
+        let note = note.unwrap().unwrap();
+        for action in [NoteAction::LearnMore, NoteAction::Dismiss] {
+            assert_eq!(connection.handle_note(&note, action).await, Err(Error::HostTooOld));
+        }
+        nothing_was_sent(&connection, &mut host).await;
+
+        let interrupted = async {
+            let asked = host.request().await;
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "request_interrupted", "message": "x"}))
+                .await;
+        };
+        let (handled, ()) = tokio::join!(connection.handle_note(&note, NoteAction::KnewIt), interrupted);
+        assert_eq!(handled, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
     }
 
     #[tokio::test(start_paused = true)]
