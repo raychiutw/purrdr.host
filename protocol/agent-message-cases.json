@@ -1,0 +1,1475 @@
+{
+  "description": "Orca journal 項目換成對話訊息的共用案例(raychiutw/purrdr.host#567)。item 是 agentSession 的 journal 項目;messages 是 hello 帶 accepts_agent_messages 時的訊息 [role, parts],without_agent_messages 是沒帶時的。片段格式:agentMessages{direction:received|sent,items[{name?,subject?,body}]}、quiet{}。",
+  "cases": [
+    {
+      "name": "收到一封信:依欄位範圍取主旨與內文,emoji 與中文以 UTF-16 計",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "──── From: WORKER_1 (worker_1) (handoff) ────\nSubject: #559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。\n[Payload: {\"taskId\":\"task_1\"}]\n[Reply: orca orchestration reply --id msg_0 --body '...']\n────────────────────────────────────────────────────────────"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "審查工人"
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1",
+                  "content": {
+                    "subject": [
+                      55,
+                      65
+                    ],
+                    "body": [
+                      66,
+                      85
+                    ],
+                    "payload": [
+                      96,
+                      115
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "subject": "#559 完成 🎉",
+                  "body": "已併入,CI 通過 ✅。\n詳見 PR。"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "審查工人\n#559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "沒有欄位範圍:去掉信封的內文",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "──── From: WORKER_1 (worker_1) (handoff) ────\nSubject: #559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。\n[Payload: {\"taskId\":\"task_1\"}]\n[Reply: orca orchestration reply --id msg_0 --body '...']\n────────────────────────────────────────────────────────────"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "審查工人"
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "subject": "#559 完成 🎉",
+                  "body": "已併入,CI 通過 ✅。\n詳見 PR。"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "審查工人\n#559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "欄位範圍超出全文:去掉信封的內文",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "──── From: WORKER_1 (worker_1) (handoff) ────\nSubject: #559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。\n[Payload: {\"taskId\":\"task_1\"}]\n[Reply: orca orchestration reply --id msg_0 --body '...']\n────────────────────────────────────────────────────────────"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "審查工人"
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1",
+                  "content": {
+                    "subject": [
+                      55,
+                      65
+                    ],
+                    "body": [
+                      66,
+                      100000
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "subject": "#559 完成 🎉",
+                  "body": "已併入,CI 通過 ✅。\n詳見 PR。"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "審查工人\n#559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "欄位範圍切在 emoji 中間:去掉信封的內文",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "──── From: WORKER_1 (worker_1) (handoff) ────\nSubject: #559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。\n[Payload: {\"taskId\":\"task_1\"}]\n[Reply: orca orchestration reply --id msg_0 --body '...']\n────────────────────────────────────────────────────────────"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "審查工人"
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1",
+                  "content": {
+                    "subject": [
+                      55,
+                      64
+                    ],
+                    "body": [
+                      66,
+                      85
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "subject": "#559 完成 🎉",
+                  "body": "已併入,CI 通過 ✅。\n詳見 PR。"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "審查工人\n#559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "一次兩封、沒有欄位範圍:依信封順序列出,各自的名字",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "──── From: WORKER_1 (worker_1) (handoff) ────\nSubject: 第一封\n內文一\n[Payload: {\"taskId\":\"task_1\"}]\n[Reply: orca orchestration reply --id msg_0 --body '...']\n────────────────────────────────────────────────────────────\n\n──── From: WORKER_2 (worker_2) (handoff) ────\nSubject: 第二封\n內文二\n第二行\n[Payload: {\"taskId\":\"task_1\"}]\n[Reply: orca orchestration reply --id msg_1 --body '...']\n────────────────────────────────────────────────────────────"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "甲"
+              },
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_2",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "乙"
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1"
+                },
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_2"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "甲",
+                  "subject": "第一封",
+                  "body": "內文一"
+                },
+                {
+                  "name": "乙",
+                  "subject": "第二封",
+                  "body": "內文二\n第二行"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "甲\n第一封\n內文一\n\n乙\n第二封\n內文二\n第二行"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "多封的開頭說明與結尾指示不是信的內容",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "[Orca: 2 messages, oldest first; handle each one.]\n\n──── From: WORKER_1 (worker_1) (handoff) ────\nSubject: 第一封\n內文一\n[Reply: orca orchestration reply --id msg_0 --body '...']\n────────────────────────────────────────────────────────────\n\n──── From: WORKER_2 (worker_2) (handoff) ────\nSubject: 第二封\n內文二\n第二行\n[Payload: {\"taskId\":\"task_1\"}]\n[Reply: orca orchestration reply --id msg_1 --body '...']\n────────────────────────────────────────────────────────────\n[Orca: reply only when it helps.]"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "甲"
+              },
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_2",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "乙"
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1"
+                },
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_2"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "甲",
+                  "subject": "第一封",
+                  "body": "內文一"
+                },
+                {
+                  "name": "乙",
+                  "subject": "第二封",
+                  "body": "內文二\n第二行"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "甲\n第一封\n內文一\n\n乙\n第二封\n內文二\n第二行"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "只告訴 Agent 有信要去看:只知道是誰寄的",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "\nYou have 1 orchestration message (msg_0). Run `orca orchestration check --run run_1`.\n"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "審查工人"
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "body": ""
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "審查工人"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "只告訴 Agent 有信要去看,寄件者沒有名字",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "\nYou have 1 orchestration message (msg_0). Run `orca orchestration check --run run_1`.\n"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                }
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "body": ""
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": []
+    },
+    {
+      "name": "去掉信封時,後續指令與項目提示也不留",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "──── From: WORKER_1 (worker_1) (handoff) ────\nSubject: #559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。\n[Payload: {\"taskId\":\"task_1\"}]\n[To give this worker more work: orca orchestration send --to dispatch:d1 --subject '...' --body '...']\n[This worker was started for item 3, \"x\" (Open). If this result changes the item, update it with orca bot item done 3.]\n[Reply: orca orchestration reply --id msg_0 --body '...']\n────────────────────────────────────────────────────────────"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "審查工人"
+              }
+            ],
+            "orchestration": {
+              "message": "mail-notice",
+              "mailbox": "run:run_1",
+              "dispatchId": null,
+              "messages": [
+                {
+                  "messageId": "msg_0",
+                  "runId": "run_1",
+                  "from": "worker_1"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "subject": "#559 完成 🎉",
+                  "body": "已併入,CI 通過 ✅。\n詳見 PR。"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "審查工人\n#559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "讀不懂的 orchestration 種類:仍是 Agent 的訊息",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "──── From: WORKER_1 (worker_1) (handoff) ────\nSubject: #559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。\n[Payload: {\"taskId\":\"task_1\"}]\n[Reply: orca orchestration reply --id msg_0 --body '...']\n────────────────────────────────────────────────────────────"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "審查工人"
+              }
+            ],
+            "orchestration": null
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "subject": "#559 完成 🎉",
+                  "body": "已併入,CI 通過 ✅。\n詳見 PR。"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "審查工人\n#559 完成 🎉\n已併入,CI 通過 ✅。\n詳見 PR。"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "沒有信封的 Agent 訊息:整段是內文,沒有名字就省略",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "請幫我看一下"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "worker_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": null
+              }
+            ],
+            "orchestration": null
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "body": "請幫我看一下"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "請幫我看一下"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "交辦給這段對話的任務:只留任務內容",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "You are working inside Orca, a multi-agent IDE.\nYour task ID is: task_9\n\n=== CLI COMMANDS ===\norca orchestration send --task-id task_9\n\n=== TASK ===\n請審查 PR 🎯\n=== 不是標記 ==="
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "run:run_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "協調者"
+              }
+            ],
+            "orchestration": {
+              "message": "task",
+              "runId": "run_1",
+              "taskId": "task_9",
+              "dispatchId": "d9"
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "協調者",
+                  "body": "請審查 PR 🎯\n=== 不是標記 ==="
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "協調者\n請審查 PR 🎯\n=== 不是標記 ==="
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "任務包在 pasted_content 裡",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Please carry out this task from my Orca coordinator by following the brief I pasted below.\n\n<pasted_content id=\"a1\">\nYou are working inside Orca, a multi-agent IDE.\nYour task ID is: task_9\n\n=== CLI COMMANDS ===\norca orchestration send --task-id task_9\n\n=== TASK ===\n請審查 PR 🎯\n=== 不是標記 ===\n</pasted_content id=\"a1\">"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "run:run_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "協調者"
+              }
+            ],
+            "orchestration": {
+              "message": "task",
+              "runId": "run_1",
+              "taskId": "task_9",
+              "dispatchId": "d9"
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "協調者",
+                  "body": "請審查 PR 🎯\n=== 不是標記 ==="
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "協調者\n請審查 PR 🎯\n=== 不是標記 ==="
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "任務找不到任務標記:不送指示全文",
+      "item": {
+        "itemId": "orca:mail-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "You are working inside Orca, a multi-agent IDE.\nYour task ID is: task_9\n\n=== CLI COMMANDS ===\norca orchestration send --task-id task_9"
+            }
+          ],
+          "from": {
+            "kind": "agent",
+            "senders": [
+              {
+                "agent": "claude",
+                "relation": "worker",
+                "party": {
+                  "address": "run:run_1",
+                  "terminalHandle": null,
+                  "orcaSessionId": null
+                },
+                "name": "協調者"
+              }
+            ],
+            "orchestration": {
+              "message": "task",
+              "runId": "run_1",
+              "taskId": "task_9",
+              "dispatchId": "d9"
+            }
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "received",
+              "items": [
+                {
+                  "name": "協調者",
+                  "body": ""
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "協調者"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "啟動 Agent",
+      "item": {
+        "itemId": "orca:start-1",
+        "revision": 1,
+        "body": {
+          "kind": "agent-start",
+          "dispatchId": "d1",
+          "worker": {
+            "agent": "claude",
+            "relation": "worker",
+            "party": {
+              "address": "term_1",
+              "terminalHandle": null,
+              "orcaSessionId": null
+            },
+            "name": "實作工人"
+          },
+          "task": "實作 #567 🚀"
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "sent",
+              "items": [
+                {
+                  "name": "實作工人",
+                  "body": "實作 #567 🚀"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "實作工人\n實作 #567 🚀"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "追加交代",
+      "item": {
+        "itemId": "orca:start-1",
+        "revision": 1,
+        "body": {
+          "kind": "agent-start",
+          "dispatchId": "d2",
+          "worker": {
+            "agent": "claude",
+            "relation": "worker",
+            "party": {
+              "address": "term_1",
+              "terminalHandle": null,
+              "orcaSessionId": null
+            },
+            "name": "實作工人"
+          },
+          "task": "再補測試",
+          "followUp": {
+            "of": "d1",
+            "reopened": true
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "sent",
+              "items": [
+                {
+                  "name": "實作工人",
+                  "body": "再補測試"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "實作工人\n再補測試"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "交辦給別的 Agent",
+      "item": {
+        "itemId": "orca:start-1",
+        "revision": 1,
+        "body": {
+          "kind": "agent-handoff",
+          "launchId": "l1",
+          "agent": {
+            "agent": "claude",
+            "relation": "worker",
+            "party": {
+              "address": "term_2",
+              "terminalHandle": null,
+              "orcaSessionId": null
+            },
+            "name": "文件工人"
+          },
+          "task": "寫文件"
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "sent",
+              "items": [
+                {
+                  "name": "文件工人",
+                  "body": "寫文件"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "文件工人\n寫文件"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "整則只有 NO_REPLY",
+      "item": {
+        "itemId": "orca:reply-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "NO_REPLY"
+            }
+          ]
+        }
+      },
+      "messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "quiet"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": []
+    },
+    {
+      "name": "粗體與句點",
+      "item": {
+        "itemId": "orca:reply-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "**NO_REPLY**."
+            }
+          ]
+        }
+      },
+      "messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "quiet"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": []
+    },
+    {
+      "name": "行內程式碼與前後空白",
+      "item": {
+        "itemId": "orca:reply-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "\n `NO_REPLY` \n"
+            }
+          ]
+        }
+      },
+      "messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "quiet"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": []
+    },
+    {
+      "name": "檔名不是安靜標記",
+      "item": {
+        "itemId": "orca:reply-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "NO_REPLY.md 已更新"
+            }
+          ]
+        }
+      },
+      "messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "text",
+              "text": "NO_REPLY.md 已更新"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "text",
+              "text": "NO_REPLY.md 已更新"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "句子裡提到照常顯示",
+      "item": {
+        "itemId": "orca:reply-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "這次回 NO_REPLY"
+            }
+          ]
+        }
+      },
+      "messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "text",
+              "text": "這次回 NO_REPLY"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "text",
+              "text": "這次回 NO_REPLY"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "接了別的字照常顯示",
+      "item": {
+        "itemId": "orca:reply-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "NO_REPLY_TOKEN"
+            }
+          ]
+        }
+      },
+      "messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "text",
+              "text": "NO_REPLY_TOKEN"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "text",
+              "text": "NO_REPLY_TOKEN"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "兩行照常顯示",
+      "item": {
+        "itemId": "orca:reply-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "NO_REPLY\nNO_REPLY"
+            }
+          ]
+        }
+      },
+      "messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "text",
+              "text": "NO_REPLY\nNO_REPLY"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "assistant",
+          [
+            {
+              "type": "text",
+              "text": "NO_REPLY\nNO_REPLY"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "使用者打的 NO_REPLY 是使用者的話",
+      "item": {
+        "itemId": "orca:reply-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "NO_REPLY"
+            }
+          ]
+        }
+      },
+      "messages": [
+        [
+          "user",
+          [
+            {
+              "type": "text",
+              "text": "NO_REPLY"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "user",
+          [
+            {
+              "type": "text",
+              "text": "NO_REPLY"
+            }
+          ]
+        ]
+      ]
+    }
+  ]
+}

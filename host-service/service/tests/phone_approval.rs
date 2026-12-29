@@ -272,6 +272,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "pane_screen_state",
             "pane_screen_agents_status",
             "uploads",
+            "agent_messages",
             "tool_display_name",
             "model_display",
             "title_is_default",

@@ -399,6 +399,7 @@ impl Link {
             challenge: None,
             accepts_herdr_state: Some(true),
             accepts_agent_sources: other_sources.then_some(true),
+            accepts_agent_messages: None,
             device_name: None,
         });
         self.send(serde_json::to_string(&hello).map_err(|_| Loss::DROPPED)?).await?;

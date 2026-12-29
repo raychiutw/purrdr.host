@@ -739,7 +739,12 @@ async fn a_lost_source_says_so_and_lists_everything_again_when_it_returns<R: Rig
 }
 
 async fn read(source: &Arc<dyn AgentSource>, conversation: &str, at: ReadAt, limit: usize) -> Reading {
-    let request = ReadRequest { at, limit, max_bytes: None };
+    let request = ReadRequest {
+        at,
+        limit,
+        max_bytes: None,
+        agent_messages: false,
+    };
     match source.read(conversation, request).await {
         Ok(reading) => reading,
         Err(failure) => panic!("讀不到對話:{failure:?}"),
@@ -858,6 +863,7 @@ async fn a_conversation_the_source_does_not_know_is_refused<R: Rig>() {
             at: ReadAt::Latest,
             limit: 10,
             max_bytes: None,
+            agent_messages: false,
         };
         let refused = rig.source().read(unknown, request).await;
         assert!(matches!(refused, Err(SourceFailure::Conversation(_))), "{unknown}");

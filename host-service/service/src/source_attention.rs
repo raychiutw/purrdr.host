@@ -10,7 +10,7 @@ use crate::agent_push;
 use crate::agent_sessions::pane_id;
 use crate::agent_source::{AgentSource, ReadAt, ReadRequest, SourceChange, SourceSession};
 use crate::attention::AttentionDetector;
-use crate::conversation::preview_of_page;
+use crate::conversation::{ends_quietly, preview_of_page};
 use crate::device_store::DeviceStore;
 use crate::protocol::AgentStatus;
 use crate::update_push::{HttpPushTransport, pairings};
@@ -154,8 +154,12 @@ async fn last_reply(source: &dyn AgentSource, conversation: &str) -> Option<Stri
         at: ReadAt::Latest,
         limit: PREVIEW_MESSAGES,
         max_bytes: None,
+        agent_messages: true,
     };
     let reading = tokio::time::timeout(PREVIEW_TIMEOUT, source.read(conversation, request)).await.ok()?.ok()?;
+    if ends_quietly(&reading.page) {
+        return None;
+    }
     let preview = preview_of_page(&reading.page, String::new(), None);
     preview.text.filter(|_| preview.is_from_user == Some(false))
 }

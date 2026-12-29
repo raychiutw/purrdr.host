@@ -116,6 +116,13 @@ pub enum TranscriptPart {
     Images {
         count: usize,
     },
+    /// Agent 互相寄的訊息(raychiutw/purrdr.host#567,`agent_messages`);只送給看得懂的 app。
+    AgentMessages {
+        direction: AgentMessageDirection,
+        items: Vec<AgentMessage>,
+    },
+    /// Agent 表示這一輪沒有要說的話(整則回覆只有 `NO_REPLY`);只送給看得懂的 app。
+    Quiet,
     Delegation(DelegationCall),
     TaskNotification(TaskNotification),
     HandBack {
@@ -135,6 +142,25 @@ pub enum TranscriptPart {
     Unrecognized {
         raw: String,
     },
+}
+
+/// 這段對話是收到還是寄出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentMessageDirection {
+    Received,
+    Sent,
+}
+
+/// 一封 Agent 訊息。`name` 是對方(收到的是寄件者、寄出的是收件者)。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMessage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub body: String,
 }
 
 /// 中斷的種類。

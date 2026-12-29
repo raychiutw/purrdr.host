@@ -145,6 +145,21 @@ async fn waiting_and_finishing_are_pushed_once_with_the_existing_shape_and_mutes
     assert_eq!(setup.pushes(2).await, [blocked, done]);
 }
 
+#[tokio::test]
+async fn a_turn_that_ends_with_nothing_to_say_does_not_show_an_older_reply() {
+    let setup = Setup::start(LONG, |orca| {
+        orca.say("session-a", "assistant", "都好了");
+        orca.say("session-a", "assistant", "NO_REPLY");
+    })
+    .await;
+
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "idle", "turnOutcome": "success"}), "done").await;
+
+    let done = json!({"workspace": "seed-list", "status": "done", "pane": "orca:chat-a", "tab": "claude"});
+    assert_eq!(setup.pushes(1).await, [done]);
+}
+
 /// 主機完全沒裝 herdr(本檔的主機服務本來就是),Orca 的通知由主機服務直接送。
 #[tokio::test]
 async fn orca_notifications_are_sent_from_a_host_without_herdr() {

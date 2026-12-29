@@ -1,5 +1,6 @@
 use serde_json::{Map, Value, json};
 
+use super::agent_mail::AgentMail;
 use super::groups;
 use crate::claude_transcript::{
     INPUT_PREVIEW_LIMIT, InterruptionKind, QuestionAnswer, QuestionOutcome, Role, TranscriptMessage, TranscriptPart, file_path, input_preview,
@@ -20,15 +21,31 @@ pub(super) struct Message {
     pub text: String,
 }
 
-pub(super) fn messages(item: &Value) -> Vec<Message> {
+pub(super) fn messages(item: &Value, agent_messages: bool) -> Vec<Message> {
     let Some(id) = item["itemId"].as_str() else { return Vec::new() };
     let body = &item["body"];
     let message = |id: String, role, parts| (id, role, parts);
     let shown = match body["kind"].as_str() {
         Some("turn" | "approval") => Vec::new(),
         Some("message") => {
-            let (role, parts) = spoken(id, body);
+            let (role, mut parts) = match AgentMail::of_message(body) {
+                Some(mail) => {
+                    let mut parts = mail.parts(agent_messages);
+                    parts.extend(images_of(body));
+                    (Role::System, parts)
+                }
+                None => spoken(id, body),
+            };
+            if is_silent_reply(role, &parts) {
+                if !agent_messages {
+                    return Vec::new();
+                }
+                parts = vec![TranscriptPart::Quiet];
+            }
             vec![message(id.to_owned(), role, parts)]
+        }
+        Some("agent-start" | "agent-handoff") if let Some(mail) = AgentMail::of_creation(body) => {
+            vec![message(id.to_owned(), Role::System, mail.parts(agent_messages))]
         }
         Some("tool-call") if body["name"] == question_result::TOOL_NAME => Vec::new(),
         Some("tool-call") => with_result(id, tool_call(id, body), tool_result(id, body)),
@@ -86,7 +103,6 @@ fn spoken(id: &str, body: &Value) -> (Role, Vec<TranscriptPart>) {
     let role = body["role"].as_str();
     let blocks = body["blocks"].as_array().into_iter().flatten();
     let mut parts = Vec::new();
-    let mut images = 0;
     for block in blocks {
         match block["type"].as_str() {
             Some("text") => {
@@ -101,22 +117,44 @@ fn spoken(id: &str, body: &Value) -> (Role, Vec<TranscriptPart>) {
                     });
                 }
             }
-            Some("image-ref") => images += 1,
+            Some("image-ref") => {}
             _ => match async_questions(block) {
                 Some(questions) => parts.push(asked(&call_id(id, block), &questions)),
                 None => parts.extend(block.as_object().map(unrecognized)),
             },
         }
     }
-    if images > 0 {
-        parts.push(TranscriptPart::Images { count: images });
-    }
+    parts.extend(images_of(body));
     let role = match role {
         Some("user") => Role::User,
         Some("assistant" | "reasoning" | "tool") => Role::Assistant,
         _ => Role::System,
     };
     (role, parts)
+}
+
+/// 整則回覆就是 `NO_REPLY`(可帶 Markdown 修飾):Agent 表示這一輪沒有要說的話。
+pub(super) fn is_silent_reply(role: Role, parts: &[TranscriptPart]) -> bool {
+    let [TranscriptPart::Text { text }] = parts else { return false };
+    let marked = text.trim().trim_start_matches(['`', '*', '_']).strip_prefix("NO_REPLY");
+    role == Role::Assistant && marked.is_some_and(|rest| rest.trim_end_matches(['`', '*', '_', '.', '!']).is_empty())
+}
+
+/// 不送給這個 app 的安靜回覆;它寫到一半的內容可能已經送出過。
+pub(super) fn is_withheld(item: &Value, agent_messages: bool) -> bool {
+    let body = &item["body"];
+    let id = item["itemId"].as_str().unwrap_or_default();
+    let is_reply = body["kind"] == "message" && body["role"] == "assistant";
+    !agent_messages && is_reply && {
+        let (role, parts) = spoken(id, body);
+        is_silent_reply(role, &parts)
+    }
+}
+
+fn images_of(body: &Value) -> Option<TranscriptPart> {
+    let blocks = body["blocks"].as_array().into_iter().flatten();
+    let count = blocks.filter(|block| block["type"] == "image-ref").count();
+    (count > 0).then_some(TranscriptPart::Images { count })
 }
 
 fn call_id(id: &str, body: &Value) -> String {
