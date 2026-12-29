@@ -35,13 +35,16 @@ use crate::message::{OutputId, WorkflowId};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
 use crate::new_devices::{self, NewDeviceAnswer, NewDeviceId, NewDevices};
 use crate::notes::{self, Note, NoteAction};
-use crate::other_sources::{self, OtherChat, OtherChatUpdates, OtherChats};
+use crate::other_sources::{self, OtherChat, OtherChatUpdates, OtherChats, SourceId};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::sessions::{self, PastSessions};
 use crate::shells::{self, OpenedShell, Shell, ShellId};
 use crate::slash_commands::{self, SlashCommands};
+use crate::source_creation::{
+    self, AgentChoices, AgentFor, NewBot, NewBotGroup, NewSourceChat, ProjectId, SourceAgents, SourceBot, SourceChatOutcome, SourceProject,
+};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::status_bar::{self, StatusBar};
 use crate::stop::{self, ForceStopOutcome, OtherStopOutcome, StopReport};
@@ -177,6 +180,49 @@ impl Connection {
     /// 唯讀裝置也讀得到,但不能新增。
     pub async fn creations(&self) -> Result<Vec<AdeCreation>, Error> {
         ades::creations(&self.host).await
+    }
+
+    /// 其他來源裡這台主機上的專案與它們的工作區;每次都重新讀。需要 [`Capability::SourceCreation`],下面幾項也是。
+    pub async fn source_projects(&self, source: &SourceId) -> Result<Vec<SourceProject>, Error> {
+        source_creation::projects(&self.host, source).await
+    }
+
+    /// 新增專案的對話或 Bot 時可以選的 Agent,以及怎麼打開。
+    pub async fn source_agents(&self, source: &SourceId, wanted: AgentFor<'_>) -> Result<SourceAgents, Error> {
+        source_creation::agents(&self.host, source, wanted).await
+    }
+
+    /// 一種 Agent 可以選的模型、推理強度與權限模式;第一次可能要一兩分鐘。
+    pub async fn agent_choices(&self, source: &SourceId, wanted: AgentFor<'_>, agent: &AgentKind) -> Result<AgentChoices, Error> {
+        source_creation::choices(&self.host, source, wanted, agent).await
+    }
+
+    /// 可以加入 [`NewBotGroup`] 的 Bot。
+    pub async fn source_bots(&self, source: &SourceId) -> Result<Vec<SourceBot>, Error> {
+        source_creation::bots(&self.host, source).await
+    }
+
+    /// 把主機上的資料夾加成來源的專案;已經是專案的就是原本那一個,所以 [`Error::OutcomeUnknown`] 時可以再做一次。要新的資料夾時先用 [`Connection::create_folder`]。
+    /// 不在允許的範圍是 [`Error::OutsideAllowedRoots`],沒有這個資料夾是 [`Error::FolderNotFound`]。
+    pub async fn add_project(&self, source: &SourceId, folder: &str) -> Result<ProjectId, Error> {
+        source_creation::add_project(&self.host, source, folder).await
+    }
+
+    /// 在來源的專案開新的對話,可能要幾分鐘。工作區建好而 Agent 沒有啟動是 [`SourceChatOutcome::WorkspaceOnly`],不是錯誤;說明原因的錯誤都是什麼都沒建立。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 時再送同一個是安全的,不會建立兩份;仍然是它就到那個工具裡看。
+    pub async fn create_source_chat(&self, new: &NewSourceChat) -> Result<SourceChatOutcome, Error> {
+        source_creation::create_chat(&self.host, new).await
+    }
+
+    /// 新增 Bot 並替它開一段聊天,拿到的和 [`OtherChat::id`] 相同;Bot 建好了而聊天沒有開或還沒列出來時是空的。重送同 [`Connection::create_source_chat`]。
+    /// 名稱重複是 [`Error::NameTaken`],不能用是 [`Error::InvalidName`],Bot 功能關閉是 [`Error::FeatureTurnedOff`]。
+    pub async fn create_bot(&self, new: &NewBot) -> Result<Option<ChatId>, Error> {
+        source_creation::create_bot(&self.host, new).await
+    }
+
+    /// 新增 Bot 群組,拿到的是其中一個成員的聊天。其他同 [`Connection::create_bot`]。
+    pub async fn create_bot_group(&self, new: &NewBotGroup) -> Result<Option<ChatId>, Error> {
+        source_creation::create_bot_group(&self.host, new).await
     }
 
     /// 主機上現在的 Workspace,連同它們的 Tab 與 Pane,包含沒有 Agent 的。
@@ -1620,6 +1666,33 @@ mod tests {
         let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_controls", "agent_controls_switch"]).await;
         assert_eq!(connection.switch(&chat, &Switch::Ultracode(true)).await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_creation_whose_answer_was_lost_is_not_sent_again_by_itself() {
+        let (mut relay, connection, mut host) = connected_with("0.40.0", &["agent_source_create"]).await;
+        let source = SourceId::from("seedling".to_owned());
+        let bot = NewBot::new(&source, "a", &AgentKind::from("claude".to_owned())).unwrap();
+        let lost = async {
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "agent_source.create");
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.starts_over_at("0.40.0", &["agent_source_create"]).await;
+            (host, asked["idempotency_key"].clone())
+        };
+        let (created, (mut host, key)) = tokio::join!(connection.create_bot(&bot), lost);
+        assert_eq!(created, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let answering = async {
+            let asked = host.request().await;
+            assert_eq!(asked["idempotency_key"], key, "再送同一個時主機認得");
+            host.reply(json!({"type": "agent_source.create.result", "request_id": asked["request_id"], "outcome": "created", "conversation": "seedling:1"}))
+                .await;
+        };
+        let (created, ()) = tokio::join!(connection.create_bot(&bot), answering);
+        assert_eq!(created.unwrap(), Some(ChatId("seedling:1".to_owned())));
     }
 
     #[tokio::test(start_paused = true)]

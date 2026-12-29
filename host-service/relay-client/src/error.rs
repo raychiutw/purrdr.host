@@ -128,6 +128,18 @@ pub enum Error {
     OptionsUnavailable,
     /// 主機的清單裡沒有選的模型、推理強度或權限模式;什麼都沒做。
     OptionNotOffered,
+    /// 已經有同名的 Bot 或工作區;什麼都沒建立。
+    NameTaken,
+    /// 使用者在那個工具裡關閉了這項功能;什麼都沒建立。
+    FeatureTurnedOff,
+    /// 這種 Agent 現在不能用聊天畫面開,例如沒有登入;可以改用命令列。
+    ChatOpeningUnavailable,
+    /// 專案設定成每次都問要不要執行 setup,不能從這裡新增工作區;什麼都沒建立。可以用現有的工作區。
+    SetupChoiceRequired,
+    /// 專案已經不在那個工具裡;什麼都沒建立。
+    ProjectGone,
+    /// Bot 已經不在那個工具裡;什麼都沒建立。
+    BotGone,
     /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
@@ -447,10 +459,20 @@ impl std::fmt::Display for Error {
                 "The host has no list of models for this agent; start it without choosing a model, or check on the host that it is installed and signed in."
             }
             Error::OptionNotOffered => "The host no longer offers this model, effort or permission mode, so nothing was done; choose again.",
+            Error::NameTaken => "Something with this name already exists there, so nothing was created; use another name.",
+            Error::FeatureTurnedOff => "This feature is turned off in that app on the host, so nothing was created; turn it on there, then try again.",
+            Error::ChatOpeningUnavailable => {
+                "This agent cannot open in the chat view right now; sign in to it in that app on the host, or open it in the command line view."
+            }
+            Error::SetupChoiceRequired => {
+                "This project asks every time whether to run its setup, so no workspace was created; add the workspace in that app, or use one that exists."
+            }
+            Error::ProjectGone => "This project is no longer in that app on the host, so nothing was created; choose another one.",
+            Error::BotGone => "This bot is no longer in that app on the host, so nothing was created; choose again.",
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
-            Error::ActionUnsupported => "This chat cannot do this from here, so nothing was done; do it in the app the chat runs in.",
-            Error::ActionRefused => "The app this chat runs in did not take this, so nothing was done; look at the chat there, then try again.",
+            Error::ActionUnsupported => "This cannot be done from here, so nothing was done; do it in the app on the host.",
+            Error::ActionRefused => "The app on the host did not take this, so nothing was done; look there, then try again.",
             Error::SourceUnavailable => "The app this chat runs in is not available on the host right now; open it there, or connect it to Purrdr again, then try again.",
             Error::OutputGone => "The host no longer has this output; reload the conversation.",
             Error::AgentNotInstalled => "This agent was not found on the host; install it there, then try again.",

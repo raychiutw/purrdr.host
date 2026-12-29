@@ -58,6 +58,8 @@ pub enum Capability {
     Ades,
     /// 列出每個 ADE 能新增什麼、怎麼讓它可以用。
     Creations,
+    /// 在其他來源列出專案與選項,新增專案對話、Bot 與 Bot 群組;連線時要求了其他來源才會有。現在能不能新增看 [`Connection::creations`](crate::Connection::creations)。
+    SourceCreation,
     /// 列出權限模式,並在啟動 Agent 時指定。
     PermissionModes,
     /// 讀取執行中的 Agent 現在的模型、推理強度與權限模式。
@@ -150,6 +152,7 @@ impl Capability {
             Capability::OtherControls => Sign::Feature("agent_source_controls"),
             Capability::Ades => Sign::Feature("ade_status"),
             Capability::Creations => Sign::Feature("ade_creates"),
+            Capability::SourceCreation => Sign::Feature("agent_source_create"),
             Capability::PermissionModes => Sign::Feature("launch_permission_modes"),
             Capability::Controls => Sign::Feature("agent_controls"),
             Capability::SwitchControls => Sign::Feature("agent_controls_switch"),

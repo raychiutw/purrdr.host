@@ -172,6 +172,7 @@ mod relay_client_requests;
 mod relay_client_sessions;
 mod relay_client_shells;
 mod relay_client_slash_commands;
+mod relay_client_source_creation;
 #[cfg(unix)]
 mod relay_client_ssh;
 mod relay_client_status_bar;

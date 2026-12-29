@@ -1,14 +1,17 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt, unfold};
 use purrdr_host_service::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentControlling, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, RequestEnd,
-    SourceChange, SourceFailure, SourceSession, SwitchEnd, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AddEnd, AgentControlling, AgentCreating, AgentSource, Answer, ConversationChange, CreateEnd, CreateOptions,
+    NewInSource, Outcome, ReadAt, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure, SourceSession, SwitchEnd, Unavailable,
 };
 use purrdr_host_service::agent_terminal::AgentTerminals;
-use purrdr_host_service::protocol::{AgentCapability, AgentControlsState, AgentStatus, AgentSwitchControl, ConversationPage, TranscriptStreamEnd};
+use purrdr_host_service::protocol::{
+    AdeCreatableKind, AgentCapability, AgentControlsState, AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, TranscriptStreamEnd,
+};
 use purrdr_host_service::transcript::TranscriptFailure;
 use serde_json::json;
 use tokio::sync::Notify;
@@ -32,6 +35,15 @@ enum Presence {
     Available,
 }
 
+/// 這個工具能新增時怎麼回應。
+#[derive(Debug, Clone)]
+pub struct Creation {
+    pub projects: Vec<AgentSourceProject>,
+    pub options: CreateOptions,
+    pub add: AddEnd,
+    pub create: CreateEnd,
+}
+
 #[derive(Debug)]
 struct State {
     presence: Presence,
@@ -51,6 +63,10 @@ struct State {
     controls: Option<AgentControlsState>,
     switching: Result<SwitchEnd, ActFailure>,
     switched: Vec<(AgentSwitchControl, String)>,
+    creation: Option<Creation>,
+    asked_options: Vec<(AdeCreatableKind, Option<String>, Option<String>)>,
+    added: Vec<PathBuf>,
+    created: Vec<NewInSource>,
 }
 
 impl State {
@@ -193,6 +209,10 @@ impl MemorySource {
                 controls: None,
                 switching: Ok(SwitchEnd::InEffect),
                 switched: Vec::new(),
+                creation: None,
+                asked_options: Vec::new(),
+                added: Vec::new(),
+                created: Vec::new(),
             })),
         })
     }
@@ -261,6 +281,31 @@ impl MemorySource {
 
     pub fn switched(&self) -> Vec<(AgentSwitchControl, String)> {
         self.state().switched.clone()
+    }
+
+    /// 沒有呼叫過的不能在裡面新增。
+    pub fn create_with(&self, creation: Creation) {
+        self.state().creation = Some(creation);
+    }
+
+    pub fn asked_options(&self) -> Vec<(AdeCreatableKind, Option<String>, Option<String>)> {
+        self.state().asked_options.clone()
+    }
+
+    pub fn added(&self) -> Vec<PathBuf> {
+        self.state().added.clone()
+    }
+
+    pub fn created(&self) -> Vec<NewInSource> {
+        self.state().created.clone()
+    }
+
+    fn creation(&self) -> Result<Creation, ActFailure> {
+        let state = self.state();
+        match state.presence {
+            Presence::Available => state.creation.clone().ok_or(ActFailure::Unsupported),
+            _ => Err(ActFailure::Unavailable),
+        }
     }
 
     pub fn hold_changes(&self) {
@@ -335,7 +380,38 @@ impl AgentControlling for MemorySource {
     }
 }
 
+impl AgentCreating for MemorySource {
+    fn projects(&self) -> BoxFuture<'static, Result<Vec<AgentSourceProject>, ActFailure>> {
+        Box::pin(std::future::ready(self.creation().map(|creation| creation.projects)))
+    }
+
+    fn options(&self, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> BoxFuture<'static, Result<CreateOptions, ActFailure>> {
+        self.state().asked_options.push((kind, agent, workspace));
+        Box::pin(std::future::ready(self.creation().map(|creation| creation.options)))
+    }
+
+    fn add_project(&self, folder: &Path) -> BoxFuture<'static, Result<AddEnd, ActFailure>> {
+        let creation = self.creation();
+        if creation.is_ok() {
+            self.state().added.push(folder.to_owned());
+        }
+        Box::pin(std::future::ready(creation.map(|creation| creation.add)))
+    }
+
+    fn create(&self, new: NewInSource, _: &str) -> BoxFuture<'static, Result<CreateEnd, ActFailure>> {
+        let creation = self.creation();
+        if creation.is_ok() {
+            self.state().created.push(new);
+        }
+        Box::pin(std::future::ready(creation.map(|creation| creation.create)))
+    }
+}
+
 impl AgentSource for MemorySource {
+    fn creating(&self) -> Option<&dyn AgentCreating> {
+        Some(self)
+    }
+
     fn controls(&self) -> Option<&dyn AgentControlling> {
         Some(self)
     }
