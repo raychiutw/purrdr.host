@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::support::fake_orca::{Behavior, FakeOrca};
 use crate::support::{self, HANG_LIMIT, TestClient, TestHostService};
 
-fn create(path: &Path) {
+pub(crate) fn create(path: &Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, "").unwrap();
 }
@@ -23,7 +23,7 @@ fn write_script(path: &Path, content: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn on_a_host(os: &str, root: &Path) -> OrcaInstallation {
+pub(crate) fn on_a_host(os: &str, root: &Path) -> OrcaInstallation {
     let under = |directory: &str| Some(root.join(directory).to_string_lossy().into_owned());
     OrcaInstallation::at(os, root, |name| match name {
         "HOME" => under("home"),
@@ -92,7 +92,7 @@ async fn a_version_is_read_even_when_something_keeps_the_output_open() {
     assert_eq!(on_a_host("linux", host.path()).version().await.as_deref(), Some("1.4.324"));
 }
 
-fn orca_command(service: &TestHostService, action: &str, input: &str) {
+pub(crate) fn orca_command(service: &TestHostService, action: &str, input: &str) {
     let arguments = ["orca", action, "--state-dir", &service.state_path.to_string_lossy()].map(str::to_owned);
     management::run_with_input(
         &arguments,

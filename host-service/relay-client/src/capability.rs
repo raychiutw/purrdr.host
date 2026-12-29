@@ -50,6 +50,8 @@ pub enum Capability {
     LaunchOptions,
     /// 列出 herdr 以外的工具裡的聊天;連線時要求了才會有。
     OtherSources,
+    /// 列出主機上每個工具的狀態與版本。
+    Tools,
     /// 列出權限模式,並在啟動 Agent 時指定。
     PermissionModes,
 }
@@ -86,6 +88,7 @@ impl Capability {
             Capability::Folders => Sign::Since(0, 12, 0),
             Capability::LaunchOptions => Sign::Feature("agent_launch_options"),
             Capability::OtherSources => Sign::Feature("agent_sources"),
+            Capability::Tools => Sign::Feature("ade_status"),
             Capability::PermissionModes => Sign::Feature("launch_permission_modes"),
         }
     }
