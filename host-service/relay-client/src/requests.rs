@@ -41,7 +41,7 @@ pub enum RequestContent {
     Unsupported,
 }
 
-/// 要不要讓 Agent 做一件事。固定可以允許一次或拒絕。
+/// 要不要讓 Agent 做一件事。多半固定可以允許一次或拒絕,不行的時候看 [`Approval::has_only_options`]。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
     /// 工具的原名。
@@ -53,8 +53,10 @@ pub struct Approval {
     pub on_screen: Option<Box<OnScreen>>,
     /// 上面這些是不是要核准的全部。
     pub completeness: Completeness,
-    /// 允許一次與拒絕以外的選擇。
+    /// 允許一次與拒絕以外的選擇;`has_only_options` 時就是全部的選擇。
     pub options: Vec<ApprovalOption>,
+    /// 只能以 [`Decision::Choose`] 選 `options` 裡的,不要另外給允許與拒絕;herdr 以外的聊天都是這樣。
+    pub has_only_options: bool,
 }
 
 /// 看得到的核准內容是不是全部,由主機判斷。能不能允許由使用端決定,這裡不擋回答。
@@ -148,6 +150,8 @@ pub struct Questions {
     pub questions: Vec<Question>,
     /// 可以先討論再回答。
     pub can_discuss: bool,
+    /// 可以取消提問;herdr 以外的聊天不行,要停下來用 [`Connection::stop_other`](crate::Connection::stop_other)。
+    pub can_cancel: bool,
     /// 只能到終端機回答。
     pub only_in_terminal: bool,
 }
@@ -198,16 +202,12 @@ pub enum CloseReason {
 /// 對核准的回答。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
+    /// [`Approval::has_only_options`] 時這個與 `Deny` 都是 [`Error::InvalidAnswer`],什麼都沒做。
     AllowOnce,
     /// 理由會交給 Agent,要主機有 [`Capability::DenyReason`]。
-    Deny {
-        reason: Option<String>,
-    },
+    Deny { reason: Option<String> },
     /// 選 [`Approval::options`] 裡的一個;只有收文字的選項可以附文字。
-    Choose {
-        option: i64,
-        text: Option<String>,
-    },
+    Choose { option: i64, text: Option<String> },
 }
 
 /// 對一組題目的回答。
@@ -232,6 +232,8 @@ pub struct QuestionReply {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnswerOutcome {
     Delivered,
+    /// Agent 所在的工具收下了,但主機沒看到生效。只有 herdr 以外的聊天會有。
+    Accepted,
     /// 回答送到了,但附的理由或文字沒有。
     TextNotDelivered,
     /// 別的地方先回答了,這次沒有生效。
@@ -314,7 +316,7 @@ fn reason(outcome: AgentRequestOutcome) -> CloseReason {
 pub(crate) fn request(wire: WireRequest, judges_completeness: bool) -> AgentRequest {
     let content = match (wire.kind, wire.permission, wire.question) {
         (AgentRequestKind::Permission, Some(permission), _) => RequestContent::Approval(approval(permission, wire.source, judges_completeness)),
-        (AgentRequestKind::Question, _, Some(question)) => RequestContent::Questions(questions(question)),
+        (AgentRequestKind::Question, _, Some(question)) => RequestContent::Questions(questions(question, wire.source)),
         _ => RequestContent::Unsupported,
     };
     AgentRequest {
@@ -326,6 +328,7 @@ pub(crate) fn request(wire: WireRequest, judges_completeness: bool) -> AgentRequ
 }
 
 fn approval(wire: PermissionContent, source: Option<AgentRequestSource>, judges_completeness: bool) -> Approval {
+    let has_only_options = source == Some(AgentRequestSource::AgentSource);
     let has_no_input = wire.preview.as_ref().is_some_and(|preview| preview.state == StructuredReadingState::None);
     let is_from_screen = source == Some(AgentRequestSource::Screen);
     let completeness = completeness(wire.completeness, judges_completeness);
@@ -374,6 +377,7 @@ fn approval(wire: PermissionContent, source: Option<AgentRequestSource>, judges_
         on_screen: on_screen.map(Box::new),
         completeness,
         options: options.collect(),
+        has_only_options,
     }
 }
 
@@ -402,7 +406,7 @@ fn on_screen(details: ApprovalScreenDetails, is_cut: bool) -> OnScreen {
     }
 }
 
-fn questions(wire: QuestionContent) -> Questions {
+fn questions(wire: QuestionContent, source: Option<AgentRequestSource>) -> Questions {
     let questions = wire.questions.into_iter().map(|question| Question {
         text: question.question,
         title: question.header,
@@ -421,6 +425,7 @@ fn questions(wire: QuestionContent) -> Questions {
     Questions {
         questions: questions.collect(),
         can_discuss: wire.discuss_available != Some(false),
+        can_cancel: source != Some(AgentRequestSource::AgentSource),
         only_in_terminal: wire.terminal_only == Some(true),
     }
 }
@@ -451,11 +456,14 @@ pub(crate) async fn answer_approval(host: &Host, id: &RequestId, decision: Decis
         _ => return Err(Error::OutcomeUnknown),
     };
     Ok(match result.outcome {
-        None | Some(PermissionAnswerOutcome::Delivered) if result.message_delivered == Some(false) => AnswerOutcome::TextNotDelivered,
+        None | Some(PermissionAnswerOutcome::Delivered | PermissionAnswerOutcome::Accepted) if result.message_delivered == Some(false) => {
+            AnswerOutcome::TextNotDelivered
+        }
         None | Some(PermissionAnswerOutcome::Delivered) => AnswerOutcome::Delivered,
         Some(PermissionAnswerOutcome::TimedOut) => AnswerOutcome::TimedOut,
         Some(PermissionAnswerOutcome::AnsweredElsewhere) => AnswerOutcome::AnsweredElsewhere,
-        Some(PermissionAnswerOutcome::Accepted | PermissionAnswerOutcome::Unconfirmed | PermissionAnswerOutcome::Unrecognized) => AnswerOutcome::Unconfirmed,
+        Some(PermissionAnswerOutcome::Accepted) => AnswerOutcome::Accepted,
+        Some(PermissionAnswerOutcome::Unconfirmed | PermissionAnswerOutcome::Unrecognized) => AnswerOutcome::Unconfirmed,
     })
 }
 
@@ -490,7 +498,8 @@ pub(crate) async fn answer_question(host: &Host, id: &RequestId, reply: Reply) -
         QuestionOutcome::AnsweredElsewhere => AnswerOutcome::AnsweredElsewhere,
         QuestionOutcome::Gone => AnswerOutcome::Gone,
         QuestionOutcome::TimedOut => AnswerOutcome::TimedOut,
-        QuestionOutcome::Unconfirmed | QuestionOutcome::Accepted | QuestionOutcome::Unrecognized => AnswerOutcome::Unconfirmed,
+        QuestionOutcome::Accepted => AnswerOutcome::Accepted,
+        QuestionOutcome::Unconfirmed | QuestionOutcome::Unrecognized => AnswerOutcome::Unconfirmed,
     })
 }
 
@@ -500,7 +509,6 @@ fn refused(error: &ErrorMessage) -> Result<AnswerOutcome, Error> {
         ErrorCode::PaneChanged | ErrorCode::AgentRequestChanged => Ok(AnswerOutcome::ScreenChanged),
         ErrorCode::AgentRequestTerminalOnly => Ok(AnswerOutcome::OnlyInTerminal),
         ErrorCode::InvalidMessage => Err(Error::InvalidAnswer),
-        ErrorCode::AgentActionUnsupported | ErrorCode::AgentActionRefused => Err(Error::ActionUnsupported),
         _ => Err(Error::of_change(error, Error::of_host)),
     }
 }

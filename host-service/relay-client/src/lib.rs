@@ -118,7 +118,7 @@ pub use ssh_destination::SshDestination;
 pub use ssh_host_key::SshHostKey;
 pub use status::{ConnectionStatus, ConnectionStatuses};
 pub use status_bar::StatusBar;
-pub use stop::{ForceStopOutcome, StopOutcome, StopReport};
+pub use stop::{ForceStopOutcome, OtherStopOutcome, StopOutcome, StopReport};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 pub use text_files::{TEXT_LIMIT, TextFile, TextSave, TextVersion};
 pub use this_computer::{HostInstallation, ThisComputer};

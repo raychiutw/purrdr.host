@@ -44,7 +44,7 @@ use crate::shells::{self, OpenedShell, Shell, ShellId};
 use crate::slash_commands::{self, SlashCommands};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::status_bar::{self, StatusBar};
-use crate::stop::{self, ForceStopOutcome, StopReport};
+use crate::stop::{self, ForceStopOutcome, OtherStopOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
 use crate::text_files::{self, TextFile, TextSave, TextVersion};
@@ -277,7 +277,7 @@ impl Connection {
     }
 
     /// 送出訊息。連線斷了會以同一個識別碼重送,主機不會做兩次;[`Error::OutcomeUnknown`] 是不知道主機做了沒有,
-    /// 再送同一則是安全的。說明原因的錯誤排除之後用新的一則:除了確定沒送到 herdr 的,主機對同一則總是回一樣的結果。
+    /// 再送同一則是安全的;herdr 以外的聊天要等主機知道結果,主機也沒辦法確認時會一直是它,到那個工具上看。說明原因的錯誤排除之後用新的一則:除了確定沒送到 herdr 的,主機對同一則總是回一樣的結果。
     pub async fn send(&self, message: &OutgoingMessage) -> Result<Delivery, Error> {
         send::send(&self.host, message).await
     }
@@ -285,6 +285,12 @@ impl Connection {
     /// 停止 Agent 這一輪。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn stop(&self, chat: &Chat) -> Result<StopReport, Error> {
         stop::stop(&self.host, chat).await
+    }
+
+    /// 停止 herdr 以外的聊天;沒有 [`Ability::Stop`](crate::Ability::Stop) 時是 [`Error::ActionUnsupported`]。和 [`Connection::stop`] 不同,背景工作可能會一起停:
+    /// 有的工具只能結束整個 Agent,主機不說是哪一種,停之前先告訴使用者。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
+    pub async fn stop_other(&self, chat: &OtherChat) -> Result<OtherStopOutcome, Error> {
+        stop::stop_other(&self.host, chat).await
     }
 
     /// 停止 Agent 在背景交代的 Agent,不停它自己這一輪。背景指令停不掉,還剩幾個看 [`StopReport::background_commands`]。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
@@ -1297,14 +1303,17 @@ mod tests {
     async fn an_answer_another_app_does_not_take_is_not_a_connection_problem() {
         let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_requests", "agent_sources"]).await;
         let approval = requests::request(serde_json::from_value(asks_to_run(None)).unwrap(), true).id;
-        for code in ["agent_action_unsupported", "agent_action_refused"] {
+        for (code, expected) in [
+            ("agent_action_unsupported", Error::ActionUnsupported),
+            ("agent_action_refused", Error::ActionRefused),
+        ] {
             let answering = async {
                 let asked = host.request().await;
                 host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": code, "message": ""}))
                     .await;
             };
             let (answered, ()) = tokio::join!(connection.answer_approval(&approval, Decision::AllowOnce), answering);
-            assert_eq!(answered, Err(Error::ActionUnsupported), "{code}");
+            assert_eq!(answered, Err(expected), "{code}");
         }
     }
 

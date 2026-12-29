@@ -84,11 +84,21 @@ pub struct OtherChat {
     /// 用來開啟對話;沒有 [`Ability::Read`] 時是空的。只在這條連線有效,重新連線後以新的列表為準,不要存起來。
     /// 同一條連線上也可能變:換了一段對話,或來源中斷後恢復。值變了就用新的重新開啟。
     pub conversation: Option<ConversationId>,
+    pub(crate) session: Option<String>,
+    is_source_available: bool,
 }
 
 impl OtherChat {
     pub fn can(&self, ability: Ability) -> bool {
         self.abilities.contains(&ability)
+    }
+
+    pub(crate) fn require(&self, ability: Ability) -> Result<(), Error> {
+        match self.can(ability) {
+            true => Ok(()),
+            false if self.is_source_available => Err(Error::ActionUnsupported),
+            false => Err(Error::SourceUnavailable),
+        }
     }
 }
 
@@ -97,10 +107,11 @@ impl OtherChat {
 pub enum Ability {
     /// 讀對話。
     Read,
-    /// 送訊息。
+    /// 送訊息,只有這段對話的 Agent 收到。
     Send,
     /// 回答提問與核准。
     Answer,
+    /// 停止;背景工作可能會一起停,見 [`Connection::stop_other`](crate::Connection::stop_other)。
     Stop,
     /// 看終端機的即時畫面。
     Terminal,
@@ -158,15 +169,15 @@ fn other_chats(listed: AgentsListResult) -> OtherChats {
         name: printable(&source.name),
         state: SourceState::of(source.state),
     });
-    OtherChats {
-        sources: sources.collect(),
-        chats: listed.agents.into_iter().filter_map(other_chat).collect(),
-    }
+    let sources: Vec<_> = sources.collect();
+    let chats = listed.agents.into_iter().filter_map(|agent| other_chat(agent, &sources)).collect();
+    OtherChats { chats, sources }
 }
 
 /// herdr 的 Agent 是空的。
-fn other_chat(agent: Agent) -> Option<OtherChat> {
+fn other_chat(agent: Agent, sources: &[ChatSource]) -> Option<OtherChat> {
     let source = agent.source?;
+    let state = sources.iter().find(|known| known.id.0 == source).map(|known| known.state);
     Some(OtherChat {
         id: ChatId(agent.pane_id),
         source_name: shown(agent.source_name).unwrap_or_else(|| printable(&source)),
@@ -178,6 +189,8 @@ fn other_chat(agent: Agent) -> Option<OtherChat> {
         group: shown(agent.group_name),
         folder: agent.cwd.filter(|folder| !folder.is_empty() && printable(folder) == *folder),
         conversation: agent.conversation.map(ConversationId::of_reference),
+        session: agent.session.map(|session| session.value),
+        is_source_available: state.is_none_or(|state| state == SourceState::Available),
     })
 }
 

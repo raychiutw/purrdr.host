@@ -26,7 +26,7 @@ fn waiting(key: &str) -> SourceSession {
     }
 }
 
-async fn host_with(sources: &[&Arc<MemorySource>]) -> RelayHost {
+pub async fn host_with(sources: &[&Arc<MemorySource>]) -> RelayHost {
     let herdr = herdr_with(snapshot(&[("w1", &[("w1:t1", "w1:p1", Some("working"))])])).await;
     let sources: Vec<_> = sources.iter().map(|source| (*source).clone()).collect();
     let configure = move |config| HostServiceConfig {
@@ -37,7 +37,7 @@ async fn host_with(sources: &[&Arc<MemorySource>]) -> RelayHost {
 }
 
 /// 主機要先收到來源的清單。
-async fn updated(updates: &mut OtherChatUpdates, expected: impl Fn(&OtherChats) -> bool) -> OtherChats {
+pub async fn updated(updates: &mut OtherChatUpdates, expected: impl Fn(&OtherChats) -> bool) -> OtherChats {
     within(async {
         loop {
             match updates.next().await.expect("還連著") {

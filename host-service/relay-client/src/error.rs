@@ -132,8 +132,10 @@ pub enum Error {
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
     HerdrTooOld,
-    /// 這個聊天不在 herdr 的 Pane 裡,不能這樣做,或它所在的工具拒絕了;什麼都沒做。
+    /// 這個聊天做不到:沒有這項[能力](crate::Ability),或不在 herdr 的 Pane 裡;什麼都沒做。
     ActionUnsupported,
+    /// 這個聊天所在的工具這次不接受,例如正在等別的回答;什麼都沒做。
+    ActionRefused,
     /// 這個聊天所在的工具現在不能用:沒有啟動、要重新連接,或版本不支援。
     SourceUnavailable,
     /// 對話紀錄裡已經沒有這段工具輸出,或它被改過。
@@ -250,6 +252,8 @@ impl Error {
             | ErrorCode::TranscriptTooLarge => Error::ConversationUnavailable,
             ErrorCode::InternalError => Error::HostBusy,
             ErrorCode::AgentSourceUnavailable => Error::SourceUnavailable,
+            ErrorCode::AgentActionUnsupported => Error::ActionUnsupported,
+            ErrorCode::AgentActionRefused => Error::ActionRefused,
             _ => Error::ConnectionFailed,
         }
     }
@@ -280,7 +284,6 @@ impl Error {
             (ErrorCode::DirectoryUnreadable, _) => Error::FolderUnreadable,
             (ErrorCode::LaunchOptionsUnsupported, _) => Error::OptionsUnavailable,
             (ErrorCode::ValueNotOffered | ErrorCode::BypassPermissionsDisabled, _) => Error::OptionNotOffered,
-            (ErrorCode::AgentActionUnsupported, _) => Error::ActionUnsupported,
             (ErrorCode::ShellLimitReached, _) => Error::ShellLimit,
             (ErrorCode::ShellNotFound, _) => Error::ShellGone,
             (ErrorCode::UploadTooLarge, _) => Error::FileTooLarge,
@@ -446,7 +449,8 @@ impl std::fmt::Display for Error {
             Error::OptionNotOffered => "The host no longer offers this model, effort or permission mode, so nothing was done; choose again.",
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
-            Error::ActionUnsupported => "This chat does not run in herdr, so nothing was done; do this in the app it runs in.",
+            Error::ActionUnsupported => "This chat cannot do this from here, so nothing was done; do it in the app the chat runs in.",
+            Error::ActionRefused => "The app this chat runs in did not take this, so nothing was done; look at the chat there, then try again.",
             Error::SourceUnavailable => "The app this chat runs in is not available on the host right now; open it there, or connect it to Purrdr again, then try again.",
             Error::OutputGone => "The host no longer has this output; reload the conversation.",
             Error::AgentNotInstalled => "This agent was not found on the host; install it there, then try again.",
