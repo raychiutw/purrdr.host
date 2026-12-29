@@ -463,6 +463,18 @@ impl Connection {
         controls::switch(&self.host, chat, to).await
     }
 
+    /// 同 [`Connection::controls`],給 [`Connection::other_chats`] 裡的聊天;需要 [`Capability::OtherControls`]。可以切換到的模型在 [`AgentControls::models`]。
+    /// 不能切換的項目沒有可以選的(清單是空的),即使讀得到現在的值;主機完全讀不到這段聊天的設定時是 [`Error::ActionUnsupported`]。
+    pub async fn other_controls(&self, chat: &OtherChat) -> Result<AgentControls, Error> {
+        controls::read_other(&self.host, chat).await
+    }
+
+    /// 同 [`Connection::switch`],給 [`Connection::other_chats`] 裡的聊天。改好了但下一輪才用的是 [`SwitchOutcome::NextTurn`](crate::SwitchOutcome::NextTurn)。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 時重新讀取 [`Connection::other_controls`]。
+    pub async fn switch_other(&self, chat: &OtherChat, to: &Switch) -> Result<SwitchReport, Error> {
+        controls::switch_other(&self.host, chat, to).await
+    }
+
     /// 這種 Agent 在主機上登入的帳號的方案用量,可能要幾十秒。主機五分鐘內查過就給那一次的,失敗也一樣:使用者登入或安裝之後要用 [`Connection::refresh_plan_usage`]。
     /// 沒有的原因是 [`Error::AgentNotInstalled`]、[`Error::AgentNotSignedIn`]、[`Error::UsageNotEnabled`]、[`Error::UsageUnsupported`] 或 [`Error::UsageUnavailable`]。
     pub async fn plan_usage(&self, kind: &AgentKind) -> Result<PlanUsage, Error> {

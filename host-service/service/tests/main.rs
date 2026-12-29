@@ -163,6 +163,7 @@ mod relay_client_new_chat;
 mod relay_client_notes;
 mod relay_client_operations;
 mod relay_client_other_actions;
+mod relay_client_other_controls;
 mod relay_client_other_sources;
 mod relay_client_other_terminals;
 mod relay_client_reached_herdr;

@@ -80,7 +80,7 @@ pub use capability::Capability;
 pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
 pub use connection::Connection;
-pub use controls::{AgentControls, CurrentModel, Setting, Switch, SwitchOutcome, SwitchReport};
+pub use controls::{AgentControls, CurrentModel, ModelChoice, Setting, Switch, SwitchOutcome, SwitchReport};
 pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use credentials::{ConnectionMethod, Credentials};
 pub use delegated::{Delegated, DelegatedState, delegated};

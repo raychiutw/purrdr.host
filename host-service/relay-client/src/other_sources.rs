@@ -94,11 +94,15 @@ impl OtherChat {
     }
 
     pub(crate) fn require(&self, ability: Ability) -> Result<(), Error> {
-        match self.can(ability) {
-            true => Ok(()),
-            false if self.is_source_available => Err(Error::ActionUnsupported),
-            false => Err(Error::SourceUnavailable),
+        if self.can(ability) {
+            return Ok(());
         }
+        self.require_source()?;
+        Err(Error::ActionUnsupported)
+    }
+
+    pub(crate) fn require_source(&self) -> Result<(), Error> {
+        if self.is_source_available { Ok(()) } else { Err(Error::SourceUnavailable) }
     }
 }
 

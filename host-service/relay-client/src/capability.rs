@@ -52,6 +52,8 @@ pub enum Capability {
     OtherSources,
     /// 其他來源的終端機可以排成這台裝置要的大小,程式處理捲動時也傳得進去;連線時要求了其他來源才會有。沒有時尺寸一直由那個工具決定。
     OtherTerminalSizes,
+    /// 讀取與切換其他來源的聊天現在的模型、推理強度與權限模式;連線時要求了其他來源才會有。
+    OtherControls,
     /// 列出主機上每個 ADE 的狀態與版本。
     Ades,
     /// 列出每個 ADE 能新增什麼、怎麼讓它可以用。
@@ -145,6 +147,7 @@ impl Capability {
             Capability::LaunchOptions => Sign::Feature("agent_launch_options"),
             Capability::OtherSources => Sign::Feature("agent_sources"),
             Capability::OtherTerminalSizes => Sign::Feature("agent_terminal_fit"),
+            Capability::OtherControls => Sign::Feature("agent_source_controls"),
             Capability::Ades => Sign::Feature("ade_status"),
             Capability::Creations => Sign::Feature("ade_creates"),
             Capability::PermissionModes => Sign::Feature("launch_permission_modes"),

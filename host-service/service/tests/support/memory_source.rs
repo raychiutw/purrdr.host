@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt, unfold};
 use purrdr_host_service::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, RequestEnd, SourceChange,
-    SourceFailure, SourceSession, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentControlling, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, RequestEnd,
+    SourceChange, SourceFailure, SourceSession, SwitchEnd, Unavailable,
 };
 use purrdr_host_service::agent_terminal::AgentTerminals;
-use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPage, TranscriptStreamEnd};
+use purrdr_host_service::protocol::{AgentCapability, AgentControlsState, AgentStatus, AgentSwitchControl, ConversationPage, TranscriptStreamEnd};
 use purrdr_host_service::transcript::TranscriptFailure;
 use serde_json::json;
 use tokio::sync::Notify;
@@ -48,6 +48,9 @@ struct State {
     holds_changes: bool,
     answered_here: Vec<(String, String)>,
     result_gate: Option<Arc<Notify>>,
+    controls: Option<AgentControlsState>,
+    switching: Result<SwitchEnd, ActFailure>,
+    switched: Vec<(AgentSwitchControl, String)>,
 }
 
 impl State {
@@ -187,6 +190,9 @@ impl MemorySource {
                 holds_changes: false,
                 answered_here: Vec::new(),
                 result_gate: None,
+                controls: None,
+                switching: Ok(SwitchEnd::InEffect),
+                switched: Vec::new(),
             })),
         })
     }
@@ -244,6 +250,19 @@ impl MemorySource {
         self.state().refusal = Some(reason.to_owned());
     }
 
+    /// 這個工具自己管每段對話的設定;沒有呼叫過的由主機讀終端機。
+    pub fn manage_controls(&self, controls: AgentControlsState) {
+        self.state().controls = Some(controls);
+    }
+
+    pub fn switch_with(&self, end: Result<SwitchEnd, ActFailure>) {
+        self.state().switching = end;
+    }
+
+    pub fn switched(&self) -> Vec<(AgentSwitchControl, String)> {
+        self.state().switched.clone()
+    }
+
     pub fn hold_changes(&self) {
         self.state().holds_changes = true;
     }
@@ -297,7 +316,30 @@ fn received<T: Send + 'static>(receiver: UnboundedReceiver<T>) -> BoxStream<'sta
     unfold(receiver, |mut receiver| async move { receiver.recv().await.map(|item| (item, receiver)) }).boxed()
 }
 
+impl AgentControlling for MemorySource {
+    fn controls(&self, _: ActTarget) -> BoxFuture<'static, Result<Option<AgentControlsState>, ActFailure>> {
+        Box::pin(std::future::ready(Ok(self.state().controls.clone())))
+    }
+
+    /// 只有推理強度會真的改。
+    fn switch(&self, _: ActTarget, control: AgentSwitchControl, value: &str, _: &str) -> BoxFuture<'static, Result<SwitchEnd, ActFailure>> {
+        let mut state = self.state();
+        let result = state.switching.clone();
+        if result.is_ok() {
+            state.switched.push((control, value.to_owned()));
+            if let Some(controls) = state.controls.as_mut().filter(|_| control == AgentSwitchControl::Effort) {
+                controls.effort.value = Some(value.to_owned());
+            }
+        }
+        Box::pin(std::future::ready(result))
+    }
+}
+
 impl AgentSource for MemorySource {
+    fn controls(&self) -> Option<&dyn AgentControlling> {
+        Some(self)
+    }
+
     fn terminals(&self) -> Option<&dyn AgentTerminals> {
         Some(&self.terminal)
     }
