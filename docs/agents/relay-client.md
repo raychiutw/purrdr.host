@@ -39,6 +39,7 @@
 - 接續以 `AgentLaunch::resume` 在 `NewTab` 啟動,建立與啟動的規則和開新聊天相同。Tab 要開在 session 原本的資料夾:主機只確認對話紀錄還在,不比對資料夾。
 - 瀏覽資料夾在 `folders.rs`,起點是打招呼時主機說的家目錄。上一層與子資料夾的路徑照主機的系統組(Windows 與其他不同),使用端不自己拼。
 - 模型與推理強度的選項在 `launch_options.rs`,只列主機給的。`AgentLaunch::with_options` 換了內容就換識別碼;主機沒有這項功能時不送,不會悄悄用預設值啟動。
+- 權限模式也在 `launch_options.rs`,由 `Connection::permission_modes` 讀,和模型清單分開:主機拿不到模型清單時仍給得出來;`None` 是這種 Agent 沒有這項設定(目前只有 Claude Code 有)。主機關掉的模式不在清單裡;`default` 是使用者在主機上的設定,可能是裝置不能指定的,使用端要照樣顯示。`AgentLaunch::with_permission_mode` 換了內容就換識別碼。`agent.start` 從 0.6.1 就收權限模式,但那些主機說不出有哪些、預設是什麼,所以看 `launch_permission_modes` 這項功能,沒有就不送。
 - 終端機以 Pane 開啟(`open_pane_terminal`),不必有 Agent;只有終端機的 Tab 就是建立之後不啟動 Agent。以聊天開啟的 `open_terminal` 是同一條路。
 - 版面在 `layouts.rs`:每個 Pane 的位置、分割方向與比例照 herdr 給的,起點換成 Tab 的左上角;有一處看不懂就整個不給。`Connection::watch_workspaces` 訂 herdr 的 Workspace、Tab、Pane 與 `layout.updated` 事件,收到就重讀整份列表。herdr 不認得其中一個事件會拒絕整個訂閱,那時只在重試時重讀。
 - 一個 Tab 有好幾個 Agent 時,聊天列表只有第一個;`Workspace::chat` 把任一 Pane 的 Agent 變成可以讀對話、送訊息與停止的 `Chat`。

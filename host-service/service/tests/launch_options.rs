@@ -267,6 +267,43 @@ async fn a_missing_source_is_unsupported_and_so_is_an_unknown_agent() {
     }
 }
 
+#[tokio::test]
+async fn claude_offers_the_permission_modes_with_the_users_default() {
+    let modes = json!(["manual", "acceptEdits", "plan", "auto", "bypassPermissions"]);
+    for (configured, expected) in [
+        (json!("plan"), Some("plan")),
+        (json!("default"), Some("manual")),
+        (json!("bypassPermissions"), Some("bypassPermissions")),
+        (json!("dontAsk"), None),
+        (json!(1), None),
+    ] {
+        let home = claude_home(&json!({"permissions": {"defaultMode": configured}}));
+        let herdr = herdr().await;
+        let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+        let reply = client.request(options("claude")).await;
+
+        assert_eq!(reply["permission_modes"], modes, "{configured}");
+        assert_eq!(reply.get("default_permission_mode").and_then(Value::as_str), expected, "{configured}");
+    }
+}
+
+#[tokio::test]
+async fn permission_modes_do_not_need_the_model_catalog_and_other_agents_have_none() {
+    let home = TempDir::new().unwrap();
+    let herdr = herdr().await;
+    let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+    let claude = client.request(options("claude")).await;
+
+    assert_eq!(claude["support"], "unsupported");
+    assert_eq!(claude["permission_modes"].as_array().unwrap().len(), 5);
+    assert!(claude.get("default_permission_mode").is_none());
+    for kind in ["codex", "agy", "opencode"] {
+        assert!(client.request(options(kind)).await.get("permission_modes").is_none(), "{kind}");
+    }
+}
+
 // ---- agent.start ----
 
 #[tokio::test]

@@ -20,7 +20,7 @@ use crate::credentials::Credentials;
 use crate::error::Error;
 use crate::folders::{self, FolderListing};
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
-use crate::launch_options::{self, LaunchOptions};
+use crate::launch_options::{self, LaunchOptions, PermissionModes};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
@@ -154,6 +154,11 @@ impl Connection {
     /// 啟動這種 Agent 時可以選的模型與推理強度;主機拿不到清單是 [`Error::OptionsUnavailable`],仍可以不選就啟動。
     pub async fn launch_options(&self, kind: &AgentKind) -> Result<LaunchOptions, Error> {
         launch_options::read(&self.host, kind).await
+    }
+
+    /// 啟動這種 Agent 時可以選的權限模式;`None` 是這種 Agent 沒有這項設定。和模型清單無關,主機拿不到那份清單時仍可以選。
+    pub async fn permission_modes(&self, kind: &AgentKind) -> Result<Option<PermissionModes>, Error> {
+        launch_options::read_permission_modes(&self.host, kind).await
     }
 
     /// 主機上最近的舊 session,不分資料夾,不含正在執行的。只有 [`Capability::FolderSessions`] 的主機回 [`Error::HostTooOld`],改用 [`Connection::sessions_in`]。
@@ -541,7 +546,7 @@ mod tests {
     use crate::connector::{BoxFuture, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
-    use crate::{AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, RequestChange, RequestContent};
+    use crate::{AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, PermissionMode, RequestChange, RequestContent};
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
     const TOKEN: &str = "device-token-value";
@@ -960,6 +965,36 @@ mod tests {
         assert!(matches!(connection.start_agent(&chosen).await, Err(Error::HostTooOld)));
 
         nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_does_not_list_permission_modes_is_not_given_one() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_launch_options"]).await;
+        let claude = AgentKind::from("claude".to_owned());
+        let tab = half_created_tab(&connection, &mut host).await;
+
+        assert_eq!(connection.permission_modes(&claude).await, Err(Error::HostTooOld));
+        let launch = AgentLaunch::new(&tab, &claude).unwrap();
+        let chosen = launch.with_permission_mode(Some(PermissionMode::Plan)).unwrap();
+        assert!(matches!(connection.start_agent(&chosen).await, Err(Error::HostTooOld)));
+
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn permission_modes_this_version_does_not_know_are_left_out() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", &["launch_permission_modes"]).await;
+        let asking = tokio::spawn(async move { connection.permission_modes(&AgentKind::from("claude".to_owned())).await });
+        let asked = host.request().await;
+        host.reply(
+            json!({"type": "agent.launch_options.result", "request_id": asked["request_id"], "kind": "claude", "support": "unsupported",
+                          "models": [], "resume": {"model": false, "effort": false}, "effort_may_be_ignored": false,
+                          "permission_modes": ["plan", "later"], "default_permission_mode": "later"}),
+        )
+        .await;
+
+        let modes = asking.await.unwrap().unwrap().unwrap();
+        assert_eq!((modes.modes, modes.default), (vec![PermissionMode::Plan], None));
     }
 
     #[tokio::test(start_paused = true)]

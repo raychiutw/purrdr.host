@@ -350,6 +350,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "pane_terminal_close_codes",
             "sessions_list_all",
             "agent_launch_options",
+            "launch_permission_modes",
             "paired_device_details",
             "relay_mode",
             "relay_access",

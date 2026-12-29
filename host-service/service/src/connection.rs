@@ -126,6 +126,7 @@ const FEATURE_HOST_IDENTITY: &str = "host_identity";
 const FEATURE_SESSIONS_LIST_ALL: &str = "sessions_list_all";
 /// agent.launch_options 與 agent.start 的 model、effort(#413)。
 const FEATURE_AGENT_LAUNCH_OPTIONS: &str = "agent_launch_options";
+const FEATURE_LAUNCH_PERMISSION_MODES: &str = "launch_permission_modes";
 const FEATURE_PAIRED_DEVICE_DETAILS: &str = "paired_device_details";
 const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
@@ -2046,7 +2047,16 @@ impl SharedHandlers {
             }
             None => None,
         };
-        ServerMessage::AgentLaunchOptionsResult(crate::launch_options::reply(request.request_id, request.kind, launcher, options))
+        let environment = self.transcript_environment.clone();
+        let state_directory = self.files.state_directory.clone();
+        let permission_modes = blocking(move || crate::launch_options::permission_modes(launcher?, &environment, &state_directory)).await;
+        ServerMessage::AgentLaunchOptionsResult(crate::launch_options::reply(
+            request.request_id,
+            request.kind,
+            launcher,
+            options,
+            permission_modes,
+        ))
     }
 
     /// 過去的 session(在 blocking 執行緒讀檔):帶 cwd 列那個資料夾的,省略 cwd 列整台主機的(#412)。
@@ -3126,6 +3136,7 @@ impl SharedHandlers {
             FEATURE_PANE_TERMINAL_CLOSE_CODES.to_owned(),
             FEATURE_SESSIONS_LIST_ALL.to_owned(),
             FEATURE_AGENT_LAUNCH_OPTIONS.to_owned(),
+            FEATURE_LAUNCH_PERMISSION_MODES.to_owned(),
             FEATURE_PAIRED_DEVICE_DETAILS.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。

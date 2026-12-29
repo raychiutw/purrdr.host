@@ -46,6 +46,8 @@ pub enum Capability {
     Folders,
     /// 列出模型與推理強度,並在啟動 Agent 時指定。
     LaunchOptions,
+    /// 列出權限模式,並在啟動 Agent 時指定。
+    PermissionModes,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -78,6 +80,7 @@ impl Capability {
             Capability::AllSessions => Sign::Feature("sessions_list_all"),
             Capability::Folders => Sign::Since(0, 12, 0),
             Capability::LaunchOptions => Sign::Feature("agent_launch_options"),
+            Capability::PermissionModes => Sign::Feature("launch_permission_modes"),
         }
     }
 }

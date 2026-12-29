@@ -56,7 +56,7 @@ pub use credentials::{ConnectionMethod, Credentials};
 pub use error::Error;
 pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
-pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions};
+pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
 pub use message::{FileAction, Message, Part, Role};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
