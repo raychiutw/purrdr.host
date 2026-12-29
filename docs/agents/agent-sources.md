@@ -86,7 +86,7 @@
   - context:原生聊天讀 `agentSession.options` 與訂閱事件的 `contextUsage`(`orca/options.rs`,只認 `report`、`estimate`);終端機 Agent 由它自己的對話紀錄算,和 herdr 同一份算法(`conversation::facts_of`)。
   - 方案用量:來源以 `AgentUsage` 回報「對話用的是哪個登入」與「來源看到的用量」,要不要沿用本機讀法只在核心(`source_usage.rs`)決定:email 加組織識別(Claude,本機讀 `.claude.json` 的 `oauthAccount.organizationUuid`)或工作區帳號識別(Codex,`account/read` 的 `workspaceRouting.chatgptAccountId`)都相同,或 Agent 的設定資料夾就是本機讀法讀的那一個;任一邊拿不到就用來源的值,沒有就回空的 `periods`。跑在別台電腦的聊天一律不沿用本機讀法。
   - 查詢節流只記住判斷得出來的結果;暫時判斷不出(`may_change`、沒有資料、問不到)下一次請求就再問。
-  - 週期種類只有不到一天(`five_hour`)與約 7 天(`week`);Codex 的 30 天週期協定沒有對應種類,不回報(herdr 的讀法同一條規則)。
+  - 週期種類依長度:不到一天 `five_hour`、6–8 天 `week`、28–31 天 `month`,其他長度不回報;由短到長排序(herdr 的讀法同一條規則)。用量推播不帶週期種類,`month` 跨過門檻照樣通知。
   - Orca 管理的帳號一律不沿用本機讀法(email 相同也一樣)。Codex 終端機在 Orca 有管理帳號時分不出用哪一個,回報沒有。
   - Orca 回報的用量不發用量推播。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。

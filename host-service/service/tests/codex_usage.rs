@@ -459,16 +459,21 @@ async fn orca_thirty_day_usage(weekly: bool) -> Value {
     App::connect(&harness.service, CHAT).await.usage("codex", CHAT).await
 }
 
-async fn an_orca_thirty_day_window_is_not_reported_and_the_real_week_stays() {
+async fn an_orca_thirty_day_window_is_the_month_period_beside_the_real_week() {
+    let month = json!({ "kind": "month", "used_percentage": 7.0, "resets_at": "2030-01-02T03:04:05Z" });
     let both = orca_thirty_day_usage(true).await;
-    assert_eq!(both["periods"], json!([{ "kind": "week", "used_percentage": 8.0 }]), "{both}");
+    assert_eq!(both["periods"], json!([{ "kind": "week", "used_percentage": 8.0 }, month]), "{both}");
     let alone = orca_thirty_day_usage(false).await;
-    assert_eq!(alone["periods"], json!([]), "{alone}");
+    assert_eq!(alone["periods"], json!([month]), "{alone}");
 }
 
-async fn a_thirty_day_window_of_the_host_codex_is_not_the_weekly_period() {
+async fn a_thirty_day_window_of_the_host_codex_is_the_month_period_listed_last() {
     let reply = Harness::start("monthly").await.request().await;
-    assert_eq!(reply["periods"], json!([{"kind": "week", "used_percentage": 5.0}]), "{reply}");
+    assert_eq!(
+        reply["periods"],
+        json!([{"kind": "week", "used_percentage": 5.0}, {"kind": "month", "used_percentage": 70.0}]),
+        "{reply}"
+    );
 }
 
 async fn codex_terminal_usage(managed: Value, codex_home: &str) -> Value {
@@ -544,11 +549,11 @@ fn tests() -> Vec<TestCase> {
         ("a_codex_chat_on_another_computer_does_not_borrow_this_computers_login", || {
             Box::pin(a_codex_chat_on_another_computer_does_not_borrow_this_computers_login())
         }),
-        ("an_orca_thirty_day_window_is_not_reported_and_the_real_week_stays", || {
-            Box::pin(an_orca_thirty_day_window_is_not_reported_and_the_real_week_stays())
+        ("an_orca_thirty_day_window_is_the_month_period_beside_the_real_week", || {
+            Box::pin(an_orca_thirty_day_window_is_the_month_period_beside_the_real_week())
         }),
-        ("a_thirty_day_window_of_the_host_codex_is_not_the_weekly_period", || {
-            Box::pin(a_thirty_day_window_of_the_host_codex_is_not_the_weekly_period())
+        ("a_thirty_day_window_of_the_host_codex_is_the_month_period_listed_last", || {
+            Box::pin(a_thirty_day_window_of_the_host_codex_is_the_month_period_listed_last())
         }),
         ("a_codex_terminal_with_managed_accounts_reports_no_usage", || {
             Box::pin(a_codex_terminal_with_managed_accounts_reports_no_usage())

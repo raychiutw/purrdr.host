@@ -173,15 +173,26 @@ async fn result_for(lines: &mut Lines<BufReader<ChildStdout>>, id: i64) -> Resul
     Err(Ended)
 }
 
-/// 週期依長度分:不到一天是 5 小時的那個,約 7 天是每週;其他長度(例如 30 天)協定沒有對應的種類,不回報;
+/// 週期依長度分:不到一天是 5 小時的那個,約 7 天是每週,約 30 天是每月;其他長度協定沒有對應的種類,不回報;
 /// 沒說長度時看它放在哪一格。
 pub(crate) fn period_kind(minutes: Option<f64>, slot: PlanUsagePeriodKind) -> Option<PlanUsagePeriodKind> {
     match minutes {
         Some(minutes) if minutes < DAY_MINUTES => Some(PlanUsagePeriodKind::FiveHour),
         Some(minutes) if (6.0 * DAY_MINUTES..=8.0 * DAY_MINUTES).contains(&minutes) => Some(PlanUsagePeriodKind::Week),
+        Some(minutes) if (28.0 * DAY_MINUTES..=31.0 * DAY_MINUTES).contains(&minutes) => Some(PlanUsagePeriodKind::Month),
         Some(_) => None,
         None => Some(slot),
     }
+}
+
+/// 由短到長:5 小時、每週、每月。
+pub(crate) fn in_order(periods: &mut [PlanUsagePeriod]) {
+    periods.sort_by_key(|period| match period.kind {
+        PlanUsagePeriodKind::FiveHour => 0,
+        PlanUsagePeriodKind::Week => 1,
+        PlanUsagePeriodKind::Month => 2,
+        PlanUsagePeriodKind::Unrecognized => 3,
+    });
 }
 
 /// 多 bucket 時用 Codex 本身的(`codex`);primary／secondary 依週期長度對應 5 小時與每週(同 app 的 `planUsage`)。
@@ -210,6 +221,35 @@ fn periods(result: &Value) -> Option<Vec<PlanUsagePeriod>> {
             resets_at,
         });
     }
-    periods.sort_by_key(|period| period.kind != PlanUsagePeriodKind::FiveHour);
+    in_order(&mut periods);
     Some(periods)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_takes_its_kind_from_its_length_or_is_not_reported() {
+        const DAY: f64 = 24.0 * 60.0;
+        let slot = PlanUsagePeriodKind::Week;
+        let cases = [
+            (Some(300.0), Some("five_hour")),
+            (Some(DAY - 1.0), Some("five_hour")),
+            (Some(DAY), None),
+            (Some(6.0 * DAY - 1.0), None),
+            (Some(6.0 * DAY), Some("week")),
+            (Some(8.0 * DAY), Some("week")),
+            (Some(8.0 * DAY + 1.0), None),
+            (Some(28.0 * DAY - 1.0), None),
+            (Some(28.0 * DAY), Some("month")),
+            (Some(31.0 * DAY), Some("month")),
+            (Some(31.0 * DAY + 1.0), None),
+            (None, Some("week")),
+        ];
+        for (minutes, expected) in cases {
+            let kind = period_kind(minutes, slot).map(|kind| serde_json::to_value(kind).unwrap());
+            assert_eq!(kind, expected.map(Value::from), "{minutes:?}");
+        }
+    }
 }

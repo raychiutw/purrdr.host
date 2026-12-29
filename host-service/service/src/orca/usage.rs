@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::calls::{CallFailure, OrcaCalls};
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{HostLogin, ReportedUsage, SessionUsage, SourceFailure};
-use crate::codex_usage::period_kind;
+use crate::codex_usage::{in_order, period_kind};
 use crate::protocol::{PlanUsagePeriod, PlanUsagePeriodKind};
 
 /// Orca 端讀一次帳號用量最多 40 秒(它要問供應商)。
@@ -149,13 +149,14 @@ fn reported(limits: &Value, email: Option<String>, workspace: Option<String>) ->
             let window = &limits[key];
             let used = window["usedPercent"].as_f64().filter(|used| used.is_finite())?;
             Some(PlanUsagePeriod {
-                // Codex 的月方案也放在 `session`,協定沒有對應的種類,不回報。
+                // Codex 的月方案也放在 `session`,由長度決定種類。
                 kind: period_kind(window["windowMinutes"].as_f64(), slot)?,
                 used_percentage: used.clamp(0.0, 100.0),
                 resets_at: time(&window["resetsAt"]),
             })
         })
         .collect();
+    in_order(&mut periods);
     periods.dedup_by_key(|period| period.kind);
     if periods.is_empty() {
         return None;

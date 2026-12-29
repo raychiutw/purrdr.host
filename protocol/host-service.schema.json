@@ -4628,9 +4628,9 @@
       "required": ["kind", "used_percentage"]
     },
     "PlanUsagePeriodKind": {
-      "description": "週期種類：週期長度不到一天是 five_hour,約 7 天是 week,其他長度(例如 Codex 的 30 天)沒有對應種類、不回報(Codex 沒回長度時，primary 是 five_hour、secondary 是 week)。",
+      "description": "週期種類：週期長度不到一天是 five_hour,約 7 天(6–8 天)是 week,約 30 天(28–31 天)是 month,其他長度沒有對應種類、不回報(Codex 沒回長度時，primary 是 five_hour、secondary 是 week)。",
       "type": "string",
-      "enum": ["five_hour", "week"]
+      "enum": ["five_hour", "week", "month"]
     },
     "FileUploadStart": {
       "description": "上傳圖片或檔案(raychiutw/purrdr.host#16):開始一次分塊上傳。主機服務在系統暫存目錄底下的上傳資料夾(x-upload-folder)建暫存檔，檔名由主機服務產生(不採用 app 給的名稱),超過 7 天的上傳檔定期刪除。size 超過 x-maximum-file-size 回 upload_too_large。中繼資料剝除在 app 端做，主機服務不解析內容。",
