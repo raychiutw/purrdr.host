@@ -169,6 +169,7 @@ fn new_error_codes_become_codes_a_pre_0_56_app_knows() {
     let message = ServerMessage::ErrorMessage(ErrorMessage {
         herdr_state: None,
         may_have_reached_herdr: None,
+        code_attempts_exceeded: None,
         request_id: Some("r1".to_owned()),
         code: ErrorCode::DeviceApprovalClosed,
         message: "x".to_owned(),

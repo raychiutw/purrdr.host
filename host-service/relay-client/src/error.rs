@@ -158,6 +158,8 @@ pub enum Error {
     NotAFile,
     /// 查詢之後檔案被改過;重新查詢再讀。
     FileChanged,
+    /// 要清除的是這台裝置自己;什麼都沒做,要移除就用 [`Connection::revoke`](crate::Connection::revoke)。
+    ThisDevice,
     /// 註記已經換成別的,已經在別處處理掉,或不能這樣處理;什麼都沒改,重新讀取。
     NoteGone,
     /// Claude Code 外掛同時在改註記,或主機寫不進外掛的檔案;可以再試。
@@ -393,6 +395,7 @@ impl std::fmt::Display for Error {
             Error::FileUnreadable => "The host cannot read this file; check its permissions there.",
             Error::NotAFile => "This path is a folder or something else that cannot be read as a file.",
             Error::FileChanged => "This file changed while it was being read; open it again.",
+            Error::ThisDevice => "This is the device you are using, so nothing was done; remove the host here instead.",
             Error::NoteGone => "This note changed or was already handled on the host, so nothing was changed.",
             Error::NotesChanged => "Claude Code was updating the notes at the same time, or the host could not write them; try again.",
             Error::NotesUnreadable => "The notes file on the host is damaged, so Purrdr left it alone.",

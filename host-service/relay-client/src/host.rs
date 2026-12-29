@@ -61,8 +61,8 @@ pub(crate) struct Request {
 #[derive(Clone)]
 pub(crate) struct Subscription {
     pub(crate) pushes: mpsc::Sender<ServerMessage>,
-    /// 不要了時送給主機的訊息。
-    pub(crate) close: String,
+    /// 不要了時送給主機的訊息;協定沒有這種訊息的訂閱是空的,之後送來的不理會。
+    pub(crate) close: Option<String>,
 }
 
 /// 給一個訂閱、不等回應的訊息;主機不記得那個訂閱時就不送了。
@@ -218,14 +218,17 @@ impl Host {
     }
 
     /// 開一個訂閱,回主機的回應與之後的推送。`open` 與 `close` 收到請求編號與訂閱編號。
-    pub(crate) async fn open(
+    pub(crate) async fn open<C: Into<Option<ClientMessage>>>(
         &self,
         open: impl FnOnce(String, String) -> ClientMessage,
-        close: impl FnOnce(String, String) -> ClientMessage,
+        close: impl FnOnce(String, String) -> C,
     ) -> Result<(ServerMessage, Stream), Error> {
         let id = self.take_id();
-        let close = close(self.take_id().to_string(), id.to_string());
-        let close = serde_json::to_string(&close).map_err(|_| Error::ConnectionFailed)?;
+        let close: Option<ClientMessage> = close(self.take_id().to_string(), id.to_string()).into();
+        let close = close
+            .map(|close| serde_json::to_string(&close))
+            .transpose()
+            .map_err(|_| Error::ConnectionFailed)?;
         let (sender, pushes) = mpsc::channel(PUSHES);
         let stream = Stream {
             id,

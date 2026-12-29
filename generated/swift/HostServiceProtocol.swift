@@ -11371,7 +11371,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 核准或拒絕一筆待核准的新裝置(0.58.0 起,#205)。寫入類:唯讀裝置回 read_only_device(也記稽核 write)。核准(approve 為 true)必須帶 verification_code:使用者在核准裝置上輸入的、新裝置畫面顯示的 6 位數(主機服務不把驗證碼送給核准裝置)，主機以定時比對核對，不符回 device_approval_code_mismatch、不核准、請求仍在等;同一筆累計猜錯 5 次，這筆作廢(視同被拒絕:推 device_approval.closed outcome denied、新裝置查到 denied、記稽核 code_attempts_exceeded)，之後再答回 device_approval_closed;拒絕不需要驗證碼。approval_id 不認得、已結束或已作廢回 device_approval_closed。核准／拒絕立即生效，並記稽核紀錄 device_approval(誰核准的、結果)。
+    /// 核准或拒絕一筆待核准的新裝置(0.58.0 起,#205)。寫入類:唯讀裝置回 read_only_device(也記稽核 write)。核准(approve 為 true)必須帶 verification_code:使用者在核准裝置上輸入的、新裝置畫面顯示的 6 位數(主機服務不把驗證碼送給核准裝置)，主機以定時比對核對，不符回 device_approval_code_mismatch、不核准、請求仍在等;同一筆累計猜錯 5 次，這筆作廢(視同被拒絕:推 device_approval.closed outcome denied、新裝置查到 denied、記稽核 code_attempts_exceeded;這一次就回 device_approval_closed 並帶 code_attempts_exceeded)，之後再答回 device_approval_closed;拒絕不需要驗證碼。approval_id 不認得、已結束或已作廢回 device_approval_closed。核准／拒絕立即生效，並記稽核紀錄 device_approval(誰核准的、結果)。
     public struct DeviceApprovalAnswer: Codable, Sendable, Equatable {
         public var requestId: String
         public var approvalId: String
@@ -11672,16 +11672,19 @@ extension HostServiceProtocol {
         public var herdrState: HerdrReadiness?
         /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼拒絕了這個改變(herdr_code),或與 herdr 無關的錯誤。
         public var mayHaveReachedHerdr: Bool?
+        /// code 是 device_approval_closed 時,true 是這次的驗證碼不對而且錯滿 5 次,這筆因此作廢。省略是別的原因已經結束,或主機較舊而沒有說。
+        public var codeAttemptsExceeded: Bool?
         /// code 是 protocol_version_unsupported 時，主機服務支援的協定版本。
         public var supportedProtocolVersions: [Int]?
 
-        public init(requestId: String? = nil, code: ErrorCode, message: String, herdrCode: String? = nil, herdrState: HerdrReadiness? = nil, mayHaveReachedHerdr: Bool? = nil, supportedProtocolVersions: [Int]? = nil) {
+        public init(requestId: String? = nil, code: ErrorCode, message: String, herdrCode: String? = nil, herdrState: HerdrReadiness? = nil, mayHaveReachedHerdr: Bool? = nil, codeAttemptsExceeded: Bool? = nil, supportedProtocolVersions: [Int]? = nil) {
             self.requestId = requestId
             self.code = code
             self.message = message
             self.herdrCode = herdrCode
             self.herdrState = herdrState
             self.mayHaveReachedHerdr = mayHaveReachedHerdr
+            self.codeAttemptsExceeded = codeAttemptsExceeded
             self.supportedProtocolVersions = supportedProtocolVersions
         }
 
@@ -11692,6 +11695,7 @@ extension HostServiceProtocol {
             case herdrCode = "herdr_code"
             case herdrState = "herdr_state"
             case mayHaveReachedHerdr = "may_have_reached_herdr"
+            case codeAttemptsExceeded = "code_attempts_exceeded"
             case supportedProtocolVersions = "supported_protocol_versions"
         }
     }

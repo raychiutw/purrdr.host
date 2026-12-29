@@ -86,6 +86,12 @@ pub enum Capability {
     NoteActions,
     /// 查看、啟用與停用 Agent。
     AgentActivation,
+    /// 列出與清除已配對裝置。
+    PairedDevices,
+    /// 裝置清單有最後連線的時間與配對方式。
+    DeviceDetails,
+    /// 收到並核准新裝置。
+    NewDevices,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -138,6 +144,9 @@ impl Capability {
             Capability::Notes => Sign::Since(0, 22, 0),
             Capability::NoteActions => Sign::Feature("you_should_know_actions"),
             Capability::AgentActivation => Sign::Feature("agent_activation"),
+            Capability::PairedDevices => Sign::Since(0, 6, 1),
+            Capability::DeviceDetails => Sign::Feature("paired_device_details"),
+            Capability::NewDevices => Sign::Feature("device_approval"),
         }
     }
 }

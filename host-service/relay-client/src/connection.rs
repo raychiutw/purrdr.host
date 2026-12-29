@@ -20,6 +20,7 @@ use crate::changes::{self, Changes, Diffs, FileDiff};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
+use crate::devices::{self, PairedDevice};
 use crate::error::Error;
 use crate::files::{self, HostFile};
 use crate::folders::{self, FolderListing};
@@ -27,6 +28,7 @@ use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
 use crate::message::{OutputId, WorkflowId};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
+use crate::new_devices::{self, NewDeviceAnswer, NewDeviceId, NewDevices};
 use crate::notes::{self, Note, NoteAction};
 use crate::other_sources::{self, OtherChat, OtherChatUpdates, OtherChats};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
@@ -327,6 +329,31 @@ impl Connection {
     /// 讀取查詢到的檔案的內容,每讀完一塊以已經讀了幾 bytes 呼叫 `progress`。查詢之後檔案被改過就是 [`Error::FileChanged`],不會拼出兩個版本。可以取消。
     pub async fn read_file(&self, file: &HostFile, progress: impl FnMut(u64)) -> Result<Vec<u8>, Error> {
         files::read(&self.host, file, progress).await
+    }
+
+    /// 主機上已配對裝置,依配對先後;還在等核准的不在裡面。
+    pub async fn paired_devices(&self) -> Result<Vec<PairedDevice>, Error> {
+        devices::list(&self.host).await
+    }
+
+    /// 清除一台已配對裝置,它之後連不上這台主機。已經不在主機上也是成功;是這台裝置自己時回 [`Error::ThisDevice`],什麼都不做。
+    pub async fn remove_device(&self, device: &PairedDevice) -> Result<(), Error> {
+        devices::remove(&self.host, device).await
+    }
+
+    /// 持續收到等著核准的新裝置。唯讀裝置收不到,是 [`Error::ReadOnly`]。主機到連線結束才停止訂閱,所以一條連線開一個就好。
+    pub fn new_devices(&self) -> NewDevices {
+        NewDevices::start(self.host.clone())
+    }
+
+    /// 核准新裝置;`code` 是使用者照新裝置畫面輸入的 6 位數驗證碼,由主機核對。只送一次。
+    pub async fn approve_new_device(&self, id: &NewDeviceId, code: &str) -> Result<NewDeviceAnswer, Error> {
+        new_devices::answer(&self.host, id, Some(code)).await
+    }
+
+    /// 拒絕新裝置。只送一次。
+    pub async fn deny_new_device(&self, id: &NewDeviceId) -> Result<NewDeviceAnswer, Error> {
+        new_devices::answer(&self.host, id, None).await
     }
 
     /// 每種 Agent 在主機上啟用了沒有,照主機的順序。
@@ -664,8 +691,8 @@ impl Exchange {
     /// 不要這個訂閱了:送完給它的訊息,再請主機停止。
     async fn leave(&mut self, id: u64, link: &mut Link) -> Result<(), Loss> {
         self.pass_on(link).await?;
-        match self.streams.remove(&id) {
-            Some(stream) => link.send(stream.close).await,
+        match self.streams.remove(&id).and_then(|stream| stream.close) {
+            Some(close) => link.send(close).await,
             None => Ok(()),
         }
     }
@@ -714,7 +741,8 @@ mod tests {
     use crate::credentials::{Access, Credentials, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
     use crate::{
-        AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, PermissionMode, RequestChange, RequestContent, SwitchOutcome,
+        AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, LastConnected, NewDeviceChange, NewDeviceEnd, PermissionMode,
+        RequestChange, RequestContent, SwitchOutcome,
     };
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
@@ -1360,6 +1388,82 @@ mod tests {
         assert_eq!(usage.limits.len(), 1, "不認得的週期不猜");
         assert_eq!((usage.limits[0].period, usage.limits[0].used_percentage), (crate::UsagePeriod::Month, 2.5));
         assert_eq!(usage.account, None, "沒有 email 認不出是誰的方案");
+    }
+
+    fn new_device(id: &str) -> Value {
+        json!({"approval_id": id, "device_name": "新手機", "read_only": false, "requested_at": "2026-12-30T00:00:00Z", "expires_at": "2026-12-30T00:10:00Z"})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_device_is_told_once_and_why_it_ended_is_told_apart() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["device_approval"]).await;
+        let mut devices = connection.new_devices();
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "device_approvals.subscribe");
+        let stream = &asked["stream_id"];
+        host.reply(json!({"type": "device_approvals.subscribe.result", "request_id": asked["request_id"], "stream_id": stream, "pending": [new_device("a")]}))
+            .await;
+        for id in ["a", "b", "b"] {
+            host.reply(json!({"type": "device_approval.opened", "stream_id": stream, "approval": new_device(id)}))
+                .await;
+        }
+        for (id, outcome) in [("a", "expired"), ("a", "denied"), ("b", "denied"), ("c", "approved"), ("d", "later")] {
+            host.reply(json!({"type": "device_approval.closed", "stream_id": stream, "approval_id": id, "outcome": outcome}))
+                .await;
+        }
+
+        let Some(Ok(NewDeviceChange::All(waiting))) = soon(devices.next()).await else {
+            panic!("先給全部")
+        };
+        assert_eq!(waiting.len(), 1);
+        assert!(matches!(soon(devices.next()).await, Some(Ok(NewDeviceChange::Waiting(device))) if device.id != waiting[0].id));
+        let mut reasons = Vec::new();
+        for _ in 0..4 {
+            let Some(Ok(NewDeviceChange::Ended { id, reason })) = soon(devices.next()).await else {
+                panic!("同一台不再給一次")
+            };
+            assert_eq!(id == waiting[0].id, reasons.is_empty());
+            reasons.push(reason);
+        }
+        assert_eq!(
+            reasons,
+            [NewDeviceEnd::Expired, NewDeviceEnd::Denied, NewDeviceEnd::Approved, NewDeviceEnd::Unrecognized]
+        );
+
+        let interrupted = async {
+            let asked = host.request().await;
+            assert_eq!(
+                (&asked["type"], &asked["verification_code"]),
+                (&json!("device_approval.answer"), &json!("123456"))
+            );
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "request_interrupted", "message": "x"}))
+                .await;
+        };
+        let (answered, ()) = tokio::join!(connection.approve_new_device(&waiting[0].id, "123456"), interrupted);
+        assert_eq!(answered, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_an_old_host_does_not_tell_about_devices_is_unknown_and_it_is_not_asked_to_approve_any() {
+        let (_relay, connection, mut host) = connected_to("0.6.0").await;
+        assert_eq!(connection.paired_devices().await, Err(Error::HostTooOld));
+        assert_eq!(soon(connection.new_devices().next()).await, Some(Err(Error::HostTooOld)));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected().await;
+        let answering = async {
+            let asked = host.request().await;
+            let devices = json!([{"device_id": "d", "name": "手機", "read_only": false, "paired_at": "2026-01-01T00:00:00Z", "current": false}]);
+            host.reply(json!({"type": "devices.list.result", "request_id": asked["request_id"], "devices": devices}))
+                .await;
+        };
+        let (listed, ()) = tokio::join!(connection.paired_devices(), answering);
+        let device = listed.unwrap().remove(0);
+        assert_eq!(
+            (device.last_connected, device.connected_by, device.paired_by),
+            (LastConnected::Unknown, None, None)
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -18,10 +18,11 @@ use tokio::time::Instant;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::connection::error;
 use crate::device_store::{AnswerFailure, Approval, ApprovalDecision, Device, DeviceStore};
+use crate::files_api::error_message;
 use crate::http::blocking;
 use crate::protocol::{
     DeviceApprovalAnswer, DeviceApprovalAnswerResult, DeviceApprovalClosed, DeviceApprovalOpened, DeviceApprovalRequest, DeviceApprovalStatus,
-    DeviceApprovalsSubscribe, DeviceApprovalsSubscribeResult, ErrorCode, ServerMessage,
+    DeviceApprovalsSubscribe, DeviceApprovalsSubscribeResult, ErrorCode, ErrorMessage, ServerMessage,
 };
 use crate::push_delivery;
 use crate::subscription_queue::SubscriptionQueues;
@@ -482,11 +483,14 @@ impl ApprovalHub {
                     now,
                 );
                 self.cancelled(&request.approval_id);
-                error(
-                    Some(request.request_id),
-                    ErrorCode::DeviceApprovalClosed,
-                    "too many wrong verification codes; this approval was cancelled",
-                )
+                ServerMessage::ErrorMessage(ErrorMessage {
+                    code_attempts_exceeded: Some(true),
+                    ..error_message(
+                        Some(request.request_id),
+                        ErrorCode::DeviceApprovalClosed,
+                        "too many wrong verification codes; this approval was cancelled",
+                    )
+                })
             }
             Err(AnswerFailure::Storage(_)) => error(
                 Some(request.request_id),

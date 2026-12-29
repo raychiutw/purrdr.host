@@ -147,6 +147,7 @@ mod relay_client_agent_activation;
 mod relay_client_background;
 mod relay_client_changes;
 mod relay_client_controls;
+mod relay_client_devices;
 mod relay_client_files;
 mod relay_client_folders;
 mod relay_client_https;
