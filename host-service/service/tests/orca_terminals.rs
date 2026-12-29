@@ -512,17 +512,39 @@ async fn a_restore_that_keeps_failing_is_kept_for_the_next_connection() {
 
 #[tokio::test]
 async fn an_incomplete_terminal_list_does_not_forget_the_size_to_restore() {
-    let mut orca = orca_with_a_terminal().await;
-    let (service, _client, _screen) = fitted(&orca).await;
+    let orca = orca_with_a_terminal().await;
+    let (service, mut client, _screen) = fitted(&orca).await;
 
-    orca.stop().await;
     orca.truncate_terminal_list(true);
-    let listed = orca.requests("terminal.list").len();
-    orca.listen().await;
-    wait_until(|| orca.requests("terminal.list").len() >= listed + 2, "重新連上後查清單").await;
+    close(&mut client, "t").await;
+    // 等的是這個終端機自己的還原做完。
     service.service.restore_terminals().await;
 
     assert!(saved_record(&service).contains(PANE_KEY));
+    assert_eq!(orca.requests("terminal.setDisplayMode"), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn a_phone_that_fails_to_open_as_the_last_one_leaves_still_restores_the_size() {
+    let orca = orca_with_a_terminal().await;
+    let (service, mut client, _screen) = fitted(&orca).await;
+
+    orca.hold_next_reply("terminal.subscribe");
+    close(&mut client, "t").await;
+    wait_until(|| orca.requests("terminal.subscribe").len() == 2, "離開後看一眼").await;
+    let listed = orca.requests("terminal.list").len();
+    orca.refuse_once("terminal.list");
+    orca.hold_next_reply("terminal.list");
+    open(&mut client, "again").await;
+    wait_until(|| orca.requests("terminal.list").len() > listed, "新的手機查清單").await;
+    // 前一支看完時新的手機還在開,留給它。
+    orca.release_held("terminal.subscribe");
+    wait_until(|| orca.terminal_viewers(PANE_KEY) == (0, 0), "放開唯讀訂閱").await;
+    orca.release_held("terminal.list");
+    service.service.restore_terminals().await;
+
+    assert_eq!(orca.terminal_size(PANE_KEY), (40, 6));
+    assert!(!saved_record(&service).contains(PANE_KEY));
 }
 
 #[tokio::test]

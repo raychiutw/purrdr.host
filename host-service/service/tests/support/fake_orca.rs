@@ -797,7 +797,8 @@ struct Shared {
     /// 這個方法的回覆先扣著(效果照常發生),`release` 之後才送出。
     held_method: Mutex<Option<&'static str>>,
     held_once: Mutex<Option<&'static str>>,
-    released: tokio::sync::watch::Sender<()>,
+    /// 要放出哪個方法的回覆;`None` 是全部。
+    released: tokio::sync::watch::Sender<Option<&'static str>>,
     truncates_terminal_list: Mutex<bool>,
 }
 
@@ -823,7 +824,7 @@ impl FakeOrca {
                 refused_once: Mutex::new(None),
                 held_method: Mutex::new(None),
                 held_once: Mutex::new(None),
-                released: tokio::sync::watch::channel(()).0,
+                released: tokio::sync::watch::channel(None).0,
                 truncates_terminal_list: Mutex::new(false),
                 dials: Mutex::default(),
                 received: Mutex::default(),
@@ -1257,17 +1258,22 @@ impl FakeOrca {
 
     /// 放出扣著的回覆,之後的照樣扣。
     pub fn release_held_replies(&self) {
-        self.shared.released.send_replace(());
+        self.shared.released.send_replace(None);
     }
 
     /// 快照之後的終端機變化(`Resized` 等)先不送給任何訂閱。
+    /// 只放出這個方法扣著的回覆。
+    pub fn release_held(&self, method: &'static str) {
+        self.shared.released.send_replace(Some(method));
+    }
+
     pub fn hold_terminal_events(&self) {
         self.change_chats(|chats| chats.holds_terminal_events = true);
     }
 
     pub fn release_replies(&self) {
         *self.shared.held_method.lock().unwrap() = None;
-        self.shared.released.send_replace(());
+        self.shared.released.send_replace(None);
     }
 
     /// `terminal.list` 只回一部分(`truncated`)。
@@ -1733,14 +1739,20 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
     };
     let mut chats_changed = shared.chats_changed.subscribe();
     let mut released = shared.released.subscribe();
-    let mut held: Vec<Value> = Vec::new();
+    let mut held: Vec<(String, Value)> = Vec::new();
     loop {
         let message = tokio::select! {
             message = socket.next() => message?.ok()?,
             () = shared.revoked.notified() => return None,
             _ = released.changed() => {
-                for reply in held.drain(..) {
+                let wanted = *released.borrow_and_update();
+                let (now, kept): (Vec<_>, Vec<_>) = held.drain(..).partition(|(method, _)| wanted.is_none_or(|wanted| wanted == method));
+                held = kept;
+                for (method, reply) in now {
                     socket.send(Message::text(channel.seal(&reply.to_string()))).await.ok()?;
+                    if method == "terminal.subscribe" {
+                        chats_changed.mark_changed();
+                    }
                 }
                 continue;
             }
@@ -1787,7 +1799,7 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
         };
         let is_held_once = shared.held_once.lock().unwrap().take_if(|held| *held == method).is_some();
         if is_held_once || *shared.held_method.lock().unwrap() == Some(method) {
-            held.push(reply);
+            held.push((method.to_owned(), reply));
             continue;
         }
         socket.send(Message::text(channel.seal(&reply.to_string()))).await.ok()?;

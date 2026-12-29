@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ pub(super) type Size = (usize, usize);
 
 /// 紀錄最多記幾個要過的尺寸。
 const MAXIMUM_SIZES: usize = 16;
+static NEXT_ASK: AtomicU64 = AtomicU64::new(1);
 /// 寫檔失敗後、再試之前等多久;只有 Windows 的檔案占用需要等。
 const PAUSE: Duration = Duration::from_millis(if cfg!(windows) { 50 } else { 0 });
 
@@ -37,7 +39,7 @@ pub(super) struct Debt {
     unconfirmed: Option<Size>,
     /// 我們叫 Orca 停在 desktop 模式,還沒改回 auto。
     pinned: bool,
-    /// 這次執行裡要過幾次尺寸;還原做完時用來分辨途中有沒有新的手機。
+    /// 最後一次要尺寸的序號,整個執行期間不重複;還原做完時用來分辨途中有沒有新的手機。
     #[serde(skip)]
     asks: u64,
 }
@@ -80,7 +82,7 @@ impl Debt {
             self.sizes.push(size);
         }
         self.unconfirmed = Some(size);
-        self.asks += 1;
+        self.asks = NEXT_ASK.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn asks(&self) -> u64 {
@@ -377,6 +379,20 @@ mod tests {
         Fitted::load(path.clone(), log).change("pane", |debt| debt.ask(PHONE));
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+    }
+
+    #[test]
+    fn a_record_made_again_is_told_apart_from_the_one_before_it() {
+        let state = tempfile::tempdir().unwrap();
+        let fitted = Fitted::load(state.path().join("record.json"), ServiceLog::under(state.path()));
+        let ask = || {
+            fitted.change("pane", |debt| debt.ask(PHONE));
+            fitted.debt("pane").unwrap().asks()
+        };
+        let first = ask();
+        fitted.remove("pane");
+
+        assert_ne!(ask(), first);
     }
 
     #[test]

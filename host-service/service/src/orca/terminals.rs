@@ -229,7 +229,15 @@ async fn follow(
             }
             end
         }
-        Err(end) => end,
+        Err(end) => {
+            // 先結束畫面,不然這個訂閱會被當成還有人在看。
+            screen.end(end);
+            // 前一支手機離開時可能看到這個訂閱而沒有還原。
+            if access == TerminalAccess::Control {
+                terminals.settle(&calls, &pane_key).await;
+            }
+            end
+        }
     };
     screen.end(end);
     writes.close();
@@ -263,8 +271,7 @@ impl Fit<'_> {
                 };
                 let size = wanted.borrow_and_update().map(clamped);
                 match size {
-                    Some(size) if is_claim => self.resize(size, true).await,
-                    Some(size) => self.resize(size, false).await,
+                    Some(size) => self.resize(size, is_claim).await,
                     // 全部離開時留給訂閱結束時的 `settle`;還有人(不帶格數)在用才在這裡換回電腦尺寸。
                     None if screen.has_seats() => self.restore().await,
                     None => {}
