@@ -1,4 +1,4 @@
-use crate::protocol::{ClientMessage, ErrorCode, ServerMessage};
+use crate::protocol::{AgentStopTarget, ClientMessage, ErrorCode, ServerMessage};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct MessageTraits<'a> {
@@ -67,6 +67,8 @@ pub(crate) enum PaneTurn<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Retry<'a> {
     Runs,
+    /// 同 `Runs`,但開始之後斷線也做完:停在半途會把打開的畫面留在使用者的終端機上。
+    RunsToTheEnd,
     /// 帶 idempotency_key 的請求(agent.prompt、agent.start)的 request_id 與識別碼。
     Once {
         request_id: &'a str,
@@ -80,7 +82,7 @@ impl<'a> MessageTraits<'a> {
         use Hello::{NotRequired, Required};
         use Lane::{Concurrent, Handshake, Ordered, Terminal};
         use ReadCost::{Heavy, Light};
-        use Retry::{Once, Runs};
+        use Retry::{Once, Runs, RunsToTheEnd};
         use WithoutHerdr::{Handled, Unavailable};
         use WriteAudit::{Every, RefusedOnly};
 
@@ -122,7 +124,10 @@ impl<'a> MessageTraits<'a> {
             M::PaneSendKeys(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
             M::PaneSendText(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
             M::AgentControlsSwitch(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
-            M::AgentStop(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
+            M::AgentStop(request) => {
+                let retry = if request.target == AgentStopTarget::Agent { RunsToTheEnd } else { Runs };
+                (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), retry))
+            }
             M::AgentPrompt(request) => {
                 let retry = Once {
                     request_id: &request.request_id,
@@ -145,7 +150,7 @@ impl<'a> MessageTraits<'a> {
                 Concurrent(Light, PaneTurn::Permission(&request.agent_request_id), Runs),
             ),
 
-            M::GitStatus(_) | M::GitDiff(_) | M::AgentControls(_) | M::PaneScreenState(_) => {
+            M::GitStatus(_) | M::GitDiff(_) | M::AgentControls(_) | M::AgentBackground(_) | M::PaneScreenState(_) => {
                 (Required, Unavailable, Every, Concurrent(Heavy, PaneTurn::None, Runs))
             }
             M::SessionsList(_)
@@ -277,6 +282,7 @@ impl<'a> PaneScope<'a> {
             M::PaneTerminalOpen(request) => PaneScope::AnySource(&request.target),
             M::PaneTerminalReplay(request) => PaneScope::AnySource(&request.target),
             M::AgentControls(request) => PaneScope::AnySource(&request.pane_id),
+            M::AgentBackground(request) => PaneScope::AnySource(&request.pane_id),
             M::AgentControlsSwitch(request) => PaneScope::AnySource(&request.pane_id),
             M::AgentStart(request) => herdr_only(&request.pane_id),
             M::UsageClaude(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
@@ -472,7 +478,7 @@ mod tests {
                     }
                 };
                 let idempotent = match retry {
-                    Retry::Runs => false,
+                    Retry::Runs | Retry::RunsToTheEnd => false,
                     Retry::Once { request_id, idempotency_key } => {
                         assert_eq!(example["request_id"], request_id);
                         assert_eq!(example["idempotency_key"].as_str(), idempotency_key);

@@ -1,0 +1,45 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   ~/Projects/demo
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+❯ In one message start 2 background subagents (Agent tool, general-purpose, run_in_background true; each prompt: run
+  bash 'sleep 600' in the foreground with timeout 600000 then reply done), descriptions 'Review sign-in flow' and
+  'Check links', and also start one background Bash 'sleep 500' (run_in_background true). Then run bash 'sleep 240' in
+  the foreground with timeout 300000.
+
+⏺ 2 background agents launched (↓ to manage)
+   ├ Review sign-in flow
+   └ Check links
+
+⏺ Bash(sleep 500)
+  ⎿  Running in the background (↓ to manage)
+
+⏺ Bash(sleep 240)
+  ⎿  Running… (49s · timeout 5m)
+     (ctrl+b to run in background)
+
+· Calculating… (1m 3s · ↓ 750 tokens)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on · 2 background tasks · esc to interrupt · ← 1 agent · ↓ to resume subagent
+
+  ⏺ main
+  ◯ general-purpose  Sleeping for 600 seconds                                           stopped · 52s · ↓ 23.5k tokens
+  ◯ general-purpose  Sleeping 600 seconds                                                         58s · ↓ 23.5k tokens
+
+
+
+
+
+
+
+
+
+
+
+
+

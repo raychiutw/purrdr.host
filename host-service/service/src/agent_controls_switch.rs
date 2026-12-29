@@ -42,7 +42,7 @@ const MAXIMUM_SWITCH_ATTEMPTS: usize = 6;
 /// Antigravity 的畫面可能還沒重畫:讀到的模式沒變時最多再讀幾次才再按。
 const STALE_REREADS: usize = 2;
 /// 等面板、確認訊息出現時最多讀幾次(每次之間 `pause`)。
-const WAIT_ATTEMPTS: usize = 8;
+pub(crate) const WAIT_ATTEMPTS: usize = 8;
 /// 模型名稱的長度上限(畫面上的名稱都短;更長的一定不是模型)。
 const MAXIMUM_MODEL_LENGTH: usize = 80;
 
@@ -501,7 +501,7 @@ fn new_last<T: Clone + PartialEq>(outputs: Vec<T>, baseline: &[T]) -> Option<T> 
 }
 
 /// 反覆讀畫面直到 `found` 認得(最多 `WAIT_ATTEMPTS` 次,之間 `pause`);沒讀到畫面或認不得回 `None`。
-async fn wait_for<T>(pane: &mut impl Pane, found: impl Fn(&str) -> Option<T>) -> Option<T> {
+pub(crate) async fn wait_for<T>(pane: &mut impl Pane, found: impl Fn(&str) -> Option<T>) -> Option<T> {
     for attempt in 0..WAIT_ATTEMPTS {
         if attempt > 0 {
             pane.pause().await;
@@ -526,7 +526,7 @@ async fn composer_content(pane: &mut impl Pane) -> Option<Vec<String>> {
 ///
 /// **使用者的草稿絕不可被送出或弄髒**:打字前整個輸入框必須是空的(暗色提示不算),否則一個鍵都不送;打字後整個輸入框
 /// 只有這個指令才按 Enter。期間使用者打了字時,只在自己打的字是結尾時刪掉它;分不出來就留著、不按 Enter,回 `input_not_empty`。
-async fn send_command(pane: &mut impl Pane, command: &str) -> Result<(), Report> {
+pub(crate) async fn send_command(pane: &mut impl Pane, command: &str) -> Result<(), Report> {
     let unreadable = || Report::not_applied(AgentSwitchReason::ScreenUnreadable);
     let not_empty = || Report::not_applied(AgentSwitchReason::InputNotEmpty);
     let not_reached = || Report::not_applied(AgentSwitchReason::NotReached);

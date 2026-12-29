@@ -1,0 +1,45 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   ~/Projects/demo
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+❯ Start 5 background subagents in one message (Agent tool, general-purpose, run_in_background true; each prompt: run
+  the bash command sleep 600 in the foreground with timeout 600000, then reply done). Descriptions: 'Review sign-in
+  flow', 'Review sign-in tests', 'Check links', 'Check links', 'Collect every place in the project that mentions the
+  old name'. Then say OK.
+
+⏺ 5 background agents launched (↓ to manage)
+   ├ Review sign-in flow
+   ├ Review sign-in tests
+   ├ Check links
+   ├ Check links
+   └ Collect every place in the project that mentions the old name
+
+⏺ OK
+
+  All five background agents are running: "Review sign-in flow", "Review sign-in tests", "Check links" (two), and
+  "Collect every place in the project that mentions the old name". Each is running sleep 600 and will reply "done" when
+  it finishes. I'll be notified as each one completes.
+
+✻ Waiting for 5 background agents to finish
+
+⏺ Agent "Review sign-in tests" was stopped by user
+
+⏺ The "Review sign-in tests" agent was stopped, and its status shows as killed. I didn't stop it, and the notification
+  doesn't say who did. The other four agents are still running, and I'll report when each one finishes. If you want the
+  sign-in tests review back, I can restart that agent.
+
+✻ Waiting for 4 background agents to finish
+3 background updates waiting while this panel is open
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Background
+  1 background agent
+
+    Background agents
+  ❯ ⏺ Review sign-in flow   running · Haiku 5.5
+
+      Earlier in this session (4)
+
+  ↑/↓ to navigate · x to stop · f to foreground · enter to view · esc to close

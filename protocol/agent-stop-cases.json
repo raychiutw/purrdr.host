@@ -1,5 +1,5 @@
 {
-  "description": "agent.stop 的共用案例(raychiutw/purrdr.host#429)。screens 依序是主機每次讀到的畫面(agent-stop-screens/ 的檔名,Claude Code 2.1.355 真實錄製;null 表示讀不到),讀完後重複最後一個。sent 是主機送出的按鍵,一次 pane.send_keys 一項。",
+  "description": "agent.stop 的共用案例(raychiutw/purrdr.host#429)。screens 依序是主機每次讀到的畫面(agent-stop-screens/ 的檔名,Claude Code 2.1.355 真實錄製;null 表示讀不到),讀完後重複最後一個。sent 是主機送出的按鍵,一次 pane.send_keys 一項。有 stop_one 的是只停一個背景子代理(#549,Claude Code 2.1.358 真實錄製;one-detail-completed 與 one-classic-typed 依實際看到的畫面改寫;one-classic-* 是傳統版面):stop_one 是要停的那一個的名稱與種類,screens 是主機每送一次之後看到的畫面,outcome 是只看畫面的結果,主機還會以對話紀錄確認,打字記成 text:<內容>。",
   "cases": [
     {
       "name": "主回合在跑:送一次 Esc,確認停下",
@@ -353,6 +353,23 @@
         "outcome": "unsupported"
       },
       "sent": []
-    }
+    },
+    {"name": "只停一個:移到那一列、打開確認是它才停,再關掉清單", "screens": ["one-waiting", "one-typed", "one-list", "one-list-on-target", "one-detail", "one-list-after", "one-closed"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "stopped"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down,down", "keys:enter", "keys:x", "keys:esc"]},
+    {"name": "只停一個:名稱在清單上被截斷,打開才看得到全名", "screens": ["one-closed", "one-typed", "one-list-later", "one-detail-long-name", "one-last", "one-closed"], "stop_one": {"name": "Collect every place in the project that mentions the old name", "kind": "general-purpose"}, "expect": {"outcome": "stopped"}, "sent": ["text:/tasks", "keys:enter", "keys:enter", "keys:x", "keys:esc"]},
+    {"name": "只停一個:最後一個停掉之後清單是空的", "screens": ["one-waiting", "one-typed", "one-last", "one-last-detail", "one-none-left", "one-closed"], "stop_one": {"name": "Review sign-in flow", "kind": "general-purpose"}, "expect": {"outcome": "stopped"}, "sent": ["text:/tasks", "keys:enter", "keys:enter", "keys:x", "keys:esc"]},
+    {"name": "只停一個:窄畫面的提示折成兩行", "screens": ["one-waiting", "one-typed", "one-narrow-list", "one-narrow-list-on-target", "one-narrow-detail", "one-none-left", "one-closed"], "stop_one": {"name": "Item 4 of the long checklist", "kind": "general-purpose"}, "expect": {"outcome": "stopped"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down,down,down,down", "keys:enter", "keys:x", "keys:esc"]},
+    {"name": "只停一個:打開時它剛好自己結束,什麼都不停", "screens": ["one-waiting", "one-typed", "one-list", "one-list-on-target", "one-detail-completed", "one-closed"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "gone"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down,down", "keys:enter", "keys:esc"]},
+    {"name": "只停一個:按下停止時它剛好自己結束", "screens": ["one-waiting", "one-typed", "one-list", "one-list-on-target", "one-detail", "one-detail-completed", "one-closed"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "gone"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down,down", "keys:enter", "keys:x", "keys:esc"]},
+    {"name": "只停一個:清單上已經沒有它", "screens": ["one-waiting", "one-typed", "one-list-after", "one-closed"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "gone"}, "sent": ["text:/tasks", "keys:enter", "keys:esc"]},
+    {"name": "只停一個:清單上有兩個同名的,不猜", "screens": ["one-waiting", "one-typed", "one-list", "one-closed"], "stop_one": {"name": "Check links", "kind": "general-purpose"}, "expect": {"outcome": "ambiguous"}, "sent": ["text:/tasks", "keys:enter", "keys:esc"]},
+    {"name": "只停一個:同名但種類不同,不停", "screens": ["one-waiting", "one-typed", "one-list", "one-list-on-target", "one-detail", "one-closed"], "stop_one": {"name": "Review sign-in tests", "kind": "Explore"}, "expect": {"outcome": "unreadable"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down,down", "keys:enter", "keys:esc"]},
+    {"name": "只停一個:游標移過去之前清單變了,停在別的上面,不停", "screens": ["one-waiting", "one-typed", "one-list", "one-list-after"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "unreadable"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down,down", "keys:esc", "keys:esc"]},
+    {"name": "只停一個:要求停止後它還在,結果不明", "screens": ["one-waiting", "one-typed", "one-list", "one-list-on-target", "one-detail"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "not_stopped"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down,down", "keys:enter", "keys:x", "keys:esc", "keys:esc"]},
+    {"name": "只停一個:輸入框裡有使用者的字,一個鍵都不送", "screens": ["one-typed"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "input_not_empty"}, "sent": []},
+    {"name": "只停一個:沒有輸入框(對話框或面板開著),一個鍵都不送", "screens": ["model-panel"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "unreadable"}, "sent": []},
+    {"name": "只停一個:傳統版面的清單下面還有輸入框,主回合照常在跑", "screens": ["one-classic-waiting", "one-classic-typed", "one-classic-list", "one-classic-list-on-target", "one-classic-detail", "one-classic-list-after", "one-classic-closed"], "stop_one": {"name": "Review sign-in flow", "kind": "general-purpose"}, "expect": {"outcome": "stopped"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down", "keys:enter", "keys:x", "keys:esc"]},
+    {"name": "只停一個:傳統版面沒有它時也要關掉清單,Esc 只按一次", "screens": ["one-classic-waiting", "one-classic-typed", "one-classic-list-after", "one-classic-closed"], "stop_one": {"name": "Review sign-in flow", "kind": "general-purpose"}, "expect": {"outcome": "gone"}, "sent": ["text:/tasks", "keys:enter", "keys:esc"]},
+    {"name": "只停一個:停止之後清單上還有被截斷的它", "screens": ["one-closed", "one-typed", "one-list-later", "one-detail-long-name", "one-list-later", "one-closed"], "stop_one": {"name": "Collect every place in the project that mentions the old name", "kind": "general-purpose"}, "expect": {"outcome": "not_stopped"}, "sent": ["text:/tasks", "keys:enter", "keys:enter", "keys:x", "keys:esc"]},
+    {"name": "只停一個:按下停止時清單被人關掉,字落進輸入框", "screens": ["one-waiting", "one-typed", "one-list", "one-list-on-target", "one-detail", "one-typed"], "stop_one": {"name": "Review sign-in tests", "kind": "general-purpose"}, "expect": {"outcome": "not_stopped"}, "sent": ["text:/tasks", "keys:enter", "keys:down,down,down", "keys:enter", "keys:x"]}
   ]
 }

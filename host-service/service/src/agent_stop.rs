@@ -12,21 +12,29 @@
 //!
 //! 不碰 herdr:送鍵與讀畫面經 [`Pane`],案例表在 `protocol/agent-stop-cases.json`(Claude Code 2.1.355 真實錄製)。
 
+use std::path::Path;
+
 use crate::agent_controls_switch::LivePane;
 use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
 use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Outcome};
+use crate::agent_stop_one;
+use crate::background_agents::{self, Fate, Running};
 use crate::claude_composer;
 use crate::connection::{error, guard_error, herdr_error, telling_reach};
 use crate::herdr_client::{HerdrFailure, Reach};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
+use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_guard;
 use crate::protocol::{
-    AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, AgentsPaneRowState, ErrorCode, ServerMessage, StructuredReadingState,
+    AgentBackground, AgentBackgroundResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, AgentsPaneRowState, BackgroundAgent,
+    ErrorCode, ServerMessage, StructuredReadingState,
 };
 use crate::screen_agents::{agents_pane, clean_lines, indented_lines, is_pane_header};
 use crate::screen_preview::is_spinner_like;
+use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment, TranscriptFailure};
+use crate::transcript_session::failure_message;
 
 /// 送鍵後最多讀幾次畫面確認(每次之間 `pause`)。
 const WAIT_ATTEMPTS: usize = 8;
@@ -177,6 +185,7 @@ pub(crate) async fn stop(pane: &mut impl Pane, agent: AgentKind, status: AgentSt
         AgentStopTarget::Turn if seen.main_running => stop_turn(pane, seen).await,
         AgentStopTarget::Turn if seen.agents > 0 => Report::with(AgentStopOutcome::BackgroundOnly, seen),
         AgentStopTarget::Background if seen.agents > 0 => stop_background(pane, seen).await,
+        AgentStopTarget::Agent => Report::without_counts(AgentStopOutcome::Unreadable),
         _ if unexplained => Report::without_counts(AgentStopOutcome::Unreadable),
         _ => Report::with(AgentStopOutcome::NothingRunning, seen),
     }
@@ -228,33 +237,160 @@ pub(crate) enum StopFailure {
 }
 
 pub(crate) async fn stop_in_pane(state: &HerdrState, pane_id: &str, target: AgentStopTarget) -> Result<Report, StopFailure> {
+    let subject = subject(state, pane_id).await?;
+    let Some(agent) = subject.kind else {
+        return Ok(Report::without_counts(AgentStopOutcome::Unsupported));
+    };
+    let mut pane = LivePane::new(state.client(), pane_id);
+    let report = stop(&mut pane, agent, subject.status, target).await;
+    subject.finish(&mut pane, report.outcome)?;
+    Ok(report)
+}
+
+/// 只停 `agent_id` 那一個背景子代理。識別碼只在這段對話的紀錄裡找,找不到就是不在了。
+async fn stop_one_in_pane(state: &HerdrState, environment: &TranscriptEnvironment, pane_id: &str, agent_id: String) -> Result<Report, StopFailure> {
+    let subject = subject(state, pane_id).await?;
+    if !subject.can_stop() {
+        return Ok(Report::without_counts(AgentStopOutcome::Unsupported));
+    }
+    if subject.status == AgentStatus::Blocked {
+        return Ok(Report::without_counts(AgentStopOutcome::Blocked));
+    }
+    let Ok(running) = subject.running(environment).await else {
+        return Ok(Report::without_counts(AgentStopOutcome::Unreadable));
+    };
+    let Some(agent) = running.into_iter().find(|agent| agent.id == agent_id) else {
+        return Ok(Report::without_counts(AgentStopOutcome::Gone));
+    };
+    let Some(target) = agent.target() else {
+        return Ok(Report::without_counts(AgentStopOutcome::Ambiguous));
+    };
+    let mut pane = LivePane::new(state.client(), pane_id);
+    let seen = agent_stop_one::stop_one(&mut pane, &target).await;
+    let outcome = subject.confirmed(environment, &agent_id, seen, &mut pane).await;
+    subject.finish(&mut pane, outcome)?;
+    Ok(match read(&mut pane).await {
+        Some(seen) => Report::with(outcome, seen),
+        None => Report::without_counts(outcome),
+    })
+}
+
+/// 一個 Pane 裡的 Agent。
+struct Subject {
+    kind: Option<AgentKind>,
+    name: &'static str,
+    status: AgentStatus,
+    session: Option<AgentSessionInfo>,
+}
+
+impl Subject {
+    fn can_stop(&self) -> bool {
+        self.kind.is_some_and(|kind| kind.screen_read().stop)
+    }
+
+    /// 還在跑的背景子代理。
+    async fn running(&self, environment: &TranscriptEnvironment) -> Result<Vec<Running>, TranscriptFailure> {
+        self.read(environment, background_agents::running).await
+    }
+
+    async fn read<T: Send + 'static>(
+        &self,
+        environment: &TranscriptEnvironment,
+        read: impl FnOnce(&Path) -> Result<T, TranscriptFailure> + Send + 'static,
+    ) -> Result<T, TranscriptFailure> {
+        let (environment, session) = (environment.clone(), self.session.clone().ok_or(TranscriptFailure::Absent)?);
+        blocking(move || read(&transcript::locate(&environment, &session)?)).await
+    }
+
+    /// 畫面只看得到它不見了;停掉還是自己結束、是不是還在跑,以對話紀錄為準。
+    async fn confirmed(&self, environment: &TranscriptEnvironment, agent_id: &str, seen: AgentStopOutcome, pane: &mut impl Pane) -> AgentStopOutcome {
+        if !matches!(seen, AgentStopOutcome::Stopped | AgentStopOutcome::NotStopped | AgentStopOutcome::Gone) {
+            return seen;
+        }
+        for _ in 0..WAIT_ATTEMPTS {
+            let id = agent_id.to_owned();
+            match self.read(environment, move |transcript| background_agents::fate(transcript, &id)).await {
+                Ok(Some(Fate::Killed)) if seen != AgentStopOutcome::Gone => return AgentStopOutcome::Stopped,
+                Ok(Some(Fate::Killed | Fate::Ended)) => return AgentStopOutcome::Gone,
+                _ => pane.pause().await,
+            }
+        }
+        match seen {
+            AgentStopOutcome::Gone => AgentStopOutcome::Unreadable,
+            _ => AgentStopOutcome::NotStopped,
+        }
+    }
+
+    fn finish(&self, pane: &mut LivePane, outcome: AgentStopOutcome) -> Result<(), StopFailure> {
+        if let Some((method, failure)) = pane.failure.take() {
+            return Err(StopFailure::Herdr {
+                method,
+                failure,
+                reach: pane.reach,
+            });
+        }
+        if matches!(outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable) {
+            note_unknown(Interpretation::AgentStop { agent: self.name }, None);
+        }
+        Ok(())
+    }
+}
+
+async fn subject(state: &HerdrState, pane_id: &str) -> Result<Subject, StopFailure> {
     let snapshot = state.snapshot().await.map_err(|failure| StopFailure::Herdr {
         method: SNAPSHOT_METHOD,
         failure,
         reach: Reach::Never,
     })?;
     let entry = snapshot.agent(pane_id).ok_or(StopFailure::NoAgent)?;
-    let status = entry.agent_status.unwrap_or(AgentStatus::Unknown);
-    let Some(agent) = entry.agent.as_deref().and_then(AgentKind::from_herdr) else {
-        return Ok(Report::without_counts(AgentStopOutcome::Unsupported));
+    let kind = entry.agent.as_deref().and_then(AgentKind::from_herdr);
+    Ok(Subject {
+        kind,
+        name: kind.map_or("", AgentKind::herdr_name),
+        status: entry.agent_status.unwrap_or(AgentStatus::Unknown),
+        session: entry.session_info(),
+    })
+}
+
+fn failed(request_id: String, failure: StopFailure) -> ServerMessage {
+    match failure {
+        StopFailure::NoAgent => error(Some(request_id), ErrorCode::HerdrError, "pane has no agent"),
+        StopFailure::Herdr { method, failure, reach } => telling_reach(herdr_error(request_id, method, failure), reach),
+    }
+}
+
+/// `agent.background`。
+pub(crate) async fn list(state: &HerdrState, environment: &TranscriptEnvironment, request: AgentBackground) -> ServerMessage {
+    let subject = match subject(state, &request.pane_id).await {
+        Ok(subject) => subject,
+        Err(failure) => return failed(request.request_id, failure),
     };
-    let mut pane = LivePane::new(state.client(), pane_id);
-    let report = stop(&mut pane, agent, status, target).await;
-    if let Some((method, failure)) = pane.failure {
-        return Err(StopFailure::Herdr {
-            method,
-            failure,
-            reach: pane.reach,
-        });
-    }
-    if matches!(report.outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable) {
-        note_unknown(Interpretation::AgentStop { agent: agent.herdr_name() }, None);
-    }
-    Ok(report)
+    let may_have_some = subject.can_stop() && !matches!(subject.status, AgentStatus::Idle | AgentStatus::Done);
+    let running = match may_have_some {
+        true if subject.session.is_none() => return failure_message(request.request_id, TranscriptFailure::Unreadable),
+        true => match subject.running(environment).await {
+            Ok(running) => running,
+            Err(TranscriptFailure::Absent) => Vec::new(),
+            Err(failure) => return failure_message(request.request_id, failure),
+        },
+        false => Vec::new(),
+    };
+    ServerMessage::AgentBackgroundResult(AgentBackgroundResult {
+        request_id: request.request_id,
+        can_stop_one: subject.can_stop(),
+        agents: running
+            .into_iter()
+            .map(|agent| BackgroundAgent {
+                agent_id: agent.can_be_told_apart.then_some(agent.id),
+                name: agent.name,
+                kind: agent.kind,
+            })
+            .collect(),
+    })
 }
 
 /// `agent.stop`。
-pub(crate) async fn handle(state: &HerdrState, request: AgentStop) -> ServerMessage {
+pub(crate) async fn handle(state: &HerdrState, environment: &TranscriptEnvironment, request: AgentStop) -> ServerMessage {
     let target = request.target;
     if target == AgentStopTarget::Unrecognized {
         return error(Some(request.request_id), ErrorCode::InvalidMessage, "unknown target");
@@ -262,10 +398,14 @@ pub(crate) async fn handle(state: &HerdrState, request: AgentStop) -> ServerMess
     if let Err(failure) = pane_guard::check(state, &request.pane_id, request.expected_session.as_deref(), None).await {
         return guard_error(request.request_id, failure);
     }
-    let report = match stop_in_pane(state, &request.pane_id, target).await {
+    let stopped = match (target, request.agent_id) {
+        (AgentStopTarget::Agent, Some(agent_id)) => stop_one_in_pane(state, environment, &request.pane_id, agent_id).await,
+        (AgentStopTarget::Agent, None) => return error(Some(request.request_id), ErrorCode::InvalidMessage, "agent_id is required"),
+        _ => stop_in_pane(state, &request.pane_id, target).await,
+    };
+    let report = match stopped {
         Ok(report) => report,
-        Err(StopFailure::NoAgent) => return error(Some(request.request_id), ErrorCode::HerdrError, "pane has no agent"),
-        Err(StopFailure::Herdr { method, failure, reach }) => return telling_reach(herdr_error(request.request_id, method, failure), reach),
+        Err(failure) => return failed(request.request_id, failure),
     };
     ServerMessage::AgentStopResult(AgentStopResult {
         request_id: request.request_id,

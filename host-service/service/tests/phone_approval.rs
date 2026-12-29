@@ -263,6 +263,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "agent_controls_switch",
             "agent_controls_ultracode",
             "agent_stop",
+            "agent_stop_one",
             "ade_status",
             "ade_creates",
             "git_renames",

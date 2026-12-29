@@ -101,6 +101,7 @@ fn asking(chat: &ChatId, expected_session: Option<String>, target: AgentStopTarg
             request_id,
             pane_id,
             target,
+            agent_id: None,
             expected_session,
         })
     }
@@ -114,7 +115,12 @@ fn report(result: &AgentStopResult) -> StopReport {
         AgentStopOutcome::NothingRunning => StopOutcome::NothingRunning,
         AgentStopOutcome::BackgroundOnly => StopOutcome::OnlyBackground,
         AgentStopOutcome::Blocked => StopOutcome::NeedsAnswer,
-        AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable | AgentStopOutcome::Unrecognized => StopOutcome::NotStopped,
+        AgentStopOutcome::NotStopped
+        | AgentStopOutcome::Unreadable
+        | AgentStopOutcome::Gone
+        | AgentStopOutcome::Ambiguous
+        | AgentStopOutcome::InputNotEmpty
+        | AgentStopOutcome::Unrecognized => StopOutcome::NotStopped,
         AgentStopOutcome::Unsupported => StopOutcome::Unsupported,
     };
     StopReport {

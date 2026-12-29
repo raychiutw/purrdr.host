@@ -70,18 +70,18 @@ use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
-    AdeStatusResult, Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget,
-    AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList,
-    DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileConflictResult, FileRead, FileReadResult,
-    FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderReplaceFinish,
-    FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding,
-    FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult,
-    HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
-    PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
-    PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
-    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
-    ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
-    SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    AdeStatusResult, Agent, AgentActionOutcome, AgentBackgroundResult, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome,
+    AgentStopResult, AgentStopTarget, AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult,
+    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult,
+    FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
+    FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
+    FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
+    HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText,
+    PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer,
+    PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult,
+    QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList,
+    SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen,
+    ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -161,6 +161,7 @@ const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 /// 工作中也能以 agent.controls.switch 切 Claude Code 的模型、effort、Ultracode(#428)。
 const FEATURE_AGENT_CONTROLS_SWITCH_WORKING: &str = "agent_controls_switch_working";
 const FEATURE_AGENT_STOP: &str = "agent_stop";
+const FEATURE_AGENT_STOP_ONE: &str = "agent_stop_one";
 const FEATURE_ADE_STATUS: &str = "ade_status";
 const FEATURE_ADE_CREATES: &str = "ade_creates";
 const FEATURE_GIT_RENAMES: &str = "git_renames";
@@ -751,13 +752,14 @@ impl Dispatcher {
                 let (request_id, idempotency_key) = (request_id.to_owned(), idempotency_key.to_owned());
                 self.dispatch_once(message, request_id, idempotency_key, device).await;
             }
-            Lane::Concurrent(read_cost, pane_turn, _) => {
+            Lane::Concurrent(read_cost, pane_turn, retry) => {
+                let runs_to_the_end = retry == Retry::RunsToTheEnd;
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
                 // 在這裡排隊，順位才會跟收到的順序一致。
                 let pane_turn = self.enqueue(pane_turn);
                 let shared = self.shared.clone();
                 let device = device.clone();
-                self.tasks.spawn(async move {
+                let work = async move {
                     let mut pane_turn = pane_turn;
                     if let Some(turn) = pane_turn.as_mut() {
                         turn.wait().await;
@@ -775,7 +777,12 @@ impl Dispatcher {
                     drop(heavy_read);
                     drop(pane_turn);
                     drop(permit);
-                });
+                };
+                if runs_to_the_end {
+                    tokio::spawn(work);
+                } else {
+                    self.tasks.spawn(work);
+                }
             }
         }
     }
@@ -1258,7 +1265,15 @@ impl SharedHandlers {
                 crate::agent_controls_switch::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
             }
             ClientMessage::AgentStop(request) if self.agent_sessions.is_from_source(&request.pane_id) => self.source_stop(request).await,
-            ClientMessage::AgentStop(request) => crate::agent_stop::handle(&self.agent_state, request).await,
+            ClientMessage::AgentStop(request) => crate::agent_stop::handle(&self.agent_state, &self.transcript_environment, request).await,
+            ClientMessage::AgentBackground(request) if self.agent_sessions.is_from_source(&request.pane_id) => {
+                ServerMessage::AgentBackgroundResult(AgentBackgroundResult {
+                    request_id: request.request_id,
+                    can_stop_one: false,
+                    agents: Vec::new(),
+                })
+            }
+            ClientMessage::AgentBackground(request) => crate::agent_stop::list(&self.agent_state, &self.transcript_environment, request).await,
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::AgentLaunchOptions(request) => self.launch_options(request).await,
@@ -3295,6 +3310,7 @@ impl SharedHandlers {
             FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
+            FEATURE_AGENT_STOP_ONE.to_owned(),
             FEATURE_ADE_STATUS.to_owned(),
             FEATURE_ADE_CREATES.to_owned(),
             FEATURE_GIT_RENAMES.to_owned(),

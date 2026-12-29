@@ -1,0 +1,16 @@
+{
+  "type": "agent.background.result",
+  "request_id": "r1",
+  "can_stop_one": true,
+  "agents": [
+    {
+      "agent_id": "a15a7febeb2f34b5f",
+      "name": "Review sign-in tests",
+      "kind": "general-purpose"
+    },
+    {
+      "name": "Check links",
+      "kind": "general-purpose"
+    }
+  ]
+}
