@@ -9,7 +9,7 @@ use futures_util::future::select_ok;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::Request;
 use hyper::body::Bytes;
-use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, RETRY_AFTER};
+use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, RETRY_AFTER, USER_AGENT};
 use hyper_util::rt::TokioIo;
 use purrdr_relay_wire::device_link::LinkAddress;
 use purrdr_relay_wire::direct;
@@ -27,7 +27,8 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use yawc::{Frame, HttpRequestBuilder, Options, WebSocket, WebSocketError};
 
-use crate::connector::{DIAL_TIMEOUT, Wire, carry};
+use crate::cloudflare::{self, Web, WebAnswer, WebFailure, WebRequest};
+use crate::connector::{BoxFuture, DIAL_TIMEOUT, Wire, carry};
 use crate::error::Error;
 
 const ANSWER_LIMIT: usize = 64 << 10;
@@ -134,6 +135,34 @@ impl Https {
         exchange(stream, asking).await.ok_or(HttpsFailure::Unreachable)
     }
 
+    /// 送給網際網路上的服務。
+    async fn ask(&self, request: WebRequest) -> Result<WebAnswer, WebFailure> {
+        let server = LinkAddress {
+            address: format!("https://{}", request.host),
+            tls_fingerprint: None,
+        };
+        let place = Authority::of(&server).ok_or(WebFailure::NotSent)?;
+        let mut asking = Request::builder()
+            .method(request.method)
+            .uri(request.path)
+            .header(HOST, place.header())
+            .header(USER_AGENT, "purrdr")
+            .header(CONNECTION, "close");
+        if let Some(token) = &request.token {
+            asking = asking.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let mut content = Vec::new();
+        if let Some(body) = request.body {
+            asking = asking.header(CONTENT_TYPE, body.content_type);
+            content = body.content;
+        }
+        let asking = asking.body(Full::new(Bytes::from(content))).map_err(|_| WebFailure::NotSent)?;
+        let connected = timeout(DIAL_TIMEOUT, self.connect(&server, &place)).await;
+        let stream = connected.map_err(|_| WebFailure::NotSent)?.map_err(|_| WebFailure::NotSent)?;
+        let (status, _, body) = answered(stream, asking, cloudflare::ANSWER_LIMIT).await.ok_or(WebFailure::NoAnswer)?;
+        Ok(WebAnswer { status, body: body.to_vec() })
+    }
+
     /// 連上主機服務的 WebSocket。
     pub(crate) async fn open(&self, server: &LinkAddress, device_token: &str) -> Result<Wire<String>, Error> {
         let place = Authority::of(server).ok_or(Error::HostUnreachable)?;
@@ -180,6 +209,12 @@ impl Https {
     }
 }
 
+impl Web for Https {
+    fn send(&self, request: WebRequest) -> BoxFuture<'_, Result<WebAnswer, WebFailure>> {
+        self.ask(request).boxed()
+    }
+}
+
 struct Authority {
     /// IPv6 不含方括號。
     host: String,
@@ -219,17 +254,23 @@ async fn dial(place: &Authority) -> Option<TcpStream> {
 }
 
 async fn exchange(stream: TlsStream<TcpStream>, request: Request<Full<Bytes>>) -> Option<HttpsAnswer> {
+    let (status, retry_after, body) = answered(stream, request, ANSWER_LIMIT).await?;
+    Some(HttpsAnswer {
+        status,
+        body: String::from_utf8_lossy(&body).into_owned(),
+        retry_after,
+    })
+}
+
+/// 狀態碼、要等多久再試與本文;本文超過 `limit` 就不要。
+async fn answered(stream: TlsStream<TcpStream>, request: Request<Full<Bytes>>, limit: usize) -> Option<(u16, Option<Duration>, Bytes)> {
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.ok()?;
     tokio::spawn(connection);
     let answer = sender.send_request(request).await.ok()?;
     let status = answer.status().as_u16();
     let seconds = answer.headers().get(RETRY_AFTER).and_then(|value| value.to_str().ok()?.parse().ok());
-    let body = Limited::new(answer.into_body(), ANSWER_LIMIT).collect().await.ok()?.to_bytes();
-    Some(HttpsAnswer {
-        status,
-        body: String::from_utf8_lossy(&body).into_owned(),
-        retry_after: seconds.map(Duration::from_secs),
-    })
+    let body = Limited::new(answer.into_body(), limit).collect().await.ok()?.to_bytes();
+    Some((status, seconds.map(Duration::from_secs), body))
 }
 
 /// 有指紋就只認那把公鑰,沒有就走系統 CA;握手的簽章一律要驗。
@@ -299,6 +340,7 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     use super::*;
+    use crate::cloudflare::WebBody;
 
     /// 一律用這張憑證與這把私鑰,不檢查兩者是不是一對。
     #[derive(Debug)]
@@ -430,6 +472,35 @@ mod tests {
         let refused = Https::default().request(&at(&server, Some(fingerprint(&key))), asking()).await;
         assert_eq!(refused, Err(HttpsFailure::Unreachable));
         assert_eq!(server.heard.lock().unwrap().len(), 0, "什麼都沒送出");
+    }
+
+    #[tokio::test]
+    async fn a_service_on_the_internet_needs_a_trusted_certificate_and_gets_the_body_as_it_is() {
+        let key = KeyPair::generate().unwrap();
+        let certificate = certificate(&key, "127.0.0.1", 2026);
+        let server = serve(certificate.clone(), &key, OK).await;
+        let asked = || WebRequest {
+            method: "PUT",
+            host: at(&server, None).address.trim_start_matches("https://").to_owned(),
+            path: "/client/v4/scripts".to_owned(),
+            token: Some("api-token-value".to_owned()),
+            body: Some(WebBody {
+                content_type: "multipart/form-data; boundary=b".to_owned(),
+                content: b"--b--".to_vec(),
+            }),
+        };
+        assert_eq!(Https::default().send(asked()).await, Err(WebFailure::NotSent));
+        assert_eq!(server.heard.lock().unwrap().len(), 0, "什麼都沒送出");
+
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        let answer = Https::trusting(roots).send(asked()).await.unwrap();
+        assert_eq!((answer.status, answer.body.as_slice()), (200, &b"ok"[..]));
+        let request = server.heard.lock().unwrap().pop().unwrap().to_lowercase();
+        assert!(request.starts_with("put /client/v4/scripts http/1.1\r\n"), "{request}");
+        assert!(request.contains("authorization: bearer api-token-value\r\n"), "{request}");
+        assert!(request.contains("content-type: multipart/form-data; boundary=b\r\n"), "{request}");
+        assert!(!format!("{:?}", asked()).contains("api-token-value"));
     }
 
     #[tokio::test]

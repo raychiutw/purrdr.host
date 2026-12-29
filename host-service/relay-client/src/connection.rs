@@ -36,6 +36,7 @@ use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, L
 use crate::new_devices::{self, NewDeviceAnswer, NewDeviceId, NewDevices};
 use crate::notes::{self, Note, NoteAction};
 use crate::other_sources::{self, OtherChat, OtherChatUpdates, OtherChats, SourceId};
+use crate::relay_usage::{self, HostRelay};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
@@ -550,6 +551,11 @@ impl Connection {
         usage::context(&self.host, chat).await
     }
 
+    /// 主機使用中繼的狀態與今天的用量;需要 [`Capability::RelayUsage`]。
+    pub async fn relay(&self) -> Result<HostRelay, Error> {
+        relay_usage::read(&self.host).await
+    }
+
     /// 同 [`Connection::plan_usage`],給 [`Connection::other_chats`] 裡的聊天,問的是這段對話用的帳號;需要 [`Capability::OtherUsage`]。
     /// 和主機登入的是同一個帳號時,拿到的就是 [`Connection::plan_usage`] 的那一份;怎麼判斷同一個方案見 [`PlanAccount`](crate::PlanAccount)。
     /// 這種 Agent 沒有是 [`Error::UsageUnsupported`],主機判斷不出是哪個帳號或問不到是 [`Error::UsageUnavailable`],工具不能用是 [`Error::SourceUnavailable`]。
@@ -1058,8 +1064,8 @@ mod tests {
     use crate::credentials::{Access, Credentials, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
     use crate::{
-        AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, LastConnected, NewDeviceChange, NewDeviceEnd, PermissionMode,
-        RequestChange, RequestContent, SwitchOutcome, UpdateProgress,
+        AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, HostRelayState, LastConnected, NewDeviceChange, NewDeviceEnd,
+        PermissionMode, RequestChange, RequestContent, SwitchOutcome, UpdateProgress,
     };
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
@@ -1770,6 +1776,39 @@ mod tests {
         };
         let (created, ()) = tokio::join!(connection.create_bot(&bot), answering);
         assert_eq!(created.unwrap(), Some(ChatId("seedling:1".to_owned())));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn how_a_host_uses_the_relay_is_asked_only_when_it_can_tell_and_quota_is_told_apart() {
+        let (_relay, connection, mut host) = connected_to("0.25.0").await;
+        assert_eq!(connection.relay().await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.26.0").await;
+        for (told, state, is_out_of_quota) in [
+            (json!({"paired": false, "state": "disabled", "apps": 0}), HostRelayState::Disabled, false),
+            (
+                json!({"paired": true, "state": "waiting", "last_error": "relay_quota_exhausted", "apps": 0}),
+                HostRelayState::Unavailable,
+                true,
+            ),
+            (
+                json!({"paired": true, "state": "connected", "last_error": "relay_quota_exhausted", "apps": 0}),
+                HostRelayState::Connected,
+                false,
+            ),
+            (json!({"paired": true, "state": "later-state", "apps": 0}), HostRelayState::Unavailable, false),
+        ] {
+            let answering = async {
+                let asked = host.request().await;
+                let mut reply = told.clone();
+                (reply["type"], reply["request_id"]) = (json!("relay.status.result"), asked["request_id"].clone());
+                host.reply(reply).await;
+            };
+            let (relay, ()) = tokio::join!(connection.relay(), answering);
+            let relay = relay.unwrap();
+            assert_eq!((relay.state, relay.is_out_of_quota, relay.usage), (state, is_out_of_quota, None), "{told}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

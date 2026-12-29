@@ -1,0 +1,5 @@
+# 由 scripts/sync-relay-service.sh 產生，不要手動修改。來源 https://github.com/raychiutw/purrdr.server
+commit=3cf4004ba98484020cf4fdc6cb8f060698900c66
+relay_version=2.0.0
+index_sha256=95b92e9888710115ea58f8a7a90f98a6ae532dcb167df64279eb98631232c7c4
+manifest_sha256=1c807933507e75bbb4741e755253fe740ba3a9f3627ad369835e6a0ea8ee741e

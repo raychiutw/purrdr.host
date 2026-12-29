@@ -120,6 +120,8 @@ pub enum Capability {
     SameNameChoices,
     /// 主機使用者的登入 Shell;經中繼時不能用。
     LoginShells,
+    /// 主機使用中繼的狀態與今天的用量。
+    RelayUsage,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -185,6 +187,7 @@ impl Capability {
             Capability::UpdateChannels => Sign::Feature("update_channel"),
             Capability::HerdrSetup => Sign::Feature("herdr_setup"),
             Capability::StatusBar => Sign::Since(0, 29, 1),
+            Capability::RelayUsage => Sign::Since(0, 26, 0),
             Capability::FileManagement => Sign::Feature("file_management"),
             Capability::FolderUploads => Sign::Feature("folder_upload"),
             Capability::SameNameChoices => Sign::Feature("file_conflicts"),
@@ -194,10 +197,10 @@ impl Capability {
 }
 
 /// 主版、次版、修訂,與是不是正式版;beta 比同版號的正式版舊。
-type Version = (u32, u32, u32, bool);
+pub(crate) type Version = (u32, u32, u32, bool);
 
 /// 看不懂的版本是空的,當成什麼都沒有。
-fn version(text: &str) -> Option<Version> {
+pub(crate) fn version(text: &str) -> Option<Version> {
     let (numbers, prerelease) = text.split_once('-').map_or((text, None), |(numbers, rest)| (numbers, Some(rest)));
     let mut numbers = numbers.split('.').map(str::parse);
     let version = (numbers.next()?.ok()?, numbers.next()?.ok()?, numbers.next()?.ok()?, prerelease.is_none());

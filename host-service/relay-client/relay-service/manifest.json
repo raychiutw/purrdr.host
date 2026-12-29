@@ -1,0 +1,48 @@
+{
+  "version": "2.0.0",
+  "mainModule": "index.js",
+  "bytes": 6620,
+  "gzipBytes": 2675,
+  "initialMetadata": {
+    "main_module": "index.js",
+    "compatibility_date": "2026-10-01",
+    "bindings": [
+      {
+        "type": "durable_object_namespace",
+        "name": "ROOM",
+        "class_name": "Room"
+      }
+    ],
+    "observability": {
+      "enabled": true,
+      "logs": {
+        "enabled": true,
+        "invocation_logs": false
+      }
+    },
+    "migrations": {
+      "new_tag": "v1",
+      "new_sqlite_classes": [
+        "Room"
+      ]
+    }
+  },
+  "updateMetadata": {
+    "main_module": "index.js",
+    "compatibility_date": "2026-10-01",
+    "bindings": [
+      {
+        "type": "durable_object_namespace",
+        "name": "ROOM",
+        "class_name": "Room"
+      }
+    ],
+    "observability": {
+      "enabled": true,
+      "logs": {
+        "enabled": true,
+        "invocation_logs": false
+      }
+    }
+  }
+}

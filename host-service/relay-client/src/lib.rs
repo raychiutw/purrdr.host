@@ -8,6 +8,7 @@ mod attachments;
 mod capability;
 mod changes;
 mod chats;
+mod cloudflare;
 mod connection;
 mod connector;
 mod controls;
@@ -41,6 +42,9 @@ mod other_sources;
 mod pairing;
 mod previews;
 mod refresh;
+mod relay_service;
+mod relay_setup_code;
+mod relay_usage;
 mod requests;
 mod resume;
 mod secure_wire;
@@ -80,6 +84,7 @@ pub use attachments::Attachment;
 pub use capability::Capability;
 pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
+pub use cloudflare::{CLOUDFLARE_TOKEN_PAGE, Cloudflare, CloudflareAccount, CloudflareAccountId, CloudflareError, CloudflarePermission, CloudflareToken};
 pub use connection::Connection;
 pub use controls::{AgentControls, CurrentModel, ModelChoice, Setting, Switch, SwitchOutcome, SwitchReport};
 pub use conversation::{Conversation, ConversationChange, ConversationId};
@@ -108,6 +113,9 @@ pub use notes::{Note, NoteAction};
 pub use other_sources::{Ability, ChatSource, OtherChat, OtherChatUpdates, OtherChats, SourceId, SourceState};
 pub use pairing::{Pairing, Stage};
 pub use refresh::Refresher;
+pub use relay_service::{RelayDeploy, RelayDeployStep, RelayDeployed, RelayDeployment, RelayServiceChange, RelayServiceStatus, relay_service_version};
+pub use relay_setup_code::{RELAY_SETUP_COMMAND, RelaySetupCode};
+pub use relay_usage::{HostRelay, HostRelayState, RELAY_DAILY_MESSAGES, RelayUsage};
 pub use requests::{
     AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Completeness, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question,
     QuestionOption, QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
@@ -141,6 +149,7 @@ pub use worktrees::{GitProject, WorktreeError};
 /// 換掉對外連線的測試接點,不在正式建置裡。
 #[cfg(feature = "test-support")]
 pub mod test_support {
+    pub use crate::cloudflare::{Web, WebAnswer, WebBody, WebFailure, WebRequest};
     pub use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Place, Wire};
     pub use crate::https::{HttpsAnswer, HttpsFailure, HttpsRequest};
     pub use crate::ssh::{SshPlace, SshReach};
