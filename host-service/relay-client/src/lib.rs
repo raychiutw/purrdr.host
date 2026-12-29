@@ -41,6 +41,7 @@ mod stop;
 mod tabs;
 mod terminal;
 mod this_computer;
+mod usage;
 mod workspaces;
 mod worktrees;
 
@@ -80,6 +81,7 @@ pub use status::{ConnectionStatus, ConnectionStatuses};
 pub use stop::{ForceStopOutcome, StopOutcome, StopReport};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 pub use this_computer::{HostInstallation, ThisComputer};
+pub use usage::{ContextUsage, ModelGroup, PlanAccount, PlanUsage, UsageLimit, UsagePeriod};
 pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};
 pub use worktrees::{GitProject, WorktreeError};
 

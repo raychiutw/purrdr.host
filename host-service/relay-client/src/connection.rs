@@ -31,6 +31,7 @@ use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, ForceStopOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
+use crate::usage::{self, ContextUsage, PlanUsage};
 use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
 use crate::worktrees::{self, GitProject, WorktreeError};
 
@@ -280,6 +281,22 @@ impl Connection {
     /// 已經換成別的對話是 [`Error::ChatChanged`],什麼都沒送。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取 [`Connection::controls`]。
     pub async fn switch(&self, chat: &Chat, to: &Switch) -> Result<SwitchReport, Error> {
         controls::switch(&self.host, chat, to).await
+    }
+
+    /// 這種 Agent 在主機上登入的帳號的方案用量,可能要幾十秒。主機五分鐘內查過就給那一次的,失敗也一樣:使用者登入或安裝之後要用 [`Connection::refresh_plan_usage`]。
+    /// 沒有的原因是 [`Error::AgentNotInstalled`]、[`Error::AgentNotSignedIn`]、[`Error::UsageNotEnabled`]、[`Error::UsageUnsupported`] 或 [`Error::UsageUnavailable`]。
+    pub async fn plan_usage(&self, kind: &AgentKind) -> Result<PlanUsage, Error> {
+        usage::plan(&self.host, kind, false).await
+    }
+
+    /// 同 [`Connection::plan_usage`],但請主機現在就重新查詢,給使用者按重新整理時用。Antigravity 沒有可以查的介面,拿到的仍是它執行時存下的。
+    pub async fn refresh_plan_usage(&self, kind: &AgentKind) -> Result<PlanUsage, Error> {
+        usage::plan(&self.host, kind, true).await
+    }
+
+    /// 聊天最近一則回覆之後的 Context 用量;主機在最近的紀錄裡找不到回覆,或算不出這種 Agent 的,是空的。讀不到對話紀錄是 [`Error::ConversationUnavailable`]。
+    pub async fn context_usage(&self, chat: &Chat) -> Result<Option<ContextUsage>, Error> {
+        usage::context(&self.host, chat).await
     }
 
     /// 跟著所有等使用者回答的核准與提問。
@@ -1212,6 +1229,37 @@ mod tests {
         let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_controls", "agent_controls_switch"]).await;
         assert_eq!(connection.switch(&chat, &Switch::Ultracode(true)).await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn usage_is_not_asked_of_a_host_without_it_and_a_busy_host_is_waited_for() {
+        let (_relay, connection, mut host) = connected_to("0.18.2").await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        let codex = AgentKind::from("codex".to_owned());
+        assert_eq!(connection.plan_usage(&codex).await, Err(Error::HostTooOld));
+        assert_eq!(connection.refresh_plan_usage(&codex).await, Err(Error::HostTooOld));
+        assert_eq!(connection.context_usage(&chat).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.19.0").await;
+        assert_eq!(connection.plan_usage(&AgentKind::from("grok".to_owned())).await, Err(Error::UsageUnsupported));
+        nothing_was_sent(&connection, &mut host).await;
+        let asking = tokio::spawn(async move { connection.refresh_plan_usage(&codex).await });
+        let asked = host.request().await;
+        assert_eq!((&asked["type"], &asked["refresh"]), (&json!("usage.codex"), &json!(true)));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        host.reply(
+            json!({"type": "usage.codex.result", "request_id": asked["request_id"], "captured_at": "2026-12-05T00:00:00Z",
+            "periods": [{"kind": "later", "used_percentage": 1.0}, {"kind": "month", "used_percentage": 2.5}], "account_workspace": "Team"}),
+        )
+        .await;
+        let usage = asking.await.unwrap().unwrap();
+        assert_eq!(usage.limits.len(), 1, "不認得的週期不猜");
+        assert_eq!((usage.limits[0].period, usage.limits[0].used_percentage), (crate::UsagePeriod::Month, 2.5));
+        assert_eq!(usage.account, None, "沒有 email 認不出是誰的方案");
     }
 
     #[tokio::test(start_paused = true)]

@@ -128,6 +128,18 @@ pub enum Error {
     ActionUnsupported,
     /// 這個聊天所在的工具現在不能用:沒有啟動、要重新連接,或版本不支援。
     SourceUnavailable,
+    /// 主機上找不到這種 Agent 的程式或設定。
+    AgentNotInstalled,
+    /// 這種 Agent 在主機上沒有以有方案的帳號登入。
+    AgentNotSignedIn,
+    /// 主機讀不到這種 Agent 的方案用量。
+    UsageUnsupported,
+    /// 主機上沒有開啟這種 Agent 的整合,所以沒有用量。
+    UsageNotEnabled,
+    /// 主機問不到用量,也沒有同一個帳號上次的值。
+    UsageUnavailable,
+    /// 主機上的設定檔或主機自己的紀錄壞了,主機不敢用它。
+    HostSettingsBroken,
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
@@ -183,6 +195,10 @@ impl Error {
             (ErrorCode::ValueNotOffered | ErrorCode::BypassPermissionsDisabled, _) => Error::OptionNotOffered,
             (ErrorCode::AgentActionUnsupported, _) => Error::ActionUnsupported,
             (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
+            (ErrorCode::ClaudeCliNotFound | ErrorCode::CodexNotFound, _) => Error::AgentNotInstalled,
+            (ErrorCode::ClaudeNotSignedIn | ErrorCode::CodexNotSignedIn, _) => Error::AgentNotSignedIn,
+            (ErrorCode::HostWriteFailed, _) => Error::HostSettingsBroken,
+            (ErrorCode::ClaudeUsageFailed | ErrorCode::CodexFailed, _) => Error::UsageUnavailable,
             (ErrorCode::HerdrError, Some(code)) => match code {
                 "workspace_not_found" => Error::WorkspaceGone,
                 "tab_not_found" => Error::TabGone,
@@ -330,6 +346,12 @@ impl std::fmt::Display for Error {
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::ActionUnsupported => "This chat does not run in herdr, so nothing was done; do this in the app it runs in.",
             Error::SourceUnavailable => "The app this chat runs in is not available on the host right now; open it there, or connect it to Purrdr again, then try again.",
+            Error::AgentNotInstalled => "This agent was not found on the host; install it there, then try again.",
+            Error::AgentNotSignedIn => "This agent is not signed in with a plan on the host; sign in there, then try again.",
+            Error::UsageUnsupported => "The host cannot read plan usage for this agent.",
+            Error::UsageNotEnabled => "The integration for this agent is off on the host, so there is no usage to show; turn it on, then use the agent once.",
+            Error::UsageUnavailable => "The host could not read the plan usage of this agent; try again later.",
+            Error::HostSettingsBroken => "A settings file on the host is damaged or was changed at the same time, so Purrdr left it alone; check it on the host, then try again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The host did not confirm the change, so it may or may not have happened; check on the host before trying again."

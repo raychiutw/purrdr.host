@@ -2,7 +2,7 @@
 
 use purrdr_protocol::{
     AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationPage, ServerMessage, SessionReference, TranscriptLocate,
-    TranscriptStreamEnd,
+    TranscriptLocateResult, TranscriptStreamEnd,
 };
 use tokio::sync::mpsc;
 
@@ -164,12 +164,20 @@ impl Follow for Reader {
 
 /// 要讀 herdr 的對話之前,每條連線都得先問過一次紀錄在哪裡。
 pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<Located, Error> {
-    let session = match &id.0 {
-        Identity::Session { kind, value } => SessionReference {
-            kind: kind.clone(),
-            value: value.clone(),
-        },
-        Identity::Reference(reference) => return Ok(Located::Reference(reference.clone())),
+    match &id.0 {
+        Identity::Session { .. } => Ok(Located::Path(locate_record(host, id).await?.path)),
+        Identity::Reference(reference) => Ok(Located::Reference(reference.clone())),
+    }
+}
+
+/// herdr 的對話的紀錄檔;其他來源的沒有。
+pub(crate) async fn locate_record(host: &Host, id: &ConversationId) -> Result<TranscriptLocateResult, Error> {
+    let Identity::Session { kind, value } = &id.0 else {
+        return Err(Error::ConversationUnavailable);
+    };
+    let session = SessionReference {
+        kind: kind.clone(),
+        value: value.clone(),
     };
     let locate = |request_id| {
         ClientMessage::TranscriptLocate(TranscriptLocate {
@@ -179,7 +187,7 @@ pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<Located, 
         })
     };
     match host.request(locate).await? {
-        ServerMessage::TranscriptLocateResult(located) => Ok(Located::Path(located.path)),
+        ServerMessage::TranscriptLocateResult(located) => Ok(located),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::ConnectionFailed),
     }

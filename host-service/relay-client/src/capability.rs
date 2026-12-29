@@ -62,6 +62,8 @@ pub enum Capability {
     SwitchWhileWorking,
     /// 讀取與切換 Claude Code 的 Ultracode。
     Ultracode,
+    /// 讀取方案用量與 Context 用量。
+    Usage,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -102,6 +104,7 @@ impl Capability {
             Capability::SwitchControls => Sign::Feature("agent_controls_switch"),
             Capability::SwitchWhileWorking => Sign::Feature("agent_controls_switch_working"),
             Capability::Ultracode => Sign::Feature("agent_controls_ultracode"),
+            Capability::Usage => Sign::Since(0, 19, 0),
         }
     }
 }
