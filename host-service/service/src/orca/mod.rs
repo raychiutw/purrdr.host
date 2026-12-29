@@ -11,6 +11,7 @@ pub mod link;
 mod mentions;
 mod messages;
 mod native_messages;
+mod options;
 mod paging;
 pub mod pairing;
 mod prompts;
@@ -22,6 +23,7 @@ pub mod supervisor;
 mod terminal_conversation;
 mod terminal_frame;
 mod terminals;
+mod usage;
 
 pub use installation::OrcaInstallation;
 pub use link::{ConnectFailure, OrcaFeatures};

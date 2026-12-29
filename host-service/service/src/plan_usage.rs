@@ -8,11 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::agent_kind::AgentKind;
+use crate::agent_sessions::ConnectionSessions;
 use crate::antigravity_usage::AntigravityUsage;
 use crate::claude_cli::{self, ClaudeCli};
 use crate::codex_usage::{self, CodexCli};
 use crate::connection::error;
 use crate::protocol::{ErrorCode, PlanUsagePeriod, ServerMessage, UsageClaudeResult, UsageCodexResult};
+use crate::source_usage::SourceUsage;
+use crate::transcript::{TranscriptEnvironment, codex_home};
 use crate::update_push::pairings;
 use crate::usage_push::{Reading, UsageAgent, UsageNotifications, readings_from};
 
@@ -144,17 +147,55 @@ pub(crate) struct PlanUsage {
     claude: Arc<UsageSource>,
     codex: Arc<UsageSource>,
     notifications: UsageNotifications,
+    claude_folder: Option<PathBuf>,
+    codex_folder: PathBuf,
+    sources: SourceUsage,
 }
 
 impl PlanUsage {
-    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, home: Option<PathBuf>, signal: crate::work_signal::WorkSignal) -> Self {
+    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, environment: &TranscriptEnvironment, signal: crate::work_signal::WorkSignal) -> Self {
+        let home = environment.home.clone();
         PlanUsage {
+            claude_folder: environment.claude_config_dir.clone().or_else(|| Some(home.as_ref()?.join(".claude"))),
+            codex_folder: codex_home(environment),
             claude_cli,
             codex_cli,
             notifications: UsageNotifications::new(home.clone(), signal),
             home,
             claude: Arc::default(),
             codex: Arc::default(),
+            sources: SourceUsage::default(),
+        }
+    }
+
+    /// 本機讀法讀的是哪個設定資料夾登入的帳號。
+    pub fn folder(&self, agent: AgentKind) -> Option<PathBuf> {
+        match agent {
+            AgentKind::Claude => self.claude_folder.clone(),
+            AgentKind::Codex => Some(self.codex_folder.clone()),
+            _ => None,
+        }
+    }
+
+    /// `pane_id` 是其他 Agent 來源的 Pane 時看那段對話用哪個帳號,否則是這台主機登入的帳號。
+    /// `Ok(None)` 是沒有用量可回報。`agent` 只能是 Claude 或 Codex。
+    pub async fn of_pane(
+        &self,
+        sessions: &ConnectionSessions,
+        agent: AgentKind,
+        pane_id: Option<&str>,
+        refresh: bool,
+    ) -> Result<Option<ServedUsage>, UsageFailure> {
+        match pane_id.filter(|pane_id| sessions.is_from_source(pane_id)) {
+            Some(pane_id) => self.sources.read(self, sessions, agent, pane_id, refresh).await,
+            None => self.of_host(agent, refresh).await.map(Some),
+        }
+    }
+
+    pub async fn of_host(&self, agent: AgentKind, refresh: bool) -> Result<ServedUsage, UsageFailure> {
+        match agent {
+            AgentKind::Claude => self.claude(refresh).await,
+            _ => self.codex(refresh).await,
         }
     }
 
@@ -269,6 +310,30 @@ pub(crate) fn claude_reply(request_id: String, outcome: Result<ServedUsage, Usag
         ),
         Err(UsageFailure::Failed(message)) => error(Some(request_id), ErrorCode::ClaudeUsageFailed, &message),
     }
+}
+
+/// 來源的對話判斷不出用量時的回應:沒有週期、沒有帳號。
+pub(crate) fn claude_none(request_id: String) -> ServerMessage {
+    ServerMessage::UsageClaudeResult(UsageClaudeResult {
+        request_id,
+        installed: true,
+        captured_at: None,
+        periods: Vec::new(),
+        account_email: None,
+        account_workspace: None,
+        stale: None,
+    })
+}
+
+pub(crate) fn codex_none(request_id: String) -> ServerMessage {
+    ServerMessage::UsageCodexResult(UsageCodexResult {
+        request_id,
+        captured_at: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+        periods: Vec::new(),
+        account_email: None,
+        account_workspace: None,
+        stale: None,
+    })
 }
 
 fn account_fields(served: &ServedUsage) -> (Option<String>, Option<String>) {

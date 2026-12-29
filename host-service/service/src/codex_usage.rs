@@ -94,7 +94,11 @@ pub(crate) async fn read(cli: &CodexCli) -> Result<UsageSnapshot, FailedReading>
         let initialize = json!({"method": "initialize", "id": 0, "params": {"clientInfo": {"name": "purrdr", "title": "Purrdr", "version": "1.0"}}});
         send(&mut stdin, &[initialize]).await?;
         result_for(&mut lines, 0).await?;
-        send(&mut stdin, &[json!({"method": "initialized"}), json!({"method": "account/read", "id": 1})]).await?;
+        send(
+            &mut stdin,
+            &[json!({"method": "initialized"}), json!({"method": "account/read", "id": 1, "params": {}})],
+        )
+        .await?;
         // 舊版 codex 沒有 account/read:讀不到帳號照樣讀用量。
         match result_for(&mut lines, 1).await {
             Ok(result) => account = account_from(&result),
@@ -165,6 +169,15 @@ async fn result_for(lines: &mut Lines<BufReader<ChildStdout>>, id: i64) -> Resul
     Err(Ended)
 }
 
+/// 週期依長度分:一天內是 5 小時的那個,更長的都算每週;沒說長度時看它放在哪一格。
+pub(crate) fn period_kind(minutes: Option<f64>, slot: PlanUsagePeriodKind) -> PlanUsagePeriodKind {
+    match minutes {
+        Some(minutes) if minutes < DAY_MINUTES => PlanUsagePeriodKind::FiveHour,
+        Some(_) => PlanUsagePeriodKind::Week,
+        None => slot,
+    }
+}
+
 /// 多 bucket 時用 Codex 本身的(`codex`);primary／secondary 依週期長度對應 5 小時與每週(同 app 的 `planUsage`)。
 fn periods(result: &Value) -> Option<Vec<PlanUsagePeriod>> {
     let snapshot = result["rateLimitsByLimitId"].get("codex").or_else(|| result.get("rateLimits"))?.as_object()?;
@@ -174,11 +187,7 @@ fn periods(result: &Value) -> Option<Vec<PlanUsagePeriod>> {
             continue;
         };
         let period = &snapshot[key];
-        let kind = match period["windowDurationMins"].as_f64() {
-            Some(minutes) if minutes < DAY_MINUTES => PlanUsagePeriodKind::FiveHour,
-            Some(_) => PlanUsagePeriodKind::Week,
-            None => slot,
-        };
+        let kind = period_kind(period["windowDurationMins"].as_f64(), slot);
         if periods.iter().any(|existing| existing.kind == kind) {
             continue;
         }

@@ -526,3 +526,47 @@ async fn secrets_in_a_chat_are_masked_like_in_any_other_conversation() {
 
     assert!(!page.to_string().contains(&secret), "{page}");
 }
+
+fn report(used: i64, window: i64) -> Value {
+    json!({"used": {"kind": "report", "usedTokens": used, "windowTokens": window}})
+}
+
+async fn context_of_an_opened_chat(usage: Value) -> Value {
+    let orca = orca_with_a_chat().await;
+    orca.answers("agentSession.options", json!({"contextUsage": {"current": usage}}));
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    open(&mut client, 20, None).await["progress"]["context"].clone()
+}
+
+#[tokio::test]
+async fn a_chat_shows_the_context_usage_orca_reports() {
+    let orca = orca_with_a_chat().await;
+    orca.answers("agentSession.options", json!({"contextUsage": {"current": report(1_200, 200_000)}}));
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    let page = open(&mut client, 20, None).await;
+    assert_eq!(page["progress"]["context"], json!({"tokens": 1_200, "limit": 200_000}));
+
+    orca.push_context("session-a", report(3_000, 200_000));
+    let page = update(&mut client).await;
+    assert_eq!(page["progress"]["context"], json!({"tokens": 3_000, "limit": 200_000}));
+}
+
+#[tokio::test]
+async fn an_estimated_context_adds_every_token_kind_to_its_window() {
+    let estimate = json!({"window": {"tokens": 1_000_000, "capturedAt": 1}, "used": {"kind": "estimate", "capturedAt": 2,
+        "usage": {"inputTokens": 10, "cacheCreationInputTokens": 20, "cacheReadInputTokens": 30, "outputTokens": 40}}});
+    assert_eq!(context_of_an_opened_chat(estimate).await, json!({"tokens": 100, "limit": 1_000_000}));
+}
+
+#[tokio::test]
+async fn a_context_orca_does_not_know_is_not_guessed() {
+    for usage in [
+        json!({"used": {"kind": "unknown"}, "window": {"tokens": 200_000, "capturedAt": 1}}),
+        json!({"used": {"kind": "percentage"}}),
+        json!({"window": {"tokens": 200_000, "capturedAt": 1}}),
+    ] {
+        assert_eq!(context_of_an_opened_chat(usage.clone()).await, Value::Null, "{usage}");
+    }
+}

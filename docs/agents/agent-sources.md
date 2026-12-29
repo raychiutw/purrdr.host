@@ -82,6 +82,11 @@
   - Orca 沒有對應的能力旗標。每條連線先以不存在的訂閱呼叫一次 `nativeChat.unsubscribe`(沒有副作用),回 `method_not_found` 或 `forbidden` 就整條連線不宣告 `read`;之後讀取被這樣拒絕也一樣。
   - `transcriptPath` 只在用識別碼回 `notFound` 時才帶,而且只帶 Orca 這次給的值。app 給的值只有翻頁位置(解析成整數)會傳給 Orca。
   - 訂閱一定帶自己的 `subscriptionId`:不帶時取消訂閱會停掉這條連線的全部訂閱。
+- 用量(#522):
+  - context:原生聊天讀 `agentSession.options` 與訂閱事件的 `contextUsage`(`orca/options.rs`,只認 `report`、`estimate`);終端機 Agent 由它自己的對話紀錄算,和 herdr 同一份算法(`conversation::facts_of`)。
+  - 方案用量:來源以 `AgentUsage` 回報「對話用的是哪個登入」與「來源看到的用量」,要不要沿用本機讀法只在核心(`source_usage.rs`)決定:email 相同,或 Agent 的設定資料夾就是本機讀法讀的那一個;否則用來源的值,沒有就回空的 `periods`。
+  - Orca 管理的帳號一律不沿用本機讀法(email 相同也一樣)。Codex 終端機在 Orca 有管理帳號時分不出用哪一個,回報沒有。
+  - Orca 回報的用量不發用量推播。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

@@ -169,6 +169,7 @@ const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
 const FEATURE_AGENT_SOURCES: &str = "agent_sources";
 /// 其他來源的終端機照 app 的格數排,程式處理捲動時捲動也傳得進去(#521)。
 const FEATURE_AGENT_TERMINAL_FIT: &str = "agent_terminal_fit";
+const FEATURE_AGENT_SOURCE_USAGE: &str = "agent_source_usage";
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
@@ -1266,8 +1267,22 @@ impl SharedHandlers {
                 }
                 push_reply(request.request_id, outcome, PushState::unpaired_result)
             }
-            ClientMessage::UsageCodex(request) => plan_usage::codex_reply(request.request_id, self.plan_usage.codex(request.refresh == Some(true)).await),
-            ClientMessage::UsageClaude(request) => plan_usage::claude_reply(request.request_id, self.plan_usage.claude(request.refresh == Some(true)).await),
+            ClientMessage::UsageCodex(request) => {
+                let (pane, refresh) = (request.pane_id.as_deref(), request.refresh == Some(true));
+                match self.plan_usage.of_pane(&self.agent_sessions, AgentKind::Codex, pane, refresh).await {
+                    Ok(Some(served)) => plan_usage::codex_reply(request.request_id, Ok(served)),
+                    Ok(None) => plan_usage::codex_none(request.request_id),
+                    Err(failure) => plan_usage::codex_reply(request.request_id, Err(failure)),
+                }
+            }
+            ClientMessage::UsageClaude(request) => {
+                let (pane, refresh) = (request.pane_id.as_deref(), request.refresh == Some(true));
+                match self.plan_usage.of_pane(&self.agent_sessions, AgentKind::Claude, pane, refresh).await {
+                    Ok(Some(served)) => plan_usage::claude_reply(request.request_id, Ok(served)),
+                    Ok(None) => plan_usage::claude_none(request.request_id),
+                    Err(failure) => plan_usage::claude_reply(request.request_id, Err(failure)),
+                }
+            }
             message @ (ClientMessage::UsageSessionContext(_)
             | ClientMessage::ClaudeUsageStatus(_)
             | ClientMessage::ClaudeUsageInstall(_)
@@ -3114,6 +3129,7 @@ impl SharedHandlers {
         if self.agent_sessions.accepts_sources() {
             features.push(FEATURE_AGENT_SOURCES.to_owned());
             features.push(FEATURE_AGENT_TERMINAL_FIT.to_owned());
+            features.push(FEATURE_AGENT_SOURCE_USAGE.to_owned());
         }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));

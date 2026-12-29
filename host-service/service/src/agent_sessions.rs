@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
@@ -13,7 +14,7 @@ use tokio::task::JoinSet;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SourceChange, SourceFailure,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SessionUsage, SourceChange, SourceFailure,
     SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, Viewport};
@@ -477,6 +478,12 @@ impl ConnectionSessions {
 
     pub(crate) fn listed(&self, pane_id: &str) -> Result<SourceSession, ActFailure> {
         self.sessions.listed(pane_id).map(|(_, session)| session)
+    }
+
+    /// 這個 Pane 的來源回報它用哪個帳號;來源不知道這件事就是 `None`。
+    pub(crate) fn usage(&self, pane_id: &str) -> Option<BoxFuture<'static, Result<SessionUsage, SourceFailure>>> {
+        let (source, target) = self.sessions.current(pane_id, None).ok()?;
+        Some(self.sessions.others[source].source.usage()?.usage(target))
     }
 
     pub(crate) fn may_see(&self, pane_id: &str) -> bool {

@@ -24,9 +24,11 @@ use super::requests;
 use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
 use super::terminal_conversation::{TerminalConversation, TranscriptAccess, find_transcripts};
 use super::terminals::Terminals;
+use super::usage;
+use crate::agent_kind::AgentKind;
 use crate::agent_source::{
-    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure,
-    SourceRequest, SourceSession, Unavailable,
+    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, AgentUsage, Outcome, ReadRequest, Reading, RequestEnd, SessionUsage,
+    SourceChange, SourceFailure, SourceRequest, SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, Viewport};
 use crate::protocol::{AdeState, AgentCapability, TranscriptStreamEnd};
@@ -577,6 +579,42 @@ impl AgentSource for OrcaSource {
 
     fn terminals(&self) -> Option<&dyn AgentTerminals> {
         Some(self)
+    }
+
+    fn usage(&self) -> Option<&dyn AgentUsage> {
+        Some(self)
+    }
+}
+
+impl AgentUsage for OrcaSource {
+    fn usage(&self, target: ActTarget) -> BoxFuture<'static, Result<SessionUsage, SourceFailure>> {
+        let found = match &self.state().current {
+            Some(Current::Listed { sessions, .. }) => sessions.iter().find(|session| session.key == target.session).cloned(),
+            _ => None,
+        };
+        let conversation = target.conversation.as_deref().map(|id| self.conversation(id));
+        async move {
+            let (Some(session), Some(conversation)) = (found, conversation) else {
+                return Ok(SessionUsage::default());
+            };
+            let Some(agent) = session.agent.as_deref().and_then(AgentKind::from_source) else {
+                return Ok(SessionUsage::default());
+            };
+            match conversation?.1 {
+                Found::Chat(chat) => usage::of_chat(chat.calls(), chat.session_id(), agent).await,
+                Found::Terminal(terminal) => {
+                    let Some(path) = terminal.transcript_path().await?.filter(|_| session.runs_here) else {
+                        return Ok(SessionUsage::default());
+                    };
+                    match agent {
+                        AgentKind::Claude => usage::of_claude_terminal(&terminal.calls, &path).await,
+                        AgentKind::Codex => usage::of_codex_terminal(&terminal.calls, &path).await,
+                        _ => Ok(SessionUsage::default()),
+                    }
+                }
+            }
+        }
+        .boxed()
     }
 }
 

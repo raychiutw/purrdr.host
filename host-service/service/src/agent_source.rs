@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::FutureExt;
@@ -10,7 +11,7 @@ use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
-use crate::protocol::{AdeState, AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
+use crate::protocol::{AdeState, AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd};
 use crate::transcript::TranscriptFailure;
 
 pub(crate) const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
@@ -30,6 +31,10 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
         None
     }
 
+    fn usage(&self) -> Option<&dyn AgentUsage> {
+        None
+    }
+
     /// 來源沒有回報狀態(沒有設定,或還在連線)時,這台主機看得出什麼。
     fn unlisted_state(&self) -> AdeState {
         AdeState::Unknown
@@ -39,6 +44,35 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn version(&self) -> BoxFuture<'static, Option<String>> {
         std::future::ready(None).boxed()
     }
+}
+
+/// 來源知道自己的對話用哪個帳號時實作(#522)。
+pub trait AgentUsage {
+    fn usage(&self, target: ActTarget) -> BoxFuture<'static, Result<SessionUsage, SourceFailure>>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionUsage {
+    /// 對話用的登入和這台主機的比得出來時給;`None` 是不可沿用本機讀法。
+    pub host_login: Option<HostLogin>,
+    /// 來源回報的這個帳號的方案用量。
+    pub reported: Option<ReportedUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostLogin {
+    Email(String),
+    /// Agent 的設定資料夾(`CLAUDE_CONFIG_DIR`、`CODEX_HOME`)。
+    Folder(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportedUsage {
+    pub periods: Vec<PlanUsagePeriod>,
+    pub captured_at: String,
+    pub email: Option<String>,
+    pub workspace: Option<String>,
+    pub stale: bool,
 }
 
 pub(crate) const SENDS: &[AgentCapability] = &[AgentCapability::Send, AgentCapability::PostToGroup];

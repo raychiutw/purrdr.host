@@ -142,6 +142,7 @@ pub mod screen_requests;
 mod scrollback;
 pub mod session_title;
 mod shell_activity;
+mod source_usage;
 mod terminal_agent;
 mod terminal_model;
 mod terminal_prompt;
@@ -513,12 +514,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
             host_heartbeat::system_sleep_signals(),
         ))
     });
-    let plan_usage = plan_usage::PlanUsage::new(
-        config.claude_cli,
-        config.codex_cli.clone(),
-        config.transcripts.home.clone(),
-        config.work_signal.clone(),
-    );
+    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), &config.transcripts, config.work_signal.clone());
     let agent_requests = agent_requests::AgentRequests::default();
     let terminal_models = terminal_model::TerminalModels::default();
     let screen_requests = screen_requests::ScreenRequests::new(
