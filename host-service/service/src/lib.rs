@@ -31,6 +31,7 @@ mod antigravity_question;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;
 pub mod antigravity_usage;
+pub mod approval_completeness;
 pub mod approval_preview;
 mod atomic_file;
 pub mod attention;
@@ -381,6 +382,11 @@ pub struct RunningHostService {
 }
 
 impl RunningHostService {
+    /// 把為了手機改過尺寸的終端機還原;結束服務前呼叫。
+    pub async fn restore_terminals(&self) {
+        self.context.agent_sessions.restore_terminals().await;
+    }
+
     /// 背景工作的完成訊號(#354);測試等它再斷言「沒有送出」。
     pub fn work_signal(&self) -> work_signal::WorkSignal {
         self.work_signal.clone()
@@ -427,7 +433,7 @@ impl RunningHostService {
     }
 
     /// 一直執行到接受連線的迴圈結束(正式執行用)。
-    pub async fn wait(mut self) {
+    pub async fn wait(&mut self) {
         let _ = (&mut self.accept_loop).await;
     }
 }
@@ -597,7 +603,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     agent_setup.reconcile_in_background(&devices);
     let herdr_setup = herdr_setup::HerdrSetup::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup, config.state_directory.clone());
     let (orca, orca_task) = orca::supervisor::spawn(&config.state_directory, config.orca, log.clone());
-    let (orca_source, orca_source_task) = orca::OrcaSource::start(&orca);
+    let (orca_source, orca_source_task) = orca::OrcaSource::start(&orca, &config.state_directory);
     config.agent_sources.push(orca_source);
     let (agent_sessions, agent_source_watches) = agent_sessions::AgentSessions::start(
         herdr_source,

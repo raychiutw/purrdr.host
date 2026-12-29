@@ -295,10 +295,12 @@ impl Terminal {
         }
         let (agent, session_id) = (text(row, "agent"), text(row, "orcaSessionId"));
         let pane_key = text(row, "paneKey")?;
+        // 終端機結束後 Orca 仍列出 Agent,只是不帶 handle。
+        let has_terminal = features.terminal_screen && text(row, "terminalHandle").is_some();
         let kind = agent
             .as_deref()
             .and_then(AgentKind::from_source)
-            .filter(|_| features.terminal_screen && session_id.is_some());
+            .filter(|_| has_terminal && session_id.is_some());
         let session = SourceSession {
             key: short_key(TERMINAL_KEY, &pane_key),
             session: agent_session(agent.as_ref(), session_id.as_ref()),
@@ -315,7 +317,7 @@ impl Terminal {
             cwd: cwd(row),
             runs_here: runs_here(row),
             agent_session_id: None,
-            capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
+            capabilities: has_terminal.then_some(AgentCapability::Terminal).into_iter().collect(),
             requests: Vec::new(),
         };
         Some(Terminal {

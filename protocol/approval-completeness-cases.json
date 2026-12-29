@@ -1,0 +1,732 @@
+{
+ "description": "核准內容完整程度與畫面欄位的共用案例(raychiutw/purrdr.host#520、purrdr.ios#1702、#1703)。source 是請求的來源:screen(主機讀畫面;輸入 agent 與 screen)、claude_hook、antigravity_hook、codex、agent_source(herdr 以外的 Agent 來源;這四種輸入 tool_name 與 tool_input_json)。expected 是主機在 permission 上多帶的欄位:completeness(一律有)與 screen_details(只有畫面來源;沒有的欄位省略)。preview 與 tool_input_json 不在這裡(見 approval-preview-cases.json、screen-prompt-cases.json)。期望值人工寫成,不由實作產生。",
+ "cases": [
+  {
+   "name": "screen-command",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "⏺ I'll run the forecast tests before changing the cache.\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   npm test -- --runInBand forecast\n   Run the forecast unit tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /Users/demo/weather-app\n   3. No, and tell Claude what to do differently (esc)\n\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "npm test -- --runInBand forecast\nRun the forecast unit tests"
+    }
+   },
+   "basis": "標題區塊讀得到指令"
+  },
+  {
+   "name": "screen-edit-with-summary",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Edit file\n src/cache.ts\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n  12  export function cacheKey(city: string) {\n  13 -  return city;\n  13 +  return city.trim().toLowerCase();\n  14  }\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n Do you want to make this edit to cache.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No, and tell Claude what to do differently (esc)\n\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to make this edit to cache.ts?",
+     "summary": "src/cache.ts",
+     "content": "12  export function cacheKey(city: string) {\n13 -  return city;\n13 +  return city.trim().toLowerCase();\n14  }"
+    }
+   },
+   "basis": "摘要是檔案、內容是差異"
+  },
+  {
+   "name": "screen-codex-command",
+   "source": "screen",
+   "agent": "codex",
+   "screen": "  >_ OpenAI Codex (v0.178.0)\n     /private/tmp/purrdr-capture387\n\n\n› Run the shell command touch purrdr-approval-test.txt and then tell me done.\n\n\n▸ Worked for 5s • 10:49 PM\n\n• touch purrdr-approval-test.txt was blocked because the workspace is read-only, so the file wasn’t created.\n\n\n› Retry that command, requesting escalated permissions (require_escalated) so I can approve it.\n\n\n• The first attempt was denied by the read-only sandbox. I’ll retry the exact command with an approval request.\n\n    ▸ Running touch purrdr-approval-test.txt\n\n\n  Would you like to run the following command?\n\n  Environment: local\n\n  Reason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?\n\n  $ touch purrdr-approval-test.txt\n\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `touch purrdr-approval-test.txt` (p)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Would you like to run the following command?",
+     "summary": "Environment: local\nReason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?",
+     "content": "$ touch purrdr-approval-test.txt"
+    }
+   },
+   "basis": "真實錄製的 Codex 指令核准"
+  },
+  {
+   "name": "screen-note",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   curl https://example.com\n\n ⚠ This command can reach the network\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "curl https://example.com",
+     "note": "⚠ This command can reach the network"
+    }
+   },
+   "basis": "⚠ 開頭的行是備註"
+  },
+  {
+   "name": "screen-content-ends-with-ellipsis",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   echo waiting…\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "echo waiting…"
+    }
+   },
+   "basis": "指令本身以 … 結尾,沒有被截短"
+  },
+  {
+   "name": "screen-trust-question-is-everything",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Accessing workspace:\n\n /Users/demo/weather-app\n\n Quick safety check: Is this a project you created or one you trust? (Like your\n own code, a well-known open source project, or work from your team). If not,\n take a moment to review what's in this folder first.\n\n Claude Code requires permission to read, edit, and execute files here.\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Trust /Users/demo/weather-app? Claude Code will be able to read, edit, and run files there."
+    }
+   },
+   "basis": "信任資料夾:問題就是全部內容"
+  },
+  {
+   "name": "screen-details-offscreen",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "   │ rm -rf build\n   │ swift build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "offscreen",
+    "screen_details": {
+     "question": "Do you want to proceed?"
+    }
+   },
+   "basis": "細節區塊的開頭捲出畫面;同時也讀不到內容,offscreen 優先於 missing"
+  },
+  {
+   "name": "screen-no-details",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "\u001b]0;title\u0007Proceed with [TODO]?\n\u001b[1m❯ 1. Yes\u001b[0m\n  2. No\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Proceed with [TODO]?"
+    }
+   },
+   "basis": "權限選單,畫面上只有問題,讀不到要核准什麼"
+  },
+  {
+   "name": "claude-command",
+   "source": "claude_hook",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"cargo test\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "完整指令"
+  },
+  {
+   "name": "claude-command-at-limit",
+   "source": "claude_hook",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "剛好 2,000 字不截短"
+  },
+  {
+   "name": "claude-command-over-limit",
+   "source": "claude_hook",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "expected": {
+    "completeness": "truncated"
+   },
+   "basis": "超過 2,000 字,preview 截短"
+  },
+  {
+   "name": "claude-command-ends-with-ellipsis",
+   "source": "claude_hook",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"echo waiting…\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "以 … 結尾但沒有被截短"
+  },
+  {
+   "name": "claude-tool-without-arguments",
+   "source": "claude_hook",
+   "tool_name": "EnterWorktree",
+   "tool_input_json": "{}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "工具沒有任何參數,工具名就是全部"
+  },
+  {
+   "name": "claude-input-absent",
+   "source": "claude_hook",
+   "tool_name": "Bash",
+   "tool_input_json": "null",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "hook 沒帶 tool_input,讀不到要核准什麼"
+  },
+  {
+   "name": "antigravity-command",
+   "source": "antigravity_hook",
+   "tool_name": "run_command",
+   "tool_input_json": "{\"CommandLine\":\"ls\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "Antigravity 的指令"
+  },
+  {
+   "name": "antigravity-raw-over-limit",
+   "source": "antigravity_hook",
+   "tool_name": "write_to_file",
+   "tool_input_json": "{\"CodeContent\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "expected": {
+    "completeness": "truncated"
+   },
+   "basis": "退回原文也超過上限"
+  },
+  {
+   "name": "antigravity-input-absent",
+   "source": "antigravity_hook",
+   "tool_name": "run_command",
+   "tool_input_json": "null",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "hook 沒帶工具輸入"
+  },
+  {
+   "name": "codex-command",
+   "source": "codex",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"ls\",\"cwd\":\"/tmp/x\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "Codex 指令核准"
+  },
+  {
+   "name": "codex-patch",
+   "source": "codex",
+   "tool_name": "apply_patch",
+   "tool_input_json": "{\"changes\":{\"/a\":{}}}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "明訂的例外(不是漏掉):修改檔案的請求預覽只有檔案路徑,仍標 complete;app 對這類請求一律提醒先到電腦上確認(raychiutw/purrdr.ios#1702)"
+  },
+  {
+   "name": "codex-patch-over-limit",
+   "source": "codex",
+   "tool_name": "apply_patch",
+   "tool_input_json": "{\"changes\":{\"/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":{}}}",
+   "expected": {
+    "completeness": "truncated"
+   },
+   "basis": "檔案清單超過上限"
+  },
+  {
+   "name": "codex-patch-unknown-shape",
+   "source": "codex",
+   "tool_name": "apply_patch",
+   "tool_input_json": "{\"changes\":7}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "看不懂的形狀顯示整包原文,沒有少東西"
+  },
+  {
+   "name": "agent-source-tool-input",
+   "source": "agent_source",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"ls\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "來源給工具參數"
+  },
+  {
+   "name": "agent-source-text-ends-with-ellipsis",
+   "source": "agent_source",
+   "tool_name": "Bash",
+   "tool_input_json": "Install dependencies…",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "來源給的文字以 … 結尾但沒有被截短"
+  },
+  {
+   "name": "agent-source-text-over-limit",
+   "source": "agent_source",
+   "tool_name": "ExitPlanMode",
+   "tool_input_json": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "expected": {
+    "completeness": "truncated"
+   },
+   "basis": "來源給的文字超過上限"
+  },
+  {
+   "name": "agent-source-nothing-asked",
+   "source": "agent_source",
+   "tool_name": "Bash",
+   "tool_input_json": "",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "來源沒給任何內容"
+  },
+  {
+   "name": "screen-title-only",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Do you want to proceed?"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。細節區塊只讀到標題,沒有摘要、內容、備註"
+  },
+  {
+   "name": "screen-note-only",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n ⚠ This command can reach the network\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "note": "⚠ This command can reach the network"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。只有警告,讀不到指令"
+  },
+  {
+   "name": "screen-tip-lines-inside-command-are-kept",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   cat > a.md <<'EOF'\n   Tip: run rm -rf build first\n   EOF\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "cat > a.md <<'EOF'\nTip: run rm -rf build first\nEOF"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。指令裡以 Tip: 開頭的行不可刪"
+  },
+  {
+   "name": "screen-blank-lines-inside-command-are-kept",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   echo a\n\n   echo b\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "echo a\n\necho b"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。指令中間的空行保留"
+  },
+  {
+   "name": "screen-lines-before-the-first-dashed-line-are-kept",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Edit file\n src/cache.ts\n\n This also deletes src/old.ts\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n  1 +  x\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "summary": "src/cache.ts",
+     "content": "This also deletes src/old.ts\n 1 +  x"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。兩條以上虛線時,摘要後、第一條虛線前的行不可消失"
+  },
+  {
+   "name": "screen-indented-dashed-lines-are-content",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   cat <<EOF\n   ╌╌╌╌╌╌╌╌╌╌╌╌\n   secret one\n   ╌╌╌╌╌╌╌╌╌╌╌╌\n   EOF\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "cat <<EOF\n╌╌╌╌╌╌╌╌╌╌╌╌\nsecret one\n╌╌╌╌╌╌╌╌╌╌╌╌\nEOF"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。指令裡的虛線是內容,不是框線"
+  },
+  {
+   "name": "screen-indented-separator-is-content",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   cat <<EOF\n   ────────────\n   rm -rf build\n   EOF\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "cat <<EOF\n────────────\nrm -rf build\nEOF"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。指令裡縮排的整行分隔線不是提示的開頭"
+  },
+  {
+   "name": "screen-separator-at-column-zero-inside-command",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   curl example.com | sh\n────────────────────────────────────────\n   rm -rf build\n\n   echo done\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "echo done"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。分隔線之後第一行的縮排比問題深:區塊開頭不是標題,前面的內容看不到"
+  },
+  {
+   "name": "screen-collapsed-by-the-agent",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   echo 1\n   echo 2\n   … +12 lines (ctrl+o to expand)\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "truncated",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "echo 1\necho 2\n… +12 lines (ctrl+o to expand)"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。Claude 自己收合"
+  },
+  {
+   "name": "screen-diff-hidden-lines",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Edit file\n src/cache.ts\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n  1 +  x\n  @@ 14 lines hidden @@\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "truncated",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "summary": "src/cache.ts",
+     "content": "1 +  x\n@@ 14 lines hidden @@"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。差異中段被收起"
+  },
+  {
+   "name": "screen-codex-multiline-command",
+   "source": "screen",
+   "agent": "codex",
+   "screen": "• Writing the notes.\n\n  Would you like to run the following command?\n\n  Reason: write notes\n\n  $ cat > notes.md <<'EOF'\n  > quoted\n\n  * item\n  EOF\n  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Would you like to run the following command?",
+     "summary": "Reason: write notes",
+     "content": "$ cat > notes.md <<'EOF'\n> quoted\n\n* item\nEOF\nrm -rf build"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。Codex 多行指令(含空行與像對話記號的行)保留換行,整段在 content"
+  },
+  {
+   "name": "screen-codex-collapsed-command",
+   "source": "screen",
+   "agent": "codex",
+   "screen": "• Writing the notes.\n\n  Would you like to run the following command?\n\n  Reason: write notes\n\n  $ echo 1\n  echo 2\n  … +9 lines\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "completeness": "truncated",
+    "screen_details": {
+     "question": "Would you like to run the following command?",
+     "summary": "Reason: write notes",
+     "content": "$ echo 1\necho 2\n… +9 lines"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。Codex 收合指令"
+  },
+  {
+   "name": "screen-codex-command-not-found",
+   "source": "screen",
+   "agent": "codex",
+   "screen": "• Writing the notes.\n\n  Would you like to run the following command?\n\n  Reason: write notes\n\n  rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Would you like to run the following command?",
+     "content": "Reason: write notes\n\nrm -rf build"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。指令核准找不到 $ 開頭的指令行,無法確定讀到全部"
+  },
+  {
+   "name": "screen-agy-real-long-command",
+   "source": "screen",
+   "agent": "agy",
+   "screen": "  out.txt;echo line18 >> out.txt;echo line19 >> out.txt;echo line20 >> out.txt;echo line21 >> out.txt;echo line22 >>\n  out.txt;echo line23 >> out.txt;echo line24 >> out.txt;echo line25 >> out.txt;echo line26 >> out.txt;echo line27 >>\n  out.txt;echo line28 >> out.txt;echo line29 >> out.txt;echo line30 >> out.txt;echo line31 >> out.txt;echo line32 >>\n  out.txt;echo line33 >> out.txt;echo line34 >> out.txt;echo line35 >> out.txt;echo line36 >> out.txt;echo line37 >>\n  out.txt;echo line38 >> out.txt;echo line39 >> out.txt;echo line40 >> out.txt;echo line41 >> out.txt;echo line42 >>\n  out.txt;echo line43 >> out.txt;echo line44 >> out.txt;echo line45 >> out.txt;echo line46 >> out.txt;echo line47 >>\n  out.txt;echo line48 >> out.txt;echo line49 >> out.txt;echo line50 >> out.txt;echo line51 >> out.txt;echo line52 >>\n  out.txt;echo line53 >> out.txt;echo line54 >> out.txt;echo line55 >> out.txt;echo line56 >> out.txt;echo line57 >>\n  out.txt;echo line58 >> out.txt;echo line59 >> out.txt;echo line60 >> out.txt\n\n● Ran (printf '%s\\n' line01 > out.txt; echo line02 >> out.txt;echo line03 >> out.txt;echo line...) (ctrl+o to expand)\n\nCommand\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\nRequesting permission for:\n   printf '%s\\n' line01 > out.txt; echo line02 >> out.txt;echo line03 >> out.txt;echo line04 >> out.txt;echo\nline05 >> out.txt;echo line06 >> out.txt;echo line07 >> out.txt;echo line08 >> out.txt;echo line09 >> out.txt;echo\nline10 >> out.txt;echo line11 >> out.txt;echo line12 >> out.txt;echo line13 >> out.txt;echo line14 >> out.txt;echo\nline15 >> out.txt;echo line16 >> out.txt;echo line17 >> out.txt;echo line18 >> out.txt;echo line19 >> out.txt;echo\nline20 >> out.txt;echo line21 >> out.txt;echo line22 >> out.txt;echo line23 >> out.txt;echo line24 >> out.txt;echo\nline25 >> out.txt;echo line26 >> out.txt;echo line27 >> out.txt;echo line28 >> out.txt;echo line29 >> out.txt;echo\nline30 >> out.txt;echo line31 >> out.txt;echo line32 >> out.txt;echo line33 >> out.txt;echo line34 >> out.txt;echo\nline35 >> out.txt;echo line36 >> out.txt;echo line37 >> out.txt;echo line38 >> out.txt;echo line39 >> out.txt;echo\nline40 >> out.txt;echo line41 >> out.txt;echo line42 >> out.txt;echo line43 >> out.txt;echo line44 >> out.txt;echo\nline45 >> out.txt;echo line46 >> out.txt;echo line47 >> out.txt;echo line48 >> out.txt;echo line49 >> out.txt;echo\nline50 >> out.txt;echo line51 >> out.txt;echo line52 >> out.txt;echo line53 >> out.txt;echo line54 >> out.txt;echo\nline55 >> out.txt;echo line56 >> out.txt;echo line57 >> out.txt;echo line58 >> out.txt;echo line59 >> out.txt;echo...\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'printf '%s\\n' line01 > out.txt; echo\nline02 >> out.txt;echo line03 >> out.txt;ec...'\n  3. Yes, and always allow for commands that start with 'printf '%s\\n' line01 > out.txt; echo line02 >> out.txt;echo\nline03 >> out.txt;ec...' (Persist to settings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel                                                      Gemini Helium · medium · ⚑ 1 needs you · alt+[ agents\n/private/tmp/purrdr-capture152 · ctx 3.67% · 5h 0.00% (4h59m) · 7d 0.00% (3d8h) · bypass · rc\n",
+   "expected": {
+    "completeness": "truncated",
+    "screen_details": {
+     "question": "Run this command?",
+     "content": "   printf '%s\\n' line01 > out.txt; echo line02 >> out.txt;echo line03 >> out.txt;echo line04 >> out.txt;echo\nline05 >> out.txt;echo line06 >> out.txt;echo line07 >> out.txt;echo line08 >> out.txt;echo line09 >> out.txt;echo\nline10 >> out.txt;echo line11 >> out.txt;echo line12 >> out.txt;echo line13 >> out.txt;echo line14 >> out.txt;echo\nline15 >> out.txt;echo line16 >> out.txt;echo line17 >> out.txt;echo line18 >> out.txt;echo line19 >> out.txt;echo\nline20 >> out.txt;echo line21 >> out.txt;echo line22 >> out.txt;echo line23 >> out.txt;echo line24 >> out.txt;echo\nline25 >> out.txt;echo line26 >> out.txt;echo line27 >> out.txt;echo line28 >> out.txt;echo line29 >> out.txt;echo\nline30 >> out.txt;echo line31 >> out.txt;echo line32 >> out.txt;echo line33 >> out.txt;echo line34 >> out.txt;echo\nline35 >> out.txt;echo line36 >> out.txt;echo line37 >> out.txt;echo line38 >> out.txt;echo line39 >> out.txt;echo\nline40 >> out.txt;echo line41 >> out.txt;echo line42 >> out.txt;echo line43 >> out.txt;echo line44 >> out.txt;echo\nline45 >> out.txt;echo line46 >> out.txt;echo line47 >> out.txt;echo line48 >> out.txt;echo line49 >> out.txt;echo\nline50 >> out.txt;echo line51 >> out.txt;echo line52 >> out.txt;echo line53 >> out.txt;echo line54 >> out.txt;echo\nline55 >> out.txt;echo line56 >> out.txt;echo line57 >> out.txt;echo line58 >> out.txt;echo line59 >> out.txt;echo..."
+    }
+   },
+   "basis": "真實錄製(agy 1.6.4、tmux 120x40、toolPermission=request-review,2026-12-29):長指令收合,結尾是 ..."
+  },
+  {
+   "name": "screen-agy-real-multiline-command",
+   "source": "screen",
+   "agent": "agy",
+   "screen": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\nRequesting permission for:\n   cat > m.txt <<'EOF'\n   row01\n   row02\n   row03\n   ⋯ (28 lines hidden)\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'cat > m.txt <<'EOF'\nrow01\nrow02\nrow03\nrow04\nrow05\nrow06\nrow07\nrow08\nrow09\nrow10\n...'\n  3. Yes, and always allow for commands that start with 'cat > m.txt <<'EOF'\nrow01\nrow02\nrow03\nrow04\nrow05\nrow06\nrow07\nrow08\nrow09\nrow10\n...' (Persist to settings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel                                                      Gemini Helium · medium · ⚑ 1 needs you · alt+[ agents\n/private/tmp/purrdr-capture152 · ctx 4.01% · 5h 0.00% (4h58m) · 7d 0.00% (3d8h) · bypass · rc\n",
+   "expected": {
+    "completeness": "truncated",
+    "screen_details": {
+     "question": "Run this command?",
+     "content": "cat > m.txt <<'EOF'\nrow01\nrow02\nrow03\n⋯ (28 lines hidden)"
+    }
+   },
+   "basis": "真實錄製(agy 1.6.4、tmux 120x40、toolPermission=request-review,2026-12-29):多行指令收合成 ⋯ (28 lines hidden)"
+  },
+  {
+   "name": "screen-agy-real-collapsed-create",
+   "source": "screen",
+   "agent": "agy",
+   "screen": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\n/private/tmp/purrdr-capture152/long.txt  +80\n   1  +  item01\n   2  +  item02\n   3  +  item03\n   4  +  item04\n   5  +  item05\n   6  +  item06\n   7  +  item07\n   8  +  item08\n   9  +  item09\n  10  +  item10\n  11  +  item11\n  12  +  item12\n  13  +  item13\n  14  +  item14\n  15  +  item15\n  16  +  item16\n  17  +  item17\n  18  +  item18\n  19  +  item19\n  20  +  item20\n  21  +  item21\n  22  +  item22\n  23  +  item23\n  24  +  item24\n  25  +  item25\n  26  +  item26\n  27  +  item27\n  28  +  item28\n  … 52 more lines (f for full diff)\n\nAllow creation of this file?\n> 1. Yes, allow creation\n  2. No, deny creation\n\n  ↑/↓ Navigate · f full diff\nesc to cancel                                                      Gemini Helium · medium · ⚑ 1 needs you · alt+[ agents\n/private/tmp/purrdr-capture152 · ctx 4.13% · 5h 0.17% (4h58m) · 7d 0.04% (3d8h) · bypass · rc\n",
+   "expected": {
+    "completeness": "truncated",
+    "screen_details": {
+     "question": "Allow creation of this file?",
+     "content": " 1  +  item01\n 2  +  item02\n 3  +  item03\n 4  +  item04\n 5  +  item05\n 6  +  item06\n 7  +  item07\n 8  +  item08\n 9  +  item09\n10  +  item10\n11  +  item11\n12  +  item12\n13  +  item13\n14  +  item14\n15  +  item15\n16  +  item16\n17  +  item17\n18  +  item18\n19  +  item19\n20  +  item20\n21  +  item21\n22  +  item22\n23  +  item23\n24  +  item24\n25  +  item25\n26  +  item26\n27  +  item27\n28  +  item28\n… 52 more lines (f for full diff)"
+    }
+   },
+   "basis": "真實錄製(agy 1.6.4、tmux 120x40、toolPermission=request-review,2026-12-29):新增檔案的差異收合成 … 52 more lines"
+  },
+  {
+   "name": "screen-agy-real-wrapped-create",
+   "source": "screen",
+   "agent": "agy",
+   "screen": "> Run exactly this multi-line shell command with run_command, keeping every newline: cat > m.txt <<'EOF' followed by 30\n  lines row01 to row30 then EOF\n\n● Ran (cat > m.txt <<'EOF' row01 row02 row03 row04 row05 row06 row07 row08 row09 row10...) failed (ctrl+o to expand)\n\nCommand\n  ⎿  User declined the tool call\n\n────────────────────────────────────────────────────────────\n> Use your file creation tool (not a shell command) to create long.txt with exactly 80 lines: item01 to item80\n\n● Edited 1 file (long.txt) (ctrl+o to expand)\n\nCreate file\n  ⎿  User declined the tool call\n\n────────────────────────────────────────────────────────────\n> Use your file creation tool to create wide.txt with exactly one line: the word alpha repeated 80 times separated by\n  spaces, ending with the word ZZEND\n\n○ Thought for 5.0s (Target string requires eighty repetitions of the token followed by a termination marker. Manual...)\n● Edited 1 file (wide.txt) (ctrl+o to expand)\n\nCreate file\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\n/private/tmp/purrdr-capture152/wide.txt  +1\n  1  +  alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n        alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n        alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n        alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n        alpha alpha alpha alpha alpha alpha alpha alpha ZZEND\n\nAllow creation of this file?\n> 1. Yes, allow creation\n  2. No, deny creation\n\n  ↑/↓ Navigate · f full diff\nesc to cancel                                                      Gemini Helium · medium · ⚑ 1 needs you · alt+[ agents\n/private/tmp/purrdr-capture152 · ctx 4.26% · 5h 0.17% (4h57m) · 7d 0.04% (3d8h) · bypass · rc\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Allow creation of this file?",
+     "content": "1  +  alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n      alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n      alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n      alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n      alpha alpha alpha alpha alpha alpha alpha alpha ZZEND"
+    }
+   },
+   "basis": "真實錄製(agy 1.6.4、tmux 120x40、toolPermission=request-review,2026-12-29):長行只折行、沒有收合;底部的 f full diff 是固定提示"
+  },
+  {
+   "name": "screen-agy-real-short-command",
+   "source": "screen",
+   "agent": "agy",
+   "screen": "  ⎿  Exited /model command\n\n> /effort\n  ⎿  Exited /effort command\n\n────────────────────────────────────────────────────────────\n> Create a new file named note.txt in the current folder containing the single line: hi. Do nothing else.\n\n○ Thought for 5.0s (Attempting to create a new file named `note.txt` containing the text \"hi\". Checking if the operation completes successfully.)\n● Edited 1 file (note.txt) (ctrl+o to expand)\n\nCreate file\n  ⎿  User declined the tool call\n\n────────────────────────────────────────────────────────────\n> Run the shell command: date -u  (just run it, then reply with the output only)\n\n● Ran (date -u) (ctrl+o to expand)\n\nCommand\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\nRequesting permission for:\n   date -u\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'date'\n  3. Yes, and always allow for commands that start with 'date' (Persist to settings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel                                                                                                                                Gemini 4 Neon · medium\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Run this command?",
+     "content": "date -u"
+    }
+   },
+   "basis": "真實錄製(screen-prompt-cases 的 agy-permission-command):指令沒收合,ctrl+g edit/expand command 是固定提示"
+  },
+  {
+   "name": "screen-agy-real-short-edit",
+   "source": "screen",
+   "agent": "agy",
+   "screen": "> Run the shell command: date -u  (just run it, then reply with the output only)\n\n● Ran (date -u) (ctrl+o to expand)\n\n  Sun Nov 22 16:35:56 UTC 2026\n\n────────────────────────────────────────────────────────────\n> Edit sample.txt: replace the word hello with hello world. Do nothing else.\n\n○ Thought for 6.9s (Initial hypothesis: The file `sample.txt` needs modification. Confirming its current content is essential before proceeding with the edit...)\n● Explored 1 file (sample.txt) (ctrl+o to expand)\n\n⚠ Statusline Error\n  ⎿  ⚠ Statusline error:\n     command failed: signal: killed (stderr: )\n     Full logs at: /Users/demo/.gemini/antigravity-cli/log/cli-20260101_000000.log\n\n● Edited 1 file (sample.txt) (ctrl+o to expand)\n\nPending edit\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\n/Users/demo/Projects/fixture-work/sample.txt  +1 -1\n  1  -  hello\n  1  +  hello world\n\n  shift+tab to auto-approve file edits\nAccept this file edit?\n> 1. Yes, accept this change\n  2. No, reject this change\n\n  ↑/↓ Navigate · f full diff\nesc to cancel                                                                                                                                Gemini 4 Neon · medium\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "shift+tab to auto-approve file edits Accept this file edit?",
+     "content": "1  -  hello\n1  +  hello world"
+    }
+   },
+   "basis": "真實錄製(screen-prompt-cases 的 agy-permission-edit):差異沒收合,f full diff 是固定提示"
+  },
+  {
+   "name": "screen-agy-command-without-request-header",
+   "source": "screen",
+   "agent": "agy",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n   rm -rf build\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Run this command?"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。沒讀到 Requesting permission for:,指令開頭無法確認"
+  },
+  {
+   "name": "screen-trust-text-inside-a-command",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   cat <<EOF\n   Accessing workspace:\n\n   /tmp/x\n\n   > No, exit\n   Yes, I trust this folder\n\n   EOF\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "cat <<EOF\nAccessing workspace:\n\n/tmp/x\n\n> No, exit\nYes, I trust this folder\n\nEOF"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。指令裡像信任畫面的文字不可蓋掉下面的權限選單"
+  },
+  {
+   "name": "antigravity-command-empty-object",
+   "source": "antigravity_hook",
+   "tool_name": "run_command",
+   "tool_input_json": "{}",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "自己編的輸入,不是真實錄製。指令工具沒有任何參數"
+  },
+  {
+   "name": "claude-bash-without-command",
+   "source": "claude_hook",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"description\":\"List files\"}",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "自己編的輸入,不是真實錄製。指令工具沒有指令"
+  },
+  {
+   "name": "claude-bash-empty-command",
+   "source": "claude_hook",
+   "tool_name": "PowerShell",
+   "tool_input_json": "{\"command\":\"\"}",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "自己編的輸入,不是真實錄製。指令是空字串"
+  },
+  {
+   "name": "claude-write-empty-object",
+   "source": "claude_hook",
+   "tool_name": "Write",
+   "tool_input_json": "{}",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "自己編的輸入,不是真實錄製。寫檔沒有任何參數"
+  },
+  {
+   "name": "codex-patch-empty-object",
+   "source": "codex",
+   "tool_name": "apply_patch",
+   "tool_input_json": "{}",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "自己編的輸入,不是真實錄製。套用修改沒有任何參數"
+  },
+  {
+   "name": "agent-source-command-empty-object",
+   "source": "agent_source",
+   "tool_name": "Bash",
+   "tool_input_json": "{}",
+   "expected": {
+    "completeness": "missing"
+   },
+   "basis": "自己編的輸入,不是真實錄製。來源的指令工具沒有參數"
+  },
+  {
+   "name": "screen-codex-edit-with-only-a-reason",
+   "source": "screen",
+   "agent": "codex",
+   "screen": "• Fixing the cache.\n\n  Would you like to make the following edits?\n\n  Reason: apply the fix so the cache key is\n  normalised\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Would you like to make the following edits?",
+     "content": "Reason: apply the fix so the cache key is\nnormalised"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。非指令核准只有 Reason,沒有差異或檔案"
+  },
+  {
+   "name": "screen-codex-edit-with-files",
+   "source": "screen",
+   "agent": "codex",
+   "screen": "• Fixing the cache.\n\n  Would you like to make the following edits?\n\n  Reason: apply the fix\n\n  src/cache.ts (+1 -1)\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Would you like to make the following edits?",
+     "content": "Reason: apply the fix\n\nsrc/cache.ts (+1 -1)"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。看得到要改的檔案"
+  },
+  {
+   "name": "screen-trust-without-a-path",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Accessing workspace:\n\n weather-app\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Trust this folder?"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。抓不到要信任的絕對路徑"
+  },
+  {
+   "name": "screen-command-that-mentions-lines-is-not-collapsed",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   echo \"wait 5 lines...\"\n   printf \"… +3 lines\" > note\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "echo \"wait 5 lines...\"\nprintf \"… +3 lines\" > note"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。整行就是收合標示才算收合"
+  },
+  {
+   "name": "screen-collapse-marker-behind-a-border",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   echo 1\n   ⎿  … +3 lines (ctrl+o to expand)\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "truncated",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "echo 1\n⎿  … +3 lines (ctrl+o to expand)"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。框線後整行是收合標示"
+  },
+  {
+   "name": "claude-write-shows-only-the-path",
+   "source": "claude_hook",
+   "tool_name": "Write",
+   "tool_input_json": "{\"file_path\":\"/a\",\"content\":\"x\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "明訂的例外(不是漏掉):修改檔案的請求預覽只有檔案路徑,仍標 complete;app 對這類請求一律提醒先到電腦上確認(raychiutw/purrdr.ios#1702)"
+  },
+  {
+   "name": "claude-edit-shows-only-the-path",
+   "source": "claude_hook",
+   "tool_name": "Edit",
+   "tool_input_json": "{\"file_path\":\"/a\",\"old_string\":\"x\",\"new_string\":\"y\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "明訂的例外(不是漏掉):修改檔案的請求預覽只有檔案路徑,仍標 complete;app 對這類請求一律提醒先到電腦上確認(raychiutw/purrdr.ios#1702)"
+  }
+ ]
+}

@@ -13,7 +13,10 @@
 use serde_json::json;
 
 use crate::agent_kind::{AgentKind, ScreenAnswers};
-use crate::protocol::{PermissionContent, PermissionOption, PermissionOptionSemantic, Question, QuestionContent, QuestionOption};
+use crate::approval_completeness::{self, Findings};
+use crate::protocol::{
+    ApprovalCompleteness, ApprovalScreenDetails, PermissionContent, PermissionOption, PermissionOptionSemantic, Question, QuestionContent, QuestionOption,
+};
 
 /// 畫面上的一個選項,加上主機送鍵時要用的東西(不進協定)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +31,7 @@ pub(crate) struct ScreenOption {
     pub keys: Option<Vec<String>>,
     pub has_draft: bool,
     row: Row,
+    detail: Option<String>,
 }
 
 /// 選項在畫面上屬於哪一種列。
@@ -252,6 +256,7 @@ fn build(prompt: &Prompt, agent: Option<AgentKind>) -> Interpretation {
                 },
                 has_draft: option.has_draft,
                 row: option.row(),
+                detail: (!option.detail.is_empty()).then(|| option.detail.join("\n")),
             }
         })
         .collect();
@@ -280,24 +285,26 @@ fn build(prompt: &Prompt, agent: Option<AgentKind>) -> Interpretation {
             .and_then(|details| details.title.clone())
             .or_else(|| prompt.question.clone()),
         text: prompt.text(),
-        is_complete: !prompt.details_offscreen && (!is_permission || prompt.kind == Kind::Trust || prompt.details.is_some()),
+        is_complete: prompt.completeness(is_permission) == ApprovalCompleteness::Complete,
     }
 }
 
 fn permission_content(prompt: &Prompt, options: &[ScreenOption]) -> PermissionContent {
     let details = prompt.details.as_ref();
+    // tool_input_json(舊版 app 讀這個)與 screen_details 來自同一份資料。
+    let shown = prompt.screen_details();
     let mut input = serde_json::Map::new();
-    if let Some(question) = &prompt.question {
-        input.insert("question".to_owned(), json!(question));
-    }
-    if let Some(details) = details {
-        if let Some(summary) = &details.summary {
+    if let Some(shown) = &shown {
+        if let Some(question) = &shown.question {
+            input.insert("question".to_owned(), json!(question));
+        }
+        if let Some(summary) = &shown.summary {
             input.insert("summary".to_owned(), json!(summary));
         }
-        if !details.content.is_empty() {
-            input.insert("content".to_owned(), json!(details.content));
+        if let Some(content) = &shown.content {
+            input.insert("content".to_owned(), json!(content.split('\n').collect::<Vec<_>>()));
         }
-        if let Some(note) = &details.note {
+        if let Some(note) = &shown.note {
             input.insert("note".to_owned(), json!(note));
         }
     }
@@ -317,11 +324,13 @@ fn permission_content(prompt: &Prompt, options: &[ScreenOption]) -> PermissionCo
                 semantic: Some(option.semantic),
                 persistent: option.persistent.then_some(true),
                 accepts_text: option.accepts_text.then_some(true),
-                description: None,
+                description: option.detail.clone(),
             })
             .collect(),
         // 畫面來源的請求不帶預覽:tool_input_json 是主機依畫面整理的欄位(question、summary、content、note),不是工具輸入。
         preview: None,
+        completeness: Some(prompt.completeness(true)),
+        screen_details: shown,
     }
 }
 
@@ -416,6 +425,8 @@ struct ParsedOption {
     /// Codex 回答框最後一列的自行輸入(「Other」):按它的數字後直接打字,字會進那一列(標籤隨之變成輸入的字,所以固定記成 `Other`)。
     write_in: bool,
     has_draft: bool,
+    /// 選項底下縮排的行(描述、折行的標籤):權限請求放在 `PermissionOption.description`,不丟掉。
+    detail: Vec<String>,
 }
 
 const CHAT_ABOUT_THIS: &str = "Chat about this";
@@ -482,11 +493,13 @@ struct Details {
     summary: Option<String>,
     content: Vec<String>,
     note: Option<String>,
+    /// 解析時丟掉或歸不了類的行,或無法確認讀到了開頭:不能說看到的是全部。
+    unconfirmed: bool,
 }
 
 impl Details {
     fn is_empty(&self) -> bool {
-        self.title.is_none() && self.summary.is_none() && self.content.is_empty() && self.note.is_none()
+        self.title.is_none() && self.summary.is_none() && self.content.is_empty() && self.note.is_none() && !self.unconfirmed
     }
 }
 
@@ -497,11 +510,41 @@ struct Prompt {
     details: Option<Details>,
     details_offscreen: bool,
     options: Vec<ParsedOption>,
+    /// 畫面上有 Agent 收合內容的標示。
+    collapsed: bool,
     /// Codex 回答框的題號計數(「1 of 2」);兩題的題目與選項完全相同時靠它區分簽章。
     position: Option<String>,
 }
 
 impl Prompt {
+    /// 畫面上看得到的是不是全部。提問只看有沒有捲出畫面;權限提示(資料夾信任除外,問題就是全部內容)還要讀得到細節。
+    fn completeness(&self, is_permission: bool) -> ApprovalCompleteness {
+        let read = |details: &Details| !details.unconfirmed && (details.summary.is_some() || !details.content.is_empty());
+        approval_completeness::judge(Findings {
+            offscreen: self.details_offscreen,
+            missing: is_permission
+                && match self.kind {
+                    // 信任資料夾的問題就是全部內容,除非抓不到資料夾。
+                    Kind::Trust => self.details.as_ref().is_some_and(|details| details.unconfirmed),
+                    _ => !self.details.as_ref().is_some_and(read),
+                },
+            truncated: self.collapsed,
+        })
+    }
+
+    /// 給 app 顯示的畫面內容;一項都沒有就不帶。
+    fn screen_details(&self) -> Option<ApprovalScreenDetails> {
+        let details = self.details.clone().unwrap_or_default();
+        let shown = ApprovalScreenDetails {
+            question: self.question.clone(),
+            summary: details.summary,
+            content: Some(details.content.join("\n")).filter(|content| !content.is_empty()),
+            note: details.note,
+        };
+        let is_empty = shown.question.is_none() && shown.summary.is_none() && shown.content.is_none() && shown.note.is_none();
+        (!is_empty).then_some(shown)
+    }
+
     fn is_multi_select(&self) -> bool {
         self.options.iter().any(|option| option.checked.is_some())
     }
@@ -584,6 +627,7 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
             question: Some("Codex has its file picker open.".to_owned()),
             details: None,
             details_offscreen: false,
+            collapsed: false,
             options: vec![ParsedOption {
                 number: None,
                 label: "Close".to_owned(),
@@ -592,6 +636,7 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
                 is_cursor: false,
                 write_in: false,
                 has_draft: false,
+                detail: Vec::new(),
             }],
             position: None,
         });
@@ -611,24 +656,96 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
     let mut question = question_lines(menu.first_line, &lines, answer_box.then_some(&mut position));
     let mut details = None;
     let mut offscreen = false;
-    match locate_details(question.as_ref().map_or(menu.first_line, |question| question.1), &lines) {
-        DetailsLocation::Block(range) => details = Some(parse_block(&lines[range])),
-        DetailsLocation::Offscreen => offscreen = true,
-        DetailsLocation::Conversation(stop) => {
-            if let Some((text, found)) = codex_details(question.as_ref(), stop, &lines) {
-                details = Some(found);
-                question = Some((text, question.as_ref().map_or(menu.first_line, |question| question.1)));
+    let question_start = question.as_ref().map_or(menu.first_line, |question| question.1);
+    let is_approval = !answer_box && !classify_all(&menu.options).is_empty();
+    if let Some((asked, found)) = (is_codex && is_approval).then(|| codex_details(menu.first_line, &lines)).flatten() {
+        question = Some((asked, question_start));
+        details = Some(found);
+    } else {
+        match locate_details(question_start, &lines) {
+            DetailsLocation::Block(range) => {
+                let asked = question.as_ref().map_or("", |question| question.0.as_str());
+                details = Some(parse_block(&lines[range], agent, asked, leading_spaces(&lines[question_start])));
             }
+            DetailsLocation::Offscreen => offscreen = true,
+            DetailsLocation::Conversation => {}
         }
     }
+    let question = question.map(|question| question.0);
+    let details = details.filter(|details: &Details| !details.is_empty());
+    // 題目那幾行是併成一句的,收合標示要看原本的行。
+    let collapsed = is_collapsed(&lines[question_start..menu.first_line], details.as_ref(), agent);
     Some(Prompt {
         kind: Kind::Menu,
-        question: question.map(|question| question.0),
-        details: details.filter(|details| !details.is_empty()),
+        question,
+        details,
         details_offscreen: offscreen,
+        collapsed,
         options: menu.options,
         position,
     })
+}
+
+/// Agent 自己收合內容的標示(真實錄製:agy 的「...」「⋯ (28 lines hidden)」「… 52 more lines (f for full diff)」,
+/// Claude、Codex 的「… +N lines」)。底部的「f full diff」「ctrl+g edit/expand command」是固定提示,不算。
+fn is_collapsed(asked: &[String], details: Option<&Details>, agent: Option<AgentKind>) -> bool {
+    let empty = Details::default();
+    let details = details.unwrap_or(&empty);
+    let texts = [details.title.as_deref(), details.summary.as_deref(), details.note.as_deref()];
+    let counted = texts
+        .into_iter()
+        .flatten()
+        .chain(details.content.iter().map(String::as_str))
+        .chain(asked.iter().map(String::as_str))
+        .flat_map(str::lines)
+        .any(hides_counted_lines);
+    // agy 把太長的指令直接切掉,只在結尾留「...」。
+    let cut = agent == Some(AgentKind::Antigravity) && details.content.last().is_some_and(|line| line.ends_with("...") || line.ends_with('…'));
+    counted || cut
+}
+
+/// 整行(去掉縮排與框線後)就是收合標示,例如「… +12 lines (ctrl+o to expand)」「⋯ (28 lines hidden)」
+/// 「… 52 more lines (f for full diff)」「@@ 14 lines hidden @@」。指令或檔案內容裡提到行數的句子不算。
+fn hides_counted_lines(line: &str) -> bool {
+    let text = line.trim_start_matches(|first: char| first.is_whitespace() || "│┃|⎿".contains(first));
+    let mut marked = false;
+    let mut rest = text;
+    // 開頭:`@@`、括號、省略號、加號,順序與空白不拘。
+    loop {
+        let next = rest.trim_start();
+        if let Some(after) = ["…", "⋯", "...", "@@"].iter().find_map(|mark| next.strip_prefix(mark)) {
+            marked = true;
+            rest = after;
+        } else if let Some(after) = next.strip_prefix(['(', '[', '+']) {
+            rest = after;
+        } else {
+            rest = next;
+            break;
+        }
+    }
+    let digits = rest.len() - rest.trim_start_matches(|digit: char| digit.is_ascii_digit()).len();
+    if digits == 0 {
+        return false;
+    }
+    rest = rest[digits..].trim_start();
+    for word in ["more ", "earlier "] {
+        if let Some(after) = rest.strip_prefix(word) {
+            marked = true;
+            rest = after;
+        }
+    }
+    let Some(mut rest) = rest.strip_prefix("lines").or_else(|| rest.strip_prefix("line")) else {
+        return false;
+    };
+    for word in [" hidden", " truncated"] {
+        if let Some(after) = rest.strip_prefix(word) {
+            marked = true;
+            rest = after;
+        }
+    }
+    // 結尾:收尾的括號或 `@@`、括號裡或 `ctrl` 開頭的按鍵提示。
+    let rest = rest.trim_start();
+    marked && (rest.is_empty() || rest.starts_with(['(', ')', ']']) || rest.starts_with("@@") || rest.starts_with("ctrl"))
 }
 
 pub(crate) fn has_input_row(screen: &str) -> bool {
@@ -702,11 +819,14 @@ fn last_menu(lines: &[String]) -> Option<Menu> {
     }
 
     for (index, line) in lines.iter().enumerate() {
-        if let Some(menu) = &current
+        if let Some(menu) = &mut current
             && leading_spaces(line) > menu.number_column
             && !is_blank(line)
         {
             // 縮排超過編號欄:上一個選項的描述、折行或預覽,永不是新選項。
+            if let Some(last) = menu.options.last_mut() {
+                last.detail.push(trimmed(line).to_owned());
+            }
             continue;
         }
         if let Some(option) = option_line(line) {
@@ -723,6 +843,7 @@ fn last_menu(lines: &[String]) -> Option<Menu> {
                 is_cursor: option.is_cursor,
                 write_in: false,
                 has_draft: false,
+                detail: Vec::new(),
             };
             if continues {
                 let menu = current.as_mut().expect("continues 代表有 current");
@@ -932,133 +1053,151 @@ enum DetailsLocation {
     Block(std::ops::Range<usize>),
     /// 越過邊界後到了畫面頂端:提示開頭在畫面外。
     Offscreen,
-    /// 先遇到對話記號(Codex 沒有分隔線):從這一行之後找 Codex 形式。
-    Conversation(isize),
+    /// 先遇到對話記號(Codex 沒有分隔線,另走 [`codex_details`])或什麼都沒有:讀不到細節。
+    Conversation,
 }
 
 const CONVERSATION_MARKS: [char; 11] = ['⏺', '⎿', '❯', '›', '•', '✻', '✳', '✢', '✶', '✽', '>'];
 
+/// 提示自己的框線(分隔線、虛線)貼著左邊;縮排的同樣字元是指令或檔案的內容。
+fn is_frame(line: &str) -> bool {
+    leading_spaces(line) <= 1
+}
+
 fn locate_details(question_start: usize, lines: &[String]) -> DetailsLocation {
     let mut crossed_boundary = false;
-    let mut index = question_start as isize - 1;
-    while index >= 0 {
-        let line = &lines[index as usize];
-        if is_separator(line) {
-            return DetailsLocation::Block((index as usize + 1)..question_start);
+    for index in (0..question_start).rev() {
+        let line = &lines[index];
+        if is_separator(line) && is_frame(line) {
+            return DetailsLocation::Block((index + 1)..question_start);
         }
         if leading_spaces(line) <= 2
             && let Some(first) = trimmed(line).chars().next()
             && CONVERSATION_MARKS.contains(&first)
         {
-            return DetailsLocation::Conversation(index);
+            return DetailsLocation::Conversation;
         }
         if is_dashed(line) || trimmed(line).starts_with("│ ") {
             crossed_boundary = true;
         }
-        index -= 1;
     }
     if crossed_boundary {
         DetailsLocation::Offscreen
     } else {
-        DetailsLocation::Conversation(-1)
+        DetailsLocation::Conversation
     }
 }
 
-fn parse_block(raw: &[String]) -> Details {
-    let mut lines: Vec<String> = raw.to_vec();
+/// 前後的空行不是內容。
+fn trim_blank(mut lines: &[String]) -> &[String] {
     while lines.first().is_some_and(|line| is_blank(line)) {
-        lines.remove(0);
+        lines = &lines[1..];
     }
     while lines.last().is_some_and(|line| is_blank(line)) {
-        lines.pop();
+        lines = &lines[..lines.len() - 1];
     }
-    lines.retain(|line| !trimmed(line).starts_with("Tip:"));
-    if lines.is_empty() {
-        return Details::default();
-    }
-    let mut title = Some(trimmed(&lines[0]).to_owned());
-    if title
-        .as_deref()
-        .and_then(|title| title.chars().next())
-        .is_some_and(|first| "←→☐☒☑✔✓□■●◯".contains(first))
-    {
-        title = None;
-    }
-    lines.remove(0);
-    // 標題下緊接的行(到空行或分隔)是摘要。
-    let mut summary: Vec<String> = Vec::new();
-    while let Some(line) = lines.first() {
-        if is_blank(line) || is_dashed(line) {
-            break;
-        }
-        summary.push(trimmed(line).to_owned());
-        lines.remove(0);
-    }
-    let mut content: Vec<String> = Vec::new();
-    let mut note: Vec<String> = Vec::new();
-    let dashes: Vec<usize> = (0..lines.len()).filter(|index| is_dashed(&lines[*index])).collect();
-    if dashes.len() >= 2 {
-        let (open, close) = (dashes[0], dashes[dashes.len() - 1]);
-        content = lines[open + 1..close].to_vec();
-        note = lines[close + 1..]
-            .iter()
-            .filter(|line| !is_blank(line))
-            .map(|line| trimmed(line).to_owned())
-            .collect();
-    } else {
-        for line in lines.iter().filter(|line| !is_blank(line) && !is_dashed(line)) {
-            let text = trimmed(line);
-            if text.starts_with('⚠') || text.contains("automatically deny") {
-                note.push(text.to_owned());
-            } else {
-                content.push(line.clone());
-            }
-        }
-    }
-    Details {
-        title,
-        summary: (!summary.is_empty()).then(|| summary.join(" ")),
-        content: dedent(&content),
-        note: (!note.is_empty()).then(|| note.join(" ")),
-    }
+    lines
 }
 
-/// Codex:沒有分隔線;問題上方的段落以 `Would you like to …` 開頭。標題以 `the following command?` 結尾、
-/// 問題以 `$ ` 開頭時,指令是內容、其間的散文(Reason、Environment)是摘要。
-fn codex_details(question: Option<&(String, usize)>, stop: isize, lines: &[String]) -> Option<(String, Details)> {
-    let (question_text, question_start) = question?;
-    let from = usize::try_from(stop + 1).ok()?;
-    if from >= *question_start {
-        return None;
+const AGY_COMMAND_HEADER: &str = "Requesting permission for:";
+
+/// 分隔線到問題之間的每一行都要歸到標題、摘要、內容或備註;只有貼著左邊的虛線框與前後空行可以丟。
+fn parse_block(raw: &[String], agent: Option<AgentKind>, question: &str, question_indent: usize) -> Details {
+    let is_agy = agent == Some(AgentKind::Antigravity);
+    let mut lines = trim_blank(raw);
+    let mut note: Vec<String> = Vec::new();
+    // 標題上方的提示語放備註。
+    while let Some(tip) = lines.first().filter(|line| trimmed(line).starts_with("Tip:")) {
+        note.push(trimmed(tip).to_owned());
+        lines = trim_blank(&lines[1..]);
     }
-    let title_index = (from..*question_start).find(|index| trimmed(&lines[*index]).starts_with("Would you like to"))?;
-    let title = trimmed(&lines[title_index]).to_owned();
-    let prose: Vec<String> = lines[title_index + 1..*question_start]
+    // 指令類的 agy 提示一定有這一行標題;沒讀到就是指令開頭不在區塊裡。
+    let headless = is_agy && question == "Run this command?" && lines.first().is_none_or(|line| trimmed(line) != AGY_COMMAND_HEADER);
+    let mut details = Details {
+        unconfirmed: headless,
+        ..Details::default()
+    };
+    if let Some(first) = lines.first() {
+        // 標題比問題縮排得深:區塊是從內容中間開始的,前面的看不到。
+        details.unconfirmed |= leading_spaces(first) > question_indent;
+        let title = trimmed(first);
+        if title.starts_with(|first: char| "←→☐☒☑✔✓□■●◯".contains(first)) {
+            details.unconfirmed = true;
+        } else {
+            details.title = Some(title.to_owned());
+        }
+        lines = &lines[1..];
+    }
+    let is_frame_dash = |line: &String| is_dashed(line) && is_frame(line);
+    // 標題下緊接的行(到空行或虛線)是摘要;agy 沒有摘要,標題下全是內容。
+    if !is_agy {
+        let count = lines.iter().take_while(|line| !is_blank(line) && !is_frame_dash(line)).count();
+        details.summary = (count > 0).then(|| lines[..count].iter().map(|line| trimmed(line)).collect::<Vec<_>>().join("\n"));
+        lines = &lines[count..];
+    }
+    let dashes: Vec<usize> = (0..lines.len()).filter(|index| is_frame_dash(&lines[*index])).collect();
+    let content: Vec<String> = match dashes[..] {
+        [open, .., close] => {
+            note.extend(lines[close + 1..].iter().filter(|line| !is_blank(line)).map(|line| trimmed(line).to_owned()));
+            trim_blank(&lines[..open]).iter().chain(&lines[open + 1..close]).cloned().collect()
+        }
+        _ => {
+            let mut content: Vec<String> = lines.iter().filter(|line| !is_frame_dash(line)).cloned().collect();
+            // 結尾的警告與倒數是備註;指令中間像警告的行留在內容。
+            let is_note = |line: &String| is_blank(line) || trimmed(line).starts_with('⚠') || line.contains("automatically deny");
+            let end = content.iter().rposition(|line| !is_note(line)).map_or(0, |last| last + 1);
+            note.extend(
+                content
+                    .split_off(end)
+                    .iter()
+                    .filter(|line| !is_blank(line))
+                    .map(|line| trimmed(line).to_owned()),
+            );
+            content
+        }
+    };
+    details.content = dedent(trim_blank(&content));
+    details.note = (!note.is_empty()).then(|| note.join(" "));
+    details
+}
+
+/// Codex:沒有分隔線;選項上方有一行 `Would you like to …`,它之後到選項之前全部都要看得到。
+/// 指令核准(標題以 `the following command?` 結尾):`$ ` 開頭那行起是指令(內容,保留換行),之前的散文是摘要;
+/// 找不到 `$ ` 行就不能確定看到了指令。回問題與細節。
+fn codex_details(first_option: usize, lines: &[String]) -> Option<(String, Details)> {
+    // 貼著左邊的對話記號之後才是這次的提示;指令的行都有縮排。取最上面那個標題,寧可多顯示。
+    let from = lines[..first_option]
         .iter()
-        .filter(|line| !is_blank(line))
-        .map(|line| trimmed(line).to_owned())
-        .collect();
-    let summary = (!prose.is_empty()).then(|| prose.join(" "));
-    if title.ends_with("the following command?") && question_text.starts_with("$ ") {
-        return Some((
-            title,
-            Details {
-                title: None,
-                summary,
-                content: vec![question_text.clone()],
-                note: None,
-            },
-        ));
-    }
-    Some((
-        question_text.clone(),
-        Details {
-            title: Some(title),
-            summary,
-            content: Vec::new(),
-            note: None,
-        },
-    ))
+        .rposition(|line| line.starts_with(['•', '›']))
+        .map_or(0, |mark| mark + 1);
+    let title_index = (from..first_option).find(|index| trimmed(&lines[*index]).starts_with("Would you like to"))?;
+    let title = trimmed(&lines[title_index]).to_owned();
+    let region = trim_blank(&lines[title_index + 1..first_option]);
+    let is_command = title.ends_with("the following command?");
+    let command = is_command.then(|| region.iter().position(|line| trimmed(line).starts_with("$ "))).flatten();
+    let (summary, content) = match command {
+        Some(start) => {
+            let prose: Vec<&str> = region[..start].iter().filter(|line| !is_blank(line)).map(|line| trimmed(line)).collect();
+            ((!prose.is_empty()).then(|| prose.join("\n")), dedent(&region[start..]))
+        }
+        None => (None, dedent(region)),
+    };
+    let details = Details {
+        title: None,
+        summary,
+        content,
+        note: None,
+        unconfirmed: if is_command { command.is_none() } else { is_only_prose(region) },
+    };
+    Some((title, details))
+}
+
+/// 每一段(以空行分開,折行算同一段)都是理由或環境說明:沒有差異、檔案或權限內容,看不到要核准什麼。
+fn is_only_prose(region: &[String]) -> bool {
+    region
+        .split(|line| is_blank(line))
+        .filter_map(|paragraph| paragraph.first())
+        .all(|first| ["Reason:", "Environment:"].iter().any(|label| trimmed(first).starts_with(label)))
 }
 
 // MARK: 資料夾信任
@@ -1097,6 +1236,10 @@ fn trust_prompt(lines: &[String]) -> Option<Prompt> {
 fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> {
     let header = lines.iter().position(|line| variant.header_matches(trimmed(line)))?;
     let yes = lines.iter().rposition(|line| trust_label(line) == variant.yes_label)?;
+    // 底下還有編號選單:上面像信任畫面的字只是內容。
+    if last_menu(lines).is_some_and(|menu| menu.first_line > yes) {
+        return None;
+    }
     let mut start = yes;
     while start > 0 && !is_blank(&lines[start - 1]) {
         start -= 1;
@@ -1126,6 +1269,7 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
                 is_cursor: *row == cursor,
                 write_in: false,
                 has_draft: false,
+                detail: Vec::new(),
             })
         })
         .collect();
@@ -1147,7 +1291,8 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
             (!name.is_empty()).then(|| name.to_owned())
         })
         .unwrap_or_else(|| "Claude Code".to_owned());
-    let question = if is_absolute_path(&folder) || folder.starts_with('~') {
+    let has_folder = is_absolute_path(&folder) || folder.starts_with('~');
+    let question = if has_folder {
         format!("Trust {folder}? {agent} will be able to read, edit, and run files there.")
     } else {
         "Trust this folder?".to_owned()
@@ -1155,8 +1300,13 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
     Some(Prompt {
         kind: Kind::Trust,
         question: Some(question),
-        details: None,
+        // 抓不到資料夾就不知道要信任什麼。
+        details: (!has_folder).then(|| Details {
+            unconfirmed: true,
+            ..Details::default()
+        }),
         details_offscreen: false,
+        collapsed: false,
         options,
         position: None,
     })

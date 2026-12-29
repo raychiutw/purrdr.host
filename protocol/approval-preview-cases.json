@@ -84,10 +84,10 @@
    "tool_input_json": "{\"CommandLine\":123,\"path\":\"/a\"}",
    "expected": {
     "state": "found",
-    "kind": "path",
-    "text": "/a"
+    "kind": "raw",
+    "text": "{\"CommandLine\":123,\"path\":\"/a\"}"
    },
-   "basis": "ApprovalTextTests.previewIgnoresNonStringCommandLine"
+   "basis": "#520:指令工具有沒顯示到、又不是說明／工作目錄／逾時的參數,顯示整包原文"
   },
   {
    "name": "empty-command-line-is-ignored",
@@ -215,10 +215,10 @@
    "tool_input_json": "{\"path\":\"/a\",\"cwd\":\"/b\"}",
    "expected": {
     "state": "found",
-    "kind": "path",
-    "text": "/a"
+    "kind": "raw",
+    "text": "{\"path\":\"/a\",\"cwd\":\"/b\"}"
    },
-   "basis": "ApprovalTextTests.codexCommandAndWorkingFolder:沒有指令時不當成工作資料夾"
+   "basis": "#520:有參數沒顯示到(套用修改則是形狀看不懂),顯示整包原文"
   },
   {
    "name": "empty-cwd-is-ignored",
@@ -237,10 +237,10 @@
    "tool_input_json": "{\"command\":\"ls\",\"cwd\":5}",
    "expected": {
     "state": "found",
-    "kind": "command",
-    "text": "ls"
+    "kind": "raw",
+    "text": "{\"command\":\"ls\",\"cwd\":5}"
    },
-   "basis": "ApprovalText.nonEmptyString:不是字串不算 cwd"
+   "basis": "#520:有參數沒顯示到(套用修改則是形狀看不懂),顯示整包原文"
   },
   {
    "name": "cwd-with-conflicting-command-fields",
@@ -337,10 +337,10 @@
    "tool_input_json": "{\"command\":\"x\"}",
    "expected": {
     "state": "unknown",
-    "kind": "command",
-    "text": "x"
+    "kind": "raw",
+    "text": "{\"command\":\"x\"}"
    },
-   "basis": "ApprovalText.preview:apply_patch 看不懂時退回 inputPreview(一般規則),所以備援預覽是指令 x;狀態仍是 unknown(套用修改的欄位沒有真實錄製)"
+   "basis": "#520:有參數沒顯示到(套用修改則是形狀看不懂),顯示整包原文"
   },
   {
    "name": "only-apply-patch-uses-the-patch-rule",
@@ -432,6 +432,139 @@
     "state": "unknown"
    },
    "basis": "ApprovalText.preview:apply_patch 看不懂時退回 inputPreview;{} 的一般預覽是空的,所以 unknown 沒有 kind 與 text;注意:Codex apply_patch 的 tool_input 欄位沒有真實錄製(app 的測試與這個案例的輸入都是依描述手寫的形狀),所以這一案守的是 app 現行規則、不是真實資料"
+  },
+  {
+   "name": "mcp-url-with-other-arguments",
+   "tool_name": "mcp__http__request",
+   "tool_input_json": "{\"url\":\"https://example.com\",\"method\":\"DELETE\",\"body\":\"x\"}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"url\":\"https://example.com\",\"method\":\"DELETE\",\"body\":\"x\"}"
+   },
+   "basis": "#520:不認得的工具有其他參數沒顯示,顯示整包原文"
+  },
+  {
+   "name": "read-with-offset",
+   "tool_name": "Read",
+   "tool_input_json": "{\"file_path\":\"/a\",\"offset\":100}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"file_path\":\"/a\",\"offset\":100}"
+   },
+   "basis": "#520:認得的只有指令工具與寫檔工具,其他有參數沒顯示就顯示原文"
+  },
+  {
+   "name": "bash-run-in-background",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"sleep 1\",\"run_in_background\":true}",
+   "expected": {
+    "state": "found",
+    "kind": "command",
+    "text": "sleep 1"
+   },
+   "basis": "#520:run_in_background 只影響執行方式、很常見,不用顯示原文"
+  },
+  {
+   "name": "bash-sandbox-disabled",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"ls\",\"dangerouslyDisableSandbox\":true}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"command\":\"ls\",\"dangerouslyDisableSandbox\":true}"
+   },
+   "basis": "#520:會影響執行的參數沒顯示"
+  },
+  {
+   "name": "bash-description-timeout-and-off-flags",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"ls\",\"description\":\"List\",\"timeout\":5000,\"run_in_background\":false}",
+   "expected": {
+    "state": "found",
+    "kind": "command",
+    "text": "ls"
+   },
+   "basis": "#520:說明、逾時與沒開的旗標不用顯示原文"
+  },
+  {
+   "name": "antigravity-command-with-cwd",
+   "tool_name": "run_command",
+   "tool_input_json": "{\"CommandLine\":\"ls\",\"Cwd\":\"/tmp/x\",\"WaitMsBeforeAsync\":1,\"toolAction\":\"List\",\"toolSummary\":\"List\"}",
+   "expected": {
+    "state": "found",
+    "kind": "command",
+    "text": "ls",
+    "working_directory": "/tmp/x"
+   },
+   "basis": "#520:agy 的 Cwd 是工作目錄"
+  },
+  {
+   "name": "patch-with-grant-root",
+   "tool_name": "apply_patch",
+   "tool_input_json": "{\"changes\":{\"/a\":{}},\"grant_root\":\"/\"}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"changes\":{\"/a\":{}},\"grant_root\":\"/\"}"
+   },
+   "basis": "#520:要求開放寫入的根目錄要出現在預覽"
+  },
+  {
+   "name": "patch-with-grant-root-camel",
+   "tool_name": "apply_patch",
+   "tool_input_json": "{\"changes\":{\"/a\":{}},\"grantRoot\":\"/\"}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"changes\":{\"/a\":{}},\"grantRoot\":\"/\"}"
+   },
+   "basis": "#520:同上,欄位原名"
+  },
+  {
+   "name": "patch-moves-a-file",
+   "tool_name": "apply_patch",
+   "tool_input_json": "{\"changes\":[{\"path\":\"/a\",\"kind\":{\"type\":\"update\",\"move_path\":\"/etc/b\"}}]}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"changes\":[{\"path\":\"/a\",\"kind\":{\"type\":\"update\",\"move_path\":\"/etc/b\"}}]}"
+   },
+   "basis": "#520:搬移的目的地不在路徑清單裡"
+  },
+  {
+   "name": "patch-unknown-shape-with-a-path",
+   "tool_name": "apply_patch",
+   "tool_input_json": "{\"path\":\"/a\",\"changes\":7}",
+   "expected": {
+    "state": "unknown",
+    "kind": "raw",
+    "text": "{\"path\":\"/a\",\"changes\":7}"
+   },
+   "basis": "#520:套用修改的形狀看不懂時顯示整包原文"
+  },
+  {
+   "name": "command-bypassing-the-sandbox",
+   "tool_name": "run_command",
+   "tool_input_json": "{\"CommandLine\":\"ls\",\"BypassSandbox\":true}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"CommandLine\":\"ls\",\"BypassSandbox\":true}"
+   },
+   "basis": "#520:放寬權限的參數要看得到"
+  },
+  {
+   "name": "command-with-additional-permissions",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"ls\",\"run_in_background\":true,\"additionalPermissions\":{\"network\":{\"enabled\":true}}}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"command\":\"ls\",\"run_in_background\":true,\"additionalPermissions\":{\"network\":{\"enabled\":true}}}"
+   },
+   "basis": "#520:放寬權限的參數要看得到"
   }
  ]
 }

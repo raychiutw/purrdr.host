@@ -6,6 +6,9 @@ use std::process::ExitCode;
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::{HostServiceConfig, WEBSOCKET_PATH};
 
+/// 結束前等終端機尺寸還原的期限。
+const RESTORE_TERMINALS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// `[--port <埠>] [--session <herdr session>] [--state-dir <資料夾>]`:啟動並一直執行。
 pub async fn run_service(arguments: &[String]) -> ExitCode {
     let config = match HostServiceConfig::from_arguments(arguments, Platform::current(), &SocketEnvironment::from_process()) {
@@ -22,7 +25,7 @@ pub async fn run_service(arguments: &[String]) -> ExitCode {
     crate::shutdown::report_unclean_previous_run(&state_directory, &log, std::process::id(), &crate::shutdown::SystemProcesses);
     // 訊號處理器要在任何啟動工作之前就位,否則啟動窗口內的 SIGTERM 會被預設動作直接殺掉。
     let signals = crate::shutdown::TerminationSignals::install();
-    let service = match crate::start(config).await {
+    let mut service = match crate::start(config).await {
         Ok(service) => service,
         Err(error) => {
             log.record(&format!("cannot listen: {error}"));
@@ -50,6 +53,9 @@ pub async fn run_service(arguments: &[String]) -> ExitCode {
         reason = signals.wait() => crate::shutdown::Termination::Signal(reason),
         () = service.wait() => crate::shutdown::Termination::ListenerEnded,
     };
+    if tokio::time::timeout(RESTORE_TERMINALS_WAIT, service.restore_terminals()).await.is_err() {
+        log.record("the terminal sizes were not restored before stopping");
+    }
     ExitCode::from(crate::shutdown::conclude(&state_directory, &log, termination))
 }
 

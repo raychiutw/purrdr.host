@@ -4,6 +4,7 @@ mod calls;
 mod chats;
 pub mod command;
 mod conversation;
+mod fitted;
 mod groups;
 pub mod installation;
 pub mod link;
