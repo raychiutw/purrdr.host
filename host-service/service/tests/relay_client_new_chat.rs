@@ -368,6 +368,10 @@ async fn a_first_message_the_agent_is_not_ready_for_says_so(way: Way) {
 
     assert_eq!(sent, Err(Error::AgentNotReady));
 
+    host.herdr.set_reply("agent.prompt", refusal("pane_not_found"));
+    let gone = within(connection.send(&OutgoingMessage::first(&agent, "已經關了").unwrap())).await;
+    assert_eq!(gone, Err(Error::PaneGone));
+
     host.herdr.set_reply("agent.prompt", json!({"id": ""}));
     let unanswered = within(connection.send(&OutgoingMessage::first(&agent, "沒有回答").unwrap())).await;
     assert_eq!(unanswered, Err(Error::OutcomeUnknown));

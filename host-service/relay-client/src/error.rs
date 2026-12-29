@@ -132,7 +132,6 @@ impl Error {
             ErrorCode::PaneChanged => Error::ChatChanged,
             ErrorCode::RequestInterrupted => Error::OutcomeUnknown,
             ErrorCode::HerdrError if matches!(answer.herdr_code.as_deref(), Some("agent_blocked" | "agent_input_pending")) => Error::NeedsAnswer,
-            ErrorCode::HerdrError if answer.herdr_code.as_deref() == Some("agent_not_ready") => Error::AgentNotReady,
             ErrorCode::HerdrError | ErrorCode::HerdrCapabilityMissing => Error::HerdrFailed,
             ErrorCode::TranscriptNotAllowed
             | ErrorCode::TranscriptUnsupported
@@ -159,6 +158,7 @@ impl Error {
                 "unsupported_agent_kind" => Error::AgentUnsupported,
                 "agent_pane_busy" => Error::PaneBusy,
                 "agent_name_taken" => Error::AgentNameTaken,
+                "agent_not_ready" => Error::AgentNotReady,
                 _ => match Error::of_host(answer) {
                     Error::HerdrFailed => Error::HerdrRefused,
                     error => error,

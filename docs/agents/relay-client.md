@@ -29,7 +29,7 @@
 - 公開介面只有型別化的操作,不露出協定訊息、訂閱編號或游標;`Connection` 上一個操作一個模組。主機沒有的功能回 `HostTooOld`,唯讀裝置的寫入回 `ReadOnly`,兩者都不送出。
 - 主機有沒有一項功能只看 `Capability`(`capability.rs`):有功能名稱的用 `Sign::Feature`,沒有功能名稱的舊訊息用 `Sign::Since`(第一個含有那則訊息的正式版;beta 比同版號的正式版舊,看不懂的版本當成沒有)。
 - 新的操作用 `host.rs` 的 `Host::read` 與 `Host::change` 送(列表共用 `chats::list`):先看唯讀與 `Capability`,主機的錯誤轉成 `Error`。`change` 的 `rejected` 是功能有、主機仍回 `invalid_message` 時的原因,呼叫端要能從它知道改哪裡。
-- 新操作的失敗原因在 `Error::reason` 對應,由 `read` 與 `change` 使用;較早的操作(列表、送訊息、停止、回答、終端機)用較粗的 `of_host`,使用端已經照它顯示,不改。會改變主機的請求先看 `leaves_doubt`:herdr 逾時、斷線或回應看不懂都是 `OutcomeUnknown`。使用者能採取不同行動的原因各有一種;herdr 給了這裡不認得的錯誤碼是 `HerdrRefused`,沒有回答是 `HerdrFailed`。herdr 沒在執行(`HerdrStopped`)是主機在失敗之後才查的,當成沒做。
+- 新操作的失敗原因在 `Error::reason` 對應,由 `read`、`change` 與第一則訊息使用;較早的操作(列表、送訊息給聊天、停止、回答、終端機)用較粗的 `of_host`,使用端已經照它顯示,不改。會改變主機的請求先看 `leaves_doubt`:herdr 逾時、斷線或回應看不懂都是 `OutcomeUnknown`。使用者能採取不同行動的原因各有一種;herdr 給了這裡不認得的錯誤碼是 `HerdrRefused`,沒有回答是 `HerdrFailed`。herdr 沒在執行(`HerdrStopped`)是主機在失敗之後才查的,當成沒做。
 - 開新聊天在 `new_chat.rs`,列表在 `workspaces.rs`。建立 Workspace 與 Tab 沒有識別碼,結果不明就回 `OutcomeUnknown`,由呼叫端重新讀取 `Connection::workspaces`;主機沒給編號也算不明,不猜。
 - `NewTab` 只能由建立得到,`Connection::discard` 只收它。關之前重新讀取列表,還是剛建立時的樣子才關;Agent 啟動了或結果不明、多了 Pane 或 Agent、shell 正在執行指令、關掉會連同原本就有的 Workspace 一起關的都留著。關掉或已經不在的不再送,結果不明後再關要比對終端機識別碼,編號可能已經給了別的 Tab。送出關閉之後,除非主機明確說沒關、之前也沒有不明的關閉,那個 Tab 不能再啟動 Agent。建立的回應沒有終端機識別碼,所以第一次關之前編號就換了主人的看不出來。
 - 一次 `AgentLaunch` 有自己的識別碼。Pane 的 shell 還沒準備好(`agent_pane_busy`)時換識別碼再試幾次;識別碼依次數固定,再送同一次會照同樣的順序拿到同樣的結果,不會啟動兩次。

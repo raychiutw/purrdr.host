@@ -458,7 +458,7 @@ async fn a_message_that_was_not_sent_says_why(way: Way) {
     for error in [
         unsupported,
         json!({"code": "pane_not_found", "message": ""}),
-        json!({"code": "something_new", "message": ""}),
+        json!({"code": "agent_not_ready", "message": ""}),
     ] {
         host.herdr.reply_once("agent.prompt", json!({"id": "", "error": error}));
         let refused = within(connection.send(&OutgoingMessage::to(&chat, "一").unwrap())).await;

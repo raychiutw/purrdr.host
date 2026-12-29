@@ -22,6 +22,7 @@ pub struct OutgoingMessage {
     text: String,
     expected_session: Option<String>,
     key: String,
+    is_first: bool,
 }
 
 /// 主機收下了這則訊息。
@@ -47,6 +48,7 @@ impl OutgoingMessage {
             text: text.into(),
             expected_session: chat.conversation.as_ref().map(|conversation| conversation.value.clone()),
             key: new_key()?,
+            is_first: false,
         })
     }
 
@@ -57,6 +59,7 @@ impl OutgoingMessage {
             text: text.into(),
             expected_session: None,
             key: new_key()?,
+            is_first: true,
         })
     }
 }
@@ -98,6 +101,7 @@ pub(crate) async fn send(host: &Host, message: &OutgoingMessage) -> Result<Deliv
         }
         ServerMessage::ErrorMessage(error) if matches!(error.herdr_code.as_deref(), Some("timeout" | "agent_prompt_stalled")) => Ok(Delivery::Sent),
         ServerMessage::ErrorMessage(error) if Error::leaves_doubt(&error) => Err(Error::OutcomeUnknown),
+        ServerMessage::ErrorMessage(error) if message.is_first => Err(Error::reason(&error)),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::OutcomeUnknown),
     }
