@@ -730,11 +730,11 @@ mod setup {
     async fn a_login_shell_that_hangs_is_ended_with_its_children() {
         let host = Host::new();
         host.put_herdr_executable(RECORDS_PATH);
-        let shell = login_shell(&host, "sleep 600 &\necho $! > \"$HOME/background\"\nwait\n");
+        std::fs::write(host.path(".profile"), "sleep 600 &\necho $! > \"$HOME/background\"\nwait\n").unwrap();
         let service = host
             .start_with(|options| {
-                options.login_shell = Some(shell);
-                options.login_timeout = Duration::from_secs(1);
+                options.login_shell = Some("/bin/sh".into());
+                options.login_timeout = Duration::from_secs(3);
             })
             .await;
         let (mut client, _) = connect(&service).await;
@@ -742,7 +742,8 @@ mod setup {
         setup(&mut client, "s1").await;
         wait_for_file(&host.path("server-started")).await;
 
-        assert_all_end(&std::fs::read_to_string(host.path("background")).unwrap()).await;
+        let background = std::fs::read_to_string(host.path("background")).expect("期限到之前 Shell 就該跑到 profile");
+        assert_all_end(&background).await;
     }
 
     /// profile 自己啟動的背景程序佔住 stdout:讀到結束標記就拿到 PATH,不等它、也不殺它。
