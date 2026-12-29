@@ -155,7 +155,7 @@ impl Listening {
         let state = tempfile::tempdir().unwrap();
         PairingStore::new(state.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
         let (control, supervising) = supervisor::spawn(state.path(), OrcaOptions::default(), ServiceLog::under(state.path()));
-        let (source, following) = OrcaSource::start(&control);
+        let (source, following) = OrcaSource::start(&control, state.path());
         let mut listening = Listening {
             source,
             first_listed: Vec::new(),

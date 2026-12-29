@@ -2,12 +2,12 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::agent_sessions::ConnectionSessions;
 use crate::agent_source::{ActFailure, Outcome};
-use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalEnd, TerminalFrames, TerminalInput};
+use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalEnd, TerminalFrames, TerminalInput, TerminalScroll, Viewport};
 use crate::protocol::{PaneTerminalCloseCode, PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, ServerMessage};
 
 const WAITING_INPUTS: usize = 64;
@@ -20,8 +20,14 @@ const NOT_TEXT: &str = "input is not valid UTF-8 text";
 /// 一條 app 連線開著的其他來源終端機;drop 時放開。
 pub(crate) struct SourceTerminal {
     /// `None` 是輸入來得太快,已停止收。
-    inputs: Option<mpsc::Sender<Vec<u8>>>,
+    inputs: Option<mpsc::Sender<Gesture>>,
+    viewport: watch::Sender<Viewport>,
     task: JoinHandle<()>,
+}
+
+enum Gesture {
+    Typed(Vec<u8>),
+    Scrolled(TerminalScroll),
 }
 
 impl SourceTerminal {
@@ -30,19 +36,36 @@ impl SourceTerminal {
         pane_id: String,
         stream_id: String,
         access: TerminalAccess,
+        viewport: Viewport,
         outgoing: mpsc::Sender<ServerMessage>,
     ) -> Self {
         let (inputs, waiting) = mpsc::channel(WAITING_INPUTS);
+        let (viewport, viewports) = watch::channel(viewport);
         let task = tokio::spawn(async move {
-            let closing = run(&sessions, &pane_id, &stream_id, access, waiting, &outgoing).await;
+            let closing = run(&sessions, &pane_id, &stream_id, access, viewports, waiting, &outgoing).await;
             let _ = outgoing.send(ServerMessage::PaneTerminalClosed(closing.message(stream_id))).await;
         });
-        SourceTerminal { inputs: Some(inputs), task }
+        SourceTerminal {
+            inputs: Some(inputs),
+            viewport,
+            task,
+        }
     }
 
     pub(crate) fn input(&mut self, bytes: Vec<u8>) {
-        if self.inputs.as_ref().is_some_and(|inputs| inputs.try_send(bytes).is_err()) {
+        if self.inputs.as_ref().is_some_and(|inputs| inputs.try_send(Gesture::Typed(bytes)).is_err()) {
             self.inputs = None;
+        }
+    }
+
+    pub(crate) fn resize(&self, columns: usize, rows: usize) {
+        self.viewport.send_modify(|viewport| viewport.size = (columns, rows));
+    }
+
+    /// 捲動趕不上時丟掉這一次,不像打字那樣結束串流。
+    pub(crate) fn scroll(&self, scroll: TerminalScroll) {
+        if let Some(inputs) = &self.inputs {
+            let _ = inputs.try_send(Gesture::Scrolled(scroll));
         }
     }
 }
@@ -92,10 +115,12 @@ async fn run(
     pane_id: &str,
     stream_id: &str,
     access: TerminalAccess,
-    inputs: mpsc::Receiver<Vec<u8>>,
+    mut viewports: watch::Receiver<Viewport>,
+    inputs: mpsc::Receiver<Gesture>,
     outgoing: &mpsc::Sender<ServerMessage>,
 ) -> Closing {
-    let terminal = match sessions.attach_terminal(pane_id, None, access).await {
+    let viewport = *viewports.borrow_and_update();
+    let terminal = match sessions.attach_terminal(pane_id, None, access, Some(viewport)).await {
         Ok(terminal) => terminal,
         Err(failure) => return Closing::Refused(failure),
     };
@@ -104,6 +129,7 @@ async fn run(
         biased;
         end = &mut showing => Closing::Ended(end),
         end = unlisted(sessions, pane_id) => Closing::Ended(end),
+        () = fit_all(&terminal, viewports) => Closing::Ended(TerminalEnd::Disconnected),
         why = type_all(&terminal, inputs) => match tokio::time::timeout(END_GRACE, showing).await {
             Ok(end) => Closing::Ended(end),
             Err(_) => Closing::Input(why),
@@ -147,9 +173,25 @@ async fn unlisted(sessions: &ConnectionSessions, pane_id: &str) -> TerminalEnd {
     }
 }
 
-async fn type_all(terminal: &AttachedTerminal, mut inputs: mpsc::Receiver<Vec<u8>>) -> &'static str {
+async fn fit_all(terminal: &AttachedTerminal, mut viewports: watch::Receiver<Viewport>) {
+    while viewports.changed().await.is_ok() {
+        let (columns, rows) = viewports.borrow_and_update().size;
+        terminal.fit(columns, rows);
+    }
+    std::future::pending().await
+}
+
+async fn type_all(terminal: &AttachedTerminal, mut inputs: mpsc::Receiver<Gesture>) -> &'static str {
     let mut partial = Vec::new();
-    while let Some(bytes) = inputs.recv().await {
+    while let Some(gesture) = inputs.recv().await {
+        let bytes = match gesture {
+            Gesture::Typed(bytes) => bytes,
+            // 捲動丟了無妨,結果不影響串流;只看的裝置寫不進去。
+            Gesture::Scrolled(scroll) => {
+                let _ = terminal.scroll(scroll).await;
+                continue;
+            }
+        };
         partial.extend_from_slice(&bytes);
         let text = match std::str::from_utf8(&partial) {
             Ok(text) => text.to_owned(),

@@ -189,8 +189,9 @@ async fn with_no_other_source_configured_the_flag_only_adds_the_feature_name() {
         .await;
 
     let features = new_welcome["features"].as_array_mut().unwrap();
-    assert!(features.contains(&json!("agent_sources")));
-    features.retain(|feature| feature != "agent_sources");
+    let added = ["agent_sources", "agent_terminal_fit"];
+    assert!(added.iter().all(|name| features.contains(&json!(name))));
+    features.retain(|feature| !added.iter().any(|name| feature == name));
     assert_eq!(new_welcome, old_welcome);
     assert_eq!(list(&mut new).await, list(&mut old).await);
 }

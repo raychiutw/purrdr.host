@@ -117,6 +117,7 @@ impl Terminal {
                 columns: size.columns.into(),
                 rows: size.rows.into(),
                 takeover: takeover.then_some(true),
+                user_opened: None,
             })
         };
         let close = |_, stream_id| ClientMessage::PaneTerminalClose(PaneTerminalClose { stream_id });

@@ -115,3 +115,14 @@ fn only_a_codex_agent_with_a_pane_and_a_session_id_is_joined() {
         );
     }
 }
+
+#[test]
+fn extra_permissions_asked_with_a_command_are_shown_with_it() {
+    let params = json!({"command": "ls", "additionalPermissions": {"network": {"enabled": true}}});
+
+    let permission = seeded(COMMAND_APPROVAL, params, &HashMap::new()).unwrap().permission.unwrap();
+
+    let preview = permission.preview.unwrap();
+    assert_eq!(preview.text.as_deref(), Some(permission.tool_input_json.as_str()));
+    assert!(permission.tool_input_json.contains("additionalPermissions"));
+}

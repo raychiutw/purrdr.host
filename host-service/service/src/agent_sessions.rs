@@ -16,7 +16,7 @@ use crate::agent_source::{
     ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SourceChange, SourceFailure,
     SourceSession, Unavailable,
 };
-use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalInput};
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, Viewport};
 use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
@@ -127,6 +127,16 @@ pub(crate) fn pane_id(source: &dyn AgentSource, session: &SourceSession) -> Opti
 }
 
 impl AgentSessions {
+    /// 各來源把為了在看的人改過的終端機尺寸還原。
+    pub(crate) async fn restore_terminals(&self) {
+        let restoring = self
+            .others
+            .iter()
+            .filter_map(|watched| watched.source.terminals())
+            .map(AgentTerminals::restore_sizes);
+        futures_util::future::join_all(restoring).await;
+    }
+
     pub(crate) fn start(
         herdr: HerdrSource,
         sources: Vec<Arc<dyn AgentSource>>,
@@ -483,20 +493,26 @@ impl ConnectionSessions {
         self.sessions.check(source, &target, &[AgentCapability::Terminal])
     }
 
-    pub(crate) async fn attach_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
+    pub(crate) async fn attach_terminal(
+        &self,
+        pane_id: &str,
+        expected_session: Option<&str>,
+        access: TerminalAccess,
+        viewport: Option<Viewport>,
+    ) -> Result<AttachedTerminal, ActFailure> {
         let (source, mut target) = self.sessions.current(pane_id, expected_session)?;
         self.sessions.check(source, &target, &[AgentCapability::Terminal])?;
         if expected_session.is_none() {
             target.conversation = None;
         }
         let terminals = self.sessions.others[source].source.terminals().ok_or(ActFailure::Unsupported)?;
-        tokio::time::timeout(ACT_TIMEOUT, terminals.attach(target, access))
+        tokio::time::timeout(ACT_TIMEOUT, terminals.attach(target, access, viewport))
             .await
             .unwrap_or(Err(ActFailure::Unavailable))
     }
 
     async fn open_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
-        let terminal = self.attach_terminal(pane_id, expected_session, access).await?;
+        let terminal = self.attach_terminal(pane_id, expected_session, access, None).await?;
         tokio::time::timeout(ACT_TIMEOUT, terminal.opened())
             .await
             .unwrap_or(Err(ActFailure::Unavailable))?;

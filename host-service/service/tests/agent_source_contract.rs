@@ -338,7 +338,7 @@ impl OrcaRig {
             ..OrcaOptions::default()
         };
         let (control, supervising) = supervisor::spawn(state.path(), options, ServiceLog::under(state.path()));
-        let (source, following) = OrcaSource::start(&control);
+        let (source, following) = OrcaSource::start(&control, state.path());
         assert!(matches!(next(&mut source.watch()).await, SourceChange::Listed(_)));
         OrcaRig {
             orca: Arc::new(tokio::sync::Mutex::new(orca)),

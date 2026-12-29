@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ use crate::agent_source::{
     AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure,
     SourceRequest, SourceSession, Unavailable,
 };
-use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, Viewport};
 use crate::protocol::{AdeState, AgentCapability, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
@@ -167,12 +168,12 @@ impl std::fmt::Debug for OrcaSource {
 }
 
 impl OrcaSource {
-    pub fn start(control: &OrcaControl) -> (Arc<OrcaSource>, tokio::task::JoinHandle<()>) {
+    pub fn start(control: &OrcaControl, state_directory: &Path) -> (Arc<OrcaSource>, tokio::task::JoinHandle<()>) {
         let source = OrcaSource {
             control: control.clone(),
             state: Arc::default(),
             acts: ActOnce::default(),
-            terminals: Terminals::default(),
+            terminals: Terminals::new(state_directory),
             turns: Turns::default(),
             list_again: Arc::default(),
         };
@@ -189,6 +190,8 @@ impl OrcaSource {
             let OrcaConnection { state, calls, .. } = connection.borrow_and_update().clone();
             match (state, calls) {
                 (OrcaState::Connected(features), Some(calls)) if features.chats => {
+                    let (terminals, restoring) = (self.terminals.clone(), calls.clone());
+                    tokio::spawn(async move { terminals.restore_left(&restoring).await });
                     tokio::select! {
                         () = self.follow_chats(&calls, features) => {}
                         changed = connection.changed() => {
@@ -375,7 +378,7 @@ impl OrcaSource {
             .await
             .map_err(|_| ActFailure::Refused(BUSY.to_owned()))?;
         for access in [TerminalAccess::View, TerminalAccess::Control] {
-            let terminal = self.terminals.attach(calls, pane_key.to_owned(), access);
+            let terminal = self.terminals.attach(calls, pane_key.to_owned(), access, None);
             tokio::time::timeout(OPEN_TIMEOUT, terminal.opened())
                 .await
                 .unwrap_or(Err(ActFailure::Unavailable))?;
@@ -578,7 +581,12 @@ impl AgentSource for OrcaSource {
 }
 
 impl AgentTerminals for OrcaSource {
-    fn attach(&self, target: ActTarget, access: TerminalAccess) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>> {
+    fn restore_sizes(&self) -> BoxFuture<'static, ()> {
+        let terminals = self.terminals.clone();
+        async move { terminals.restore_all().await }.boxed()
+    }
+
+    fn attach(&self, target: ActTarget, access: TerminalAccess, viewport: Option<Viewport>) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>> {
         let source = self.clone();
         async move {
             let (calls, features) = match &source.state().current {
@@ -595,7 +603,7 @@ impl AgentTerminals for OrcaSource {
                 return Err(ActFailure::Unsupported);
             }
             let pane_key = chats.pane_key(&session.key).ok_or(ActFailure::Changed)?;
-            Ok(source.terminals.attach(&calls, pane_key.to_owned(), access))
+            Ok(source.terminals.attach(&calls, pane_key.to_owned(), access, viewport))
         }
         .boxed()
     }
