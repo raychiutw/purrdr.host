@@ -137,7 +137,7 @@ async fn its_state_follows_pairing_disconnecting_and_uninstalling() {
     assert!(welcome["features"].as_array().unwrap().contains(&json!("ade_status")));
 
     let unpaired = orca_until(&mut client, |orca| !orca.is_null()).await;
-    assert_eq!(unpaired, json!({"id": "orca", "name": "Orca", "state": "not_paired"}));
+    assert_eq!(unpaired, json!({"id": "orca", "name": "Orca", "state": "not_paired", "setup": "manual"}));
     assert!(orca.dials().is_empty(), "只看有沒有安裝,不連線");
 
     orca.behave(Behavior::GoesSilent);

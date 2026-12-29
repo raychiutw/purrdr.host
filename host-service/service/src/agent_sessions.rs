@@ -25,7 +25,7 @@ use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
-    Ade, AdeState, Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult,
+    Ade, AdeSetup, AdeState, Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult,
     PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
 };
 use crate::random_key::random_key;
@@ -89,7 +89,7 @@ fn local_folders(folders: impl Iterator<Item = String>, windows: bool) -> Vec<St
 }
 
 #[derive(Debug)]
-pub(crate) enum Presence {
+pub(crate) enum InUse {
     /// 沒有裝或沒有設定:等於不存在。
     Absent,
     /// herdr 有裝但沒在執行。
@@ -168,6 +168,21 @@ fn unavailable_state(why: Unavailable) -> AgentSourceState {
         Unavailable::NotRunning => AgentSourceState::NotRunning,
         Unavailable::ReconnectRequired => AgentSourceState::ReconnectRequired,
         Unavailable::UnsupportedVersion => AgentSourceState::UnsupportedVersion,
+    }
+}
+
+async fn ade(source: &dyn AgentSource, listed: Option<AgentSourceState>) -> Ade {
+    let presence = source.presence().await;
+    let state = listed.map_or(presence.state, ade_state);
+    let is_available = state == AdeState::Available;
+    Ade {
+        id: source.id().to_owned(),
+        name: source.name().to_owned(),
+        state,
+        version: presence.version,
+        creates: is_available.then_some(presence.creates),
+        cannot_create: Some(presence.cannot_create).filter(|kinds| is_available && !kinds.is_empty()),
+        setup: Some(if is_available { AdeSetup::NotNeeded } else { presence.setup }),
     }
 }
 
@@ -407,29 +422,29 @@ impl AgentSessions {
         &self.herdr
     }
 
-    fn source_presences(&self) -> impl Iterator<Item = Presence> {
+    fn others_in_use(&self) -> impl Iterator<Item = InUse> {
         self.others.iter().map(|watched| {
             let listing = watched.listing();
             match listing.state {
-                None if watched.source.is_pending() => Presence::Unknown(None),
-                None => Presence::Absent,
-                Some(AgentSourceState::Available) => Presence::Read(Occupancy::of_sessions(&listing.sessions)),
-                Some(_) => Presence::Unknown(None),
+                None if watched.source.is_pending() => InUse::Unknown(None),
+                None => InUse::Absent,
+                Some(AgentSourceState::Available) => InUse::Read(Occupancy::of_sessions(&listing.sessions)),
+                Some(_) => InUse::Unknown(None),
             }
         })
     }
 
     pub(crate) async fn working_folders(&self) -> Folders {
-        let (herdr, herdr_failure) = match self.herdr.presence().await {
-            Presence::Read(occupancy) => (occupancy.folders, None),
-            Presence::Absent => (Vec::new(), None),
-            Presence::NotRunning(failure) => (Vec::new(), Some(failure)),
-            Presence::Unknown(failure) => (Vec::new(), failure),
+        let (herdr, herdr_failure) = match self.herdr.occupied().await {
+            InUse::Read(occupancy) => (occupancy.folders, None),
+            InUse::Absent => (Vec::new(), None),
+            InUse::NotRunning(failure) => (Vec::new(), Some(failure)),
+            InUse::Unknown(failure) => (Vec::new(), failure),
         };
         let sources = self
-            .source_presences()
-            .flat_map(|presence| match presence {
-                Presence::Read(occupancy) => occupancy.folders,
+            .others_in_use()
+            .flat_map(|in_use| match in_use {
+                InUse::Read(occupancy) => occupancy.folders,
                 _ => Vec::new(),
             })
             .collect();
@@ -439,29 +454,29 @@ impl AgentSessions {
     /// 有沒有 Agent 正在工作。其他來源讀不到就是不知道,不當成閒置;
     /// herdr 照舊:連不上或回應看不懂視為閒置。
     pub(crate) async fn agents_working(&self) -> bool {
-        if matches!(self.herdr.presence().await, Presence::Read(occupancy) if occupancy.is_working) {
+        if matches!(self.herdr.occupied().await, InUse::Read(occupancy) if occupancy.is_working) {
             return true;
         }
-        self.source_presences().any(|presence| match presence {
-            Presence::Read(occupancy) => occupancy.is_working,
-            Presence::Unknown(_) => true,
-            Presence::Absent | Presence::NotRunning(_) => false,
+        self.others_in_use().any(|in_use| match in_use {
+            InUse::Read(occupancy) => occupancy.is_working,
+            InUse::Unknown(_) => true,
+            InUse::Absent | InUse::NotRunning(_) => false,
         })
     }
 
     /// 正在執行的 session id;第二個值是有來源讀不到,清單可能不完整。
     pub(crate) async fn running_sessions(&self) -> (HashSet<String>, bool) {
-        let herdr = self.herdr.presence().await;
+        let herdr = self.herdr.occupied().await;
         let mut running = HashSet::new();
         let mut unknown = false;
-        for presence in std::iter::once(herdr).chain(self.source_presences()) {
-            match presence {
-                Presence::Read(occupancy) => {
+        for in_use in std::iter::once(herdr).chain(self.others_in_use()) {
+            match in_use {
+                InUse::Read(occupancy) => {
                     unknown |= occupancy.has_unidentified_session;
                     running.extend(occupancy.session_ids);
                 }
-                Presence::NotRunning(_) | Presence::Unknown(_) => unknown = true,
-                Presence::Absent => {}
+                InUse::NotRunning(_) | InUse::Unknown(_) => unknown = true,
+                InUse::Absent => {}
             }
         }
         (running, unknown)
@@ -539,21 +554,11 @@ impl ConnectionSessions {
         self.sessions.running_sessions().await
     }
 
-    /// herdr 以外的每個來源,沒有設定的也列。
+    /// herdr 在最前面,其他來源依固定順序;沒有設定的也列。
     pub(crate) async fn ades(&self) -> Vec<Ade> {
-        let reading = self.sessions.others.iter().map(|watched| {
-            let (source, listed) = (&watched.source, watched.listing().state);
-            let state = listed.map_or_else(|| source.unlisted_state(), ade_state);
-            async move {
-                Ade {
-                    id: source.id().to_owned(),
-                    name: source.name().to_owned(),
-                    state,
-                    version: source.version().await,
-                }
-            }
-        });
-        futures_util::future::join_all(reading).await
+        let others = self.sessions.others.iter().map(|watched| ade(watched.source.as_ref(), watched.listing().state));
+        let reading = std::iter::once(ade(self.herdr(), None)).chain(others);
+        futures_util::future::join_all(reading.collect::<Vec<_>>()).await
     }
 
     pub(crate) fn has_other_sources(&self) -> bool {

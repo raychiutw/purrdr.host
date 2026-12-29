@@ -264,14 +264,14 @@ async fn ade_status_follows_herdr_from_missing_to_installed_to_running() {
     write_executable(&host.herdr_path().with_file_name("herdr-core"), "#!/bin/sh\necho 'herdr-core 2.0.0'\n");
     assert_eq!(
         herdr_in_ade_status(&service).await,
-        json!({"id": "herdr", "name": "herdr", "state": "not_installed"})
+        json!({"id": "herdr", "name": "herdr", "state": "not_installed", "setup": "by_purrdr"})
     );
 
     host.put_herdr_executable("#!/bin/sh\necho 'herdr 0.9.4'\n");
     let installed = if cfg!(windows) { env!("CARGO_PKG_VERSION") } else { "0.9.4" };
     assert_eq!(
         herdr_in_ade_status(&service).await,
-        json!({"id": "herdr", "name": "herdr", "state": "not_running", "version": installed})
+        json!({"id": "herdr", "name": "herdr", "state": "not_running", "version": installed, "setup": "by_purrdr"})
     );
 
     let _herdr = host.start_herdr().await;
@@ -530,6 +530,8 @@ mod setup {
         let service = host.start().await;
         let (mut client, welcome) = connect(&service).await;
         assert_eq!(welcome["herdr_state"], "unknown", "{welcome}");
+        let ade = herdr_in_ade_status(&service).await;
+        assert_eq!((&ade["state"], &ade["setup"]), (&json!("unknown"), &json!("manual")), "代裝一定失敗");
 
         setup(&mut client, "s1").await;
         let reply = finished(&mut client).await;

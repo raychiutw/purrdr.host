@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod accepted_requests;
-mod ade_status;
 mod agent_activation;
 pub mod agent_activity;
 mod agent_answers;

@@ -27,7 +27,7 @@ _Avoid_: 回退(起不來時自動換回舊版才叫「退回舊版」)
 _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機外掛(主機外掛是推播用的另一個元件)
 
 **ADE**(Agent Development Environment):
-使用者在主機上執行 Agent 的工具,目前是 herdr 與 Orca。`ade.status` 回報每個 ADE 有沒有安裝、是否已配對與版本。herdr 指 herdr CLI;herdr 桌面版(herdr-core)不算。
+使用者在主機上執行 Agent 的工具,目前是 herdr 與 Orca。`ade.status` 回報每個 ADE 有沒有安裝、是否已配對、版本與現在能新增什麼。herdr 指 herdr CLI;herdr 桌面版(herdr-core)不算。
 _Avoid_: 對話來源(Agent source,指已經接上、會提供對話的那一邊)、IDE
 
 **herdr 狀態**(herdr readiness):

@@ -11,7 +11,10 @@ use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
-use crate::protocol::{AdeState, AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd};
+use crate::protocol::{
+    AdeCannotCreate, AdeCreatableKind, AdeSetup, AdeState, AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic,
+    PlanUsagePeriod, TranscriptStreamEnd,
+};
 use crate::transcript::TranscriptFailure;
 
 pub(crate) const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
@@ -35,19 +38,39 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
         None
     }
 
-    /// 來源沒有回報狀態(沒有設定,或還在連線)時,這台主機看得出什麼。
-    fn unlisted_state(&self) -> AdeState {
-        AdeState::Unknown
-    }
-
     /// 有設定、但還沒回報過清單(例如正在連線):它在做什麼是「不知道」,不是沒在用。
     fn is_pending(&self) -> bool {
         false
     }
 
+    /// 這個工具在這台主機上的狀態、版本與能新增什麼;每次都重新看。
+    fn presence(&self) -> BoxFuture<'static, SourcePresence> {
+        std::future::ready(SourcePresence::new(AdeState::Unknown, None, AdeSetup::Manual)).boxed()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourcePresence {
+    /// 來源回報過清單時以清單的狀態為準,這裡是還沒回報(沒有設定,或還在連線)時看得出的。
+    pub state: AdeState,
     /// 已連上時是正在執行的版本,否則是已安裝的版本。
-    fn version(&self) -> BoxFuture<'static, Option<String>> {
-        std::future::ready(None).boxed()
+    pub version: Option<String>,
+    /// 能用時才有意義。
+    pub creates: Vec<AdeCreatableKind>,
+    pub cannot_create: Vec<AdeCannotCreate>,
+    /// 還不能用時,怎麼讓它可以用。
+    pub setup: AdeSetup,
+}
+
+impl SourcePresence {
+    pub fn new(state: AdeState, version: Option<String>, setup: AdeSetup) -> Self {
+        SourcePresence {
+            state,
+            version,
+            creates: Vec::new(),
+            cannot_create: Vec::new(),
+            setup,
+        }
     }
 }
 

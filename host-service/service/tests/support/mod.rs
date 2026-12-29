@@ -1331,9 +1331,18 @@ fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServi
 }
 
 pub async fn start_service_with_orca(herdr_socket: HerdrSocket, orca: purrdr_host_service::orca::OrcaOptions) -> TestHostService {
+    start_service_with_orca_and_herdr_cli(herdr_socket, orca, HerdrCli::search(None)).await
+}
+
+pub async fn start_service_with_orca_and_herdr_cli(
+    herdr_socket: HerdrSocket,
+    orca: purrdr_host_service::orca::OrcaOptions,
+    herdr_cli: HerdrCli,
+) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let config = HostServiceConfig {
         orca,
+        herdr_cli,
         ..test_config(herdr_socket, state_root.path().to_owned())
     };
     start_and_pair(config, state_root).await

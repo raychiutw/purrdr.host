@@ -156,6 +156,7 @@ const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 const FEATURE_AGENT_CONTROLS_SWITCH_WORKING: &str = "agent_controls_switch_working";
 const FEATURE_AGENT_STOP: &str = "agent_stop";
 const FEATURE_ADE_STATUS: &str = "ade_status";
+const FEATURE_ADE_CREATES: &str = "ade_creates";
 const FEATURE_GIT_RENAMES: &str = "git_renames";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
@@ -1176,7 +1177,7 @@ impl SharedHandlers {
             }
             ClientMessage::AdeStatus(request) => ServerMessage::AdeStatusResult(AdeStatusResult {
                 request_id: request.request_id,
-                ades: crate::ade_status::read(&self.herdr, &self.herdr_cli, &self.agent_sessions).await,
+                ades: self.agent_sessions.ades().await,
             }),
             ClientMessage::AgentsList(request) => self.agents_list(request.request_id).await,
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
@@ -3115,6 +3116,7 @@ impl SharedHandlers {
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
             FEATURE_ADE_STATUS.to_owned(),
+            FEATURE_ADE_CREATES.to_owned(),
             FEATURE_GIT_RENAMES.to_owned(),
             FEATURE_AGENT_CONTROLS_SWITCH_WORKING.to_owned(),
             // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。

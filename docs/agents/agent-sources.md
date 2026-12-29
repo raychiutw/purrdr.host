@@ -17,7 +17,8 @@
 
 - `purrdr orca connect | status | disconnect`;沒有配對就不建立任何連線。監督者(`orca/supervisor.rs`)每 5 秒重讀 `<state-dir>/orca-pairing.json`,並把狀態寫到 `orca-status.json` 給 `status` 看(超過 20 秒沒更新就當作服務沒在執行)。
 - 配對連結是長期憑證(不會過期、可重複使用):只從 stdin 收,不進參數、log、稽核與錯誤訊息。只收手機範圍、位址是回送位址的連結;連上後另以 Orca 回報的 `deviceScope` 再查一次。
-- 每個 ADE 的狀態與版本只由 `ade.status` 回報(`ade_status`,#509),沒有設定的來源不進 `agent_sources`。
+- 每個 ADE 的狀態、版本、能新增什麼與怎麼安裝只由 `ade.status` 回報(#509、#544),沒有設定的來源不進 `agent_sources`。每個來源(herdr 也是)以 `AgentSource::presence` 回報,`ConnectionSessions::ades` 只補上清單已知的狀態,並在不能用時拿掉能新增的種類。herdr 只有 `not_installed` 與 `not_running` 時是 `by_purrdr`:判斷不出來時 `herdr.setup` 一定失敗。各種情況的完整回應在 `protocol/ade-status-cases.json`,主機與 app 共用。
+  - 能新增的種類(`orca/creation.rs`)看 Orca 的能力清單,Bot 與群組另以 `bots.list` 的 `botsEnabled` 看功能有沒有開(讀 1.4.326 原始碼;舊版不帶這個欄位,當成有開)。每次查詢都重問,最多等 5 秒,問不到就是 `unknown`,舊版 Orca 沒有的是 `outdated`。沒接上卻還列著時也是 `unknown`。
   - 還沒設定時,有沒有安裝看 `OrcaInstallation`:只看固定位置的檔案,每次查詢都重新看。Linux 找不到時是 `unknown`,因為 AppImage 放在哪裡都行;macOS 只看兩個「應用程式」資料夾,放在別處會說成沒安裝。
   - 版本先用連線上 `status.get` 的 `appVersion`,沒有連線才執行 Orca 的指令加 `--version`(1.4.324 在 macOS 試過,不會開啟 Orca;Windows 與 Linux 只讀過原始碼)。Windows 裝在自訂資料夾時,沒連上就沒有版本。
   - Windows 與 Linux 的位置讀自安裝檔設定,還沒在真的主機確認。

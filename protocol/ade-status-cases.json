@@ -1,0 +1,85 @@
+{
+  "description": "ade.status.result 的共用案例(raychiutw/purrdr.host#544、raychiutw/purrdr.desktop#150)。situation 是主機的情況;hello 帶不帶 accepts_agent_sources 都一樣;ades 是主機回的完整內容,順序也固定。前五個是 app 都要處理的情境,後面是能新增的種類變少的情況。",
+  "cases": [
+    {
+      "name": "both",
+      "situation": "herdr 正在執行,Orca 已連接",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
+        { "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project", "bot", "bot_group"], "setup": "not_needed" }
+      ]
+    },
+    {
+      "name": "only_herdr",
+      "situation": "herdr 正在執行,沒有安裝 Orca",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
+        { "id": "orca", "name": "Orca", "state": "not_installed", "setup": "manual" }
+      ]
+    },
+    {
+      "name": "only_orca",
+      "situation": "沒有安裝 herdr,Orca 已連接",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "not_installed", "setup": "by_purrdr" },
+        { "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project", "bot", "bot_group"], "setup": "not_needed" }
+      ]
+    },
+    {
+      "name": "orca_not_paired",
+      "situation": "沒有安裝 herdr,有安裝 Orca 但還沒連接",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "not_installed", "setup": "by_purrdr" },
+        { "id": "orca", "name": "Orca", "state": "not_paired", "setup": "manual" }
+      ]
+    },
+    {
+      "name": "neither",
+      "situation": "兩個都沒有安裝",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "not_installed", "setup": "by_purrdr" },
+        { "id": "orca", "name": "Orca", "state": "not_installed", "setup": "manual" }
+      ]
+    },
+    {
+      "name": "bots_turned_off",
+      "situation": "兩個都能用,Orca 的 Bot 功能關閉",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
+        {
+          "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project"],
+          "cannot_create": [{ "kind": "bot", "reason": "turned_off" }, { "kind": "bot_group", "reason": "turned_off" }],
+          "setup": "not_needed"
+        }
+      ]
+    },
+    {
+      "name": "orca_too_old",
+      "situation": "兩個都能用,Orca 的版本還不能從別的裝置新增",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
+        {
+          "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": [],
+          "cannot_create": [
+            { "kind": "project", "reason": "outdated" },
+            { "kind": "bot", "reason": "outdated" },
+            { "kind": "bot_group", "reason": "outdated" }
+          ],
+          "setup": "not_needed"
+        }
+      ]
+    },
+    {
+      "name": "bots_unknown",
+      "situation": "兩個都能用,這次問不到 Orca 的 Bot 功能有沒有開",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
+        {
+          "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project"],
+          "cannot_create": [{ "kind": "bot", "reason": "unknown" }, { "kind": "bot_group", "reason": "unknown" }],
+          "setup": "not_needed"
+        }
+      ]
+    }
+  ]
+}

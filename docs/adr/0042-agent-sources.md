@@ -17,7 +17,7 @@
   | `read` | 讀一頁對話(最新、游標之後、游標之前)與之後的更新 | #446 |
   | `act` | 送 prompt、回答、停止 | #447 |
   | `terminals` | 選用。接上一個終端機:目前畫面、之後的輸出、寫入文字與按鍵 | #452 |
-  | `unlisted_state`、`version` | 選用。沒有回報狀態時有沒有安裝、版本;只給 `ade.status` | #509 |
+  | `presence` | 選用。還沒回報狀態時有沒有安裝、版本、能新增什麼與怎麼安裝;只給 `ade.status` | #509、#544 |
 
 - `AgentSessions` 把各來源合成一份清單,app 的請求只經過它。各來源各自觀看,一個來源故障不影響其他來源。
 - **來源的規則**(每個 adapter 都要通過 `tests/agent_source_contract.rs`):
@@ -58,7 +58,7 @@
 - **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;`pane.terminal.*`、`pane.send_text`、`pane.send_keys`、`slash.list` 其他來源也適用;其他來源的識別碼送到 herdr 專用訊息(例如 `pane.read`)回 `agent_action_unsupported`,不會交給 herdr。
 - **skill 清單**(#511):`slash.list` 指名其他來源的對話時,Agent 種類、工作資料夾與 Claude 的 session 取自那個來源的清單,掃描規則與 herdr 的 Pane 共用。讀 Claude 的對話紀錄要用 Agent 自己的識別碼;Orca 只給終端機對話的,原生聊天就只有使用者層與專案層。來源不能用、對話已不在、不認得的 Agent 種類、Agent 在別台電腦上跑時回動作錯誤,不回別的清單。
 - **herdr 不宣告 `Answer`**:herdr 的核准與提問來自 hook、畫面與 Codex daemon,仍由 `AgentAnswers` 處理(#445)。herdr 的 `act` 只有送訊息與停止,目前只由契約測試使用;與 WebSocket 共用送出、確認與停止的程式。
-- **來源不能用時**:對話留在清單上,狀態 `unknown`、沒有任何能力、不給對話參照。沒有設定的來源完全不出現在清單上,只在 `ade.status` 列出狀態與版本(#509)。
+- **來源不能用時**:對話留在清單上,狀態 `unknown`、沒有任何能力、不給對話參照。沒有設定的來源完全不出現在清單上,只在 `ade.status` 列出(#509、#544)。
 - **對話參照是安全邊界**:app 拿到的是主機隨機產生的值,只在發給它的那條連線有效,不含來源自己的識別碼。對話換掉、不在清單上、不再能讀,參照就失效。猜測、過期與別條連線的參照都回 `transcript_not_allowed`。
 - **讀取不佔依序通道**:來源可能是另一個程式,會卡住。以參照讀取在自己的 task 進行,有逾時與數量上限。
 - **相容**:app 在 hello 帶 `accepts_agent_sources` 才會收到其他來源的 Agent、狀態、事件與 `agent_sources` 功能名稱。沒帶的連線收到的內容與只有 herdr 時逐位元組相同。例外是保護性的行為,對所有 app 生效:`sessions.list` 不列其他來源正在執行的 session(含 `running_unknown`),忙碌檢查包含所有來源。

@@ -19,6 +19,8 @@ const ALL_FEATURES: OrcaFeatures = OrcaFeatures {
     answers: true,
     terminal_screen: true,
     groups: true,
+    launches: true,
+    creates_bots: true,
 };
 
 fn quick() -> OrcaOptions {

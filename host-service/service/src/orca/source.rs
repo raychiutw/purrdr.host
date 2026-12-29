@@ -28,10 +28,10 @@ use super::usage;
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{
     AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, AgentUsage, Outcome, ReadRequest, Reading, RequestEnd, SessionUsage,
-    SourceChange, SourceFailure, SourceRequest, SourceSession, Unavailable,
+    SourceChange, SourceFailure, SourcePresence, SourceRequest, SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, Viewport};
-use crate::protocol::{AdeState, AgentCapability, TranscriptStreamEnd};
+use crate::protocol::{AgentCapability, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
 use crate::transcript::TranscriptFailure;
@@ -522,16 +522,12 @@ fn unavailable(failure: ConnectFailure) -> Unavailable {
 }
 
 impl AgentSource for OrcaSource {
-    fn unlisted_state(&self) -> AdeState {
-        self.control.unlisted_state()
-    }
-
     fn is_pending(&self) -> bool {
         self.control.is_configured()
     }
 
-    fn version(&self) -> BoxFuture<'static, Option<String>> {
-        self.control.clone().version().boxed()
+    fn presence(&self) -> BoxFuture<'static, SourcePresence> {
+        self.control.clone().presence().boxed()
     }
 
     fn id(&self) -> &str {

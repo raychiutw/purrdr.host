@@ -21,6 +21,13 @@ const QUEUED_MESSAGES: &str = "agent-session.queued-messages.v2";
 const CONVERSATION_STOP: &str = "agent-session.conversation-stop.v1";
 const CURRENT_REQUESTS: &str = "agent-session.current-requests.v1";
 const QUESTION_ANSWERS: &str = "agent-session.question-answers.v1";
+/// 從別的裝置開新對話要用到的:重送不會開兩次、選聊天畫面或命令列、選模型與推理強度。
+const LAUNCH: [&str; 4] = [
+    "agent.launch.v2",
+    "agent.launch.replay-required.v1",
+    "agent.launch.surface.v1",
+    "agent.launch.chat-options.v1",
+];
 const CLIENT_CAPABILITIES: [&str; 6] = [
     CHATS,
     CURRENT_REQUESTS,
@@ -57,6 +64,8 @@ pub struct OrcaFeatures {
     pub answers: bool,
     pub terminal_screen: bool,
     pub groups: bool,
+    pub launches: bool,
+    pub creates_bots: bool,
 }
 
 impl OrcaFeatures {
@@ -69,6 +78,8 @@ impl OrcaFeatures {
             answers: has(CURRENT_REQUESTS) && has(QUESTION_ANSWERS),
             terminal_screen: has("terminal.binary-stream.v1"),
             groups: has("bots.groups.v1"),
+            launches: LAUNCH.into_iter().all(has),
+            creates_bots: has("bots.create.v1"),
         }
     }
 }
