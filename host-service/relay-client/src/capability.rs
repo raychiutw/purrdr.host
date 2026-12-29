@@ -100,6 +100,8 @@ pub enum Capability {
     HerdrSetup,
     /// 判讀 Claude Code 自己的狀態列在終端機畫面的哪裡。
     StatusBar,
+    /// 在允許的根目錄裡瀏覽與整理檔案。
+    FileManagement,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -159,6 +161,7 @@ impl Capability {
             Capability::UpdateChannels => Sign::Feature("update_channel"),
             Capability::HerdrSetup => Sign::Feature("herdr_setup"),
             Capability::StatusBar => Sign::Since(0, 29, 1),
+            Capability::FileManagement => Sign::Feature("file_management"),
         }
     }
 }

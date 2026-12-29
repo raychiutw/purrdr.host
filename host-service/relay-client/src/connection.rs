@@ -22,6 +22,7 @@ use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
 use crate::devices::{self, PairedDevice};
 use crate::error::Error;
+use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents};
 use crate::files::{self, HostFile};
 use crate::folders::{self, FolderListing};
 use crate::herdr_setup::{self, HerdrSetup};
@@ -498,6 +499,53 @@ impl Connection {
     /// 要用才讀;畫面有新內容或改了大小之後,之前讀到的就不算數,重新讀取。
     pub async fn status_bar(&self, pane: &PaneId) -> Result<Option<StatusBar>, Error> {
         status_bar::read(&self.host, pane).await
+    }
+
+    /// 可以用檔案管理的範圍與上限。
+    pub async fn allowed_roots(&self) -> Result<AllowedRoots, Error> {
+        file_management::roots(&self.host).await
+    }
+
+    /// 允許的根目錄或裡面的一個資料夾有什麼,第一頁。
+    pub async fn folder_contents(&self, folder: &str) -> Result<FolderContents, Error> {
+        file_management::first(&self.host, folder).await
+    }
+
+    /// 接著讀 [`FolderContents::more`] 的下一頁。
+    pub async fn more_folder_contents(&self, from: &MoreFolderContents) -> Result<FolderContents, Error> {
+        file_management::more(&self.host, from).await
+    }
+
+    /// 在 `folder` 裡新增一個資料夾,回它的完整路徑。同名的東西已經在時是 [`Error::FileExists`]。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取 `folder`。
+    pub async fn create_folder(&self, folder: &str, name: &str) -> Result<String, Error> {
+        file_management::create_folder(&self.host, folder, name).await
+    }
+
+    /// 替檔案或資料夾改名,留在原來的資料夾;回新的完整路徑。不覆蓋、不自動重送,同 [`Connection::create_folder`]。
+    pub async fn rename_file(&self, path: &str, name: &str) -> Result<String, Error> {
+        file_management::rename(&self.host, path, name).await
+    }
+
+    /// 把檔案與資料夾搬到另一個資料夾,每一個各有結果,成功時是新的完整路徑。不覆蓋、不合併。
+    /// 最多等十分鐘,不自動重送:[`Error::OutcomeUnknown`] 時可能做了一部分,重新讀取兩邊的資料夾。搬到另一個磁碟的資料夾失敗時,也可能兩邊都有。
+    pub async fn move_files(&self, paths: &[String], folder: &str) -> Result<Vec<ItemOutcome<String>>, Error> {
+        file_management::move_to(&self.host, paths, folder).await
+    }
+
+    /// 同 [`Connection::move_files`],但留下原來的。資料夾裡主機保護的檔案不會複製過去。
+    pub async fn copy_files(&self, paths: &[String], folder: &str) -> Result<Vec<ItemOutcome<String>>, Error> {
+        file_management::copy_to(&self.host, paths, folder).await
+    }
+
+    /// 刪除之前看每一個裡面有多少;什麼都不刪。主機一分鐘內算不完或連線中斷是 [`Error::NotCounted`]。唯讀裝置不能算。
+    pub async fn count_files(&self, paths: &[String]) -> Result<Vec<ItemOutcome<FileCount>>, Error> {
+        file_management::count_inside(&self.host, paths).await
+    }
+
+    /// 永久刪除檔案與整個資料夾,沒有垃圾桶;先以 [`Connection::count_files`] 讓使用者確認。每一個各有結果;資料夾失敗時裡面可能已經少了一部分。
+    /// 最多等十分鐘,不自動重送:[`Error::OutcomeUnknown`] 時重新讀取資料夾。
+    pub async fn delete_files(&self, paths: &[String]) -> Result<Vec<ItemOutcome<()>>, Error> {
+        file_management::delete(&self.host, paths).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
@@ -1483,6 +1531,60 @@ mod tests {
         let (answered, ()) = tokio::join!(connection.approve_new_device(&waiting[0].id, "123456"), interrupted);
         assert_eq!(answered, Err(Error::OutcomeUnknown));
         nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn files_are_not_changed_twice_and_an_old_host_is_not_asked() {
+        let paths = ["/a".to_owned(), "/b".to_owned(), "/c".to_owned()];
+        let (_relay, connection, mut host) = connected().await;
+        assert_eq!(connection.allowed_roots().await, Err(Error::HostTooOld));
+        assert_eq!(connection.folder_contents("/a").await, Err(Error::HostTooOld));
+        assert_eq!(connection.create_folder("/a", "b").await, Err(Error::HostTooOld));
+        assert_eq!(connection.rename_file("/a", "b").await, Err(Error::HostTooOld));
+        assert_eq!(connection.move_files(&paths, "/d").await, Err(Error::HostTooOld));
+        assert_eq!(connection.copy_files(&paths, "/d").await, Err(Error::HostTooOld));
+        assert_eq!(connection.count_files(&paths).await, Err(Error::HostTooOld));
+        assert_eq!(connection.delete_files(&paths).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (mut relay, connection, mut host) = connected_with("0.30.0", &["file_management"]).await;
+        for name in ["", ".", "..", "a/b", r"a\b", "a\nb"] {
+            assert_eq!(connection.create_folder("/a", name).await, Err(Error::InvalidName), "{name:?}");
+            assert_eq!(connection.rename_file("/a", name).await, Err(Error::InvalidName), "{name:?}");
+        }
+        nothing_was_sent(&connection, &mut host).await;
+
+        let partly = async {
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["dry_run"]), (&json!("files.delete"), &Value::Null));
+            let results = json!([{"path": "/a", "ok": true}, {"path": "/b", "ok": false, "error_code": "from_a_newer_host"}]);
+            host.reply(json!({"type": "files.delete.result", "request_id": asked["request_id"], "results": results}))
+                .await;
+        };
+        let (deleted, ()) = tokio::join!(connection.delete_files(&paths), partly);
+        let results: Vec<_> = deleted.unwrap().into_iter().map(|item| item.result).collect();
+        assert_eq!(results, [Ok(()), Err(Error::OutcomeUnknown), Err(Error::OutcomeUnknown)]);
+
+        for counts in [false, true] {
+            let lost = async {
+                assert_eq!(host.request().await["type"], "files.delete");
+                host.relay_closes(None).await;
+                let mut host = relay.answer().await;
+                host.starts_over_at("0.30.0", &["file_management"]).await;
+                host
+            };
+            let asking = async {
+                if counts {
+                    connection.count_files(&paths).await.unwrap_err()
+                } else {
+                    connection.delete_files(&paths).await.unwrap_err()
+                }
+            };
+            let (reason, reconnected) = tokio::join!(asking, lost);
+            host = reconnected;
+            assert_eq!(reason, if counts { Error::NotCounted } else { Error::OutcomeUnknown });
+            nothing_was_sent(&connection, &mut host).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

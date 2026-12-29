@@ -148,7 +148,7 @@ pub enum Error {
     UploadFailed,
     /// 檔案超過 [`FILE_LIMIT`](crate::FILE_LIMIT)。
     FileTooLarge,
-    /// 主機上沒有這個檔案。
+    /// 主機上沒有這個檔案或資料夾。
     FileNotFound,
     /// 主機不讓裝置讀這個檔案。
     FileNotAllowed,
@@ -158,6 +158,16 @@ pub enum Error {
     NotAFile,
     /// 查詢之後檔案被改過;重新查詢再讀。
     FileChanged,
+    /// 那裡已經有同名的檔案或資料夾;沒有覆蓋。
+    FileExists,
+    /// 路徑不是資料夾。
+    NotAFolder,
+    /// 不在允許的根目錄裡,就是根目錄本身,或要把資料夾放進它自己裡面。
+    OutsideAllowedRoots,
+    /// 主機沒有權限動這個項目,或裡面有主機保護的檔案。刪除資料夾時,裡面可能已經少了一部分。
+    FileAccessDenied,
+    /// 主機沒有算完裡面有多少;什麼都沒刪。
+    NotCounted,
     /// 要清除的是這台裝置自己;什麼都沒做,要移除就用 [`Connection::revoke`](crate::Connection::revoke)。
     ThisDevice,
     /// 執行中的主機服務不是安裝好的那一份,不能從這裡更新或設定。
@@ -216,6 +226,20 @@ impl Error {
         }
     }
 
+    /// 主機檔案管理的原因;不是它的錯誤碼時是空的。
+    pub(crate) fn of_file_management(code: ErrorCode) -> Option<Self> {
+        Some(match code {
+            ErrorCode::FilesOutOfScope => Error::OutsideAllowedRoots,
+            ErrorCode::FilesNotFound => Error::FileNotFound,
+            ErrorCode::FilesAlreadyExists => Error::FileExists,
+            ErrorCode::FilesPermissionDenied => Error::FileAccessDenied,
+            ErrorCode::FilesNotFile => Error::NotAFile,
+            ErrorCode::FilesNotDirectory => Error::NotAFolder,
+            ErrorCode::FilesUnsupported => Error::HostTooOld,
+            _ => return None,
+        })
+    }
+
     /// 同 [`Error::of_host`],但分得更細。
     pub(crate) fn reason(answer: &ErrorMessage) -> Self {
         match (answer.code, answer.herdr_code.as_deref()) {
@@ -256,7 +280,7 @@ impl Error {
                     error => error,
                 },
             },
-            _ => Error::of_host(answer),
+            (code, _) => Error::of_file_management(code).unwrap_or_else(|| Error::of_host(answer)),
         }
     }
 
@@ -359,7 +383,7 @@ impl std::fmt::Display for Error {
             Error::NeedsAnswer => "The agent is waiting for an answer, so nothing was sent; answer it first.",
             Error::InvalidAnswer => "The host did not accept this answer; shorten the text, keep it on one line, and answer every question.",
             Error::TerminalClosed => "This terminal has ended; open it again to keep using it.",
-            Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line.",
+            Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line; names of files and folders cannot contain slashes.",
             Error::InvalidFolder => "This is not a full path on the host, so nothing was done; enter the whole path, starting from the top folder.",
             Error::FolderNotFound => "The host does not have this folder, so nothing was done; check the path or choose another folder.",
             Error::FolderUnknown => "The host does not know which folder this agent works in; wait for the agent to start, or check it in the terminal.",
@@ -397,13 +421,20 @@ impl std::fmt::Display for Error {
             Error::HostSettingsBroken => "A settings file on the host is damaged or was changed at the same time, so Purrdr left it alone; check it on the host, then try again.",
             Error::UploadFailed => "The file was not uploaded, so nothing was sent to the agent; try again.",
             Error::FileTooLarge => "This file is larger than 25 MB, which is the most Purrdr can transfer; copy it another way.",
-            Error::FileNotFound => "This file is no longer on the host.",
+            Error::FileNotFound => "This file or folder is not on the host any more.",
             Error::FileNotAllowed => {
                 "The host only shows files in the folders agents are working in, and temporary or uploaded files that an open conversation mentions, but never files that may hold secrets; open the conversation again, then try again."
             }
             Error::FileUnreadable => "The host cannot read this file; check its permissions there.",
             Error::NotAFile => "This path is a folder or something else that cannot be read as a file.",
             Error::FileChanged => "This file changed while it was being read; open it again.",
+            Error::FileExists => "Something with this name is already there, so it was left alone; use another name, or move the other one first.",
+            Error::NotAFolder => "This path is a file, not a folder.",
+            Error::OutsideAllowedRoots => {
+                "This is outside the folders the host allows, is one of those folders itself, or would go inside itself, so nothing was done; run `purrdr file-roots` on the host to see or add folders."
+            }
+            Error::FileAccessDenied => "The host is not allowed to do this, or there are protected files inside; look at the folder again, and check its permissions on the host.",
+            Error::NotCounted => "The host did not finish counting what is inside; nothing was deleted.",
             Error::HostNotManaged => "The host service on this host was not installed normally, so it has to be updated on the host.",
             Error::UpdateInProgress => "The host service is already being updated.",
             Error::UpdateFailed => "The host could not find the latest version, start the update or save the setting; nothing was changed.",

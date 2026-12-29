@@ -66,7 +66,7 @@ fn separators(path: &str) -> &'static [char] {
     if has_drive || path.starts_with(r"\\") { &['\\', '/'] } else { &['/'] }
 }
 
-fn child(folder: &str, name: &str) -> String {
+pub(crate) fn child(folder: &str, name: &str) -> String {
     let separators = separators(folder);
     format!("{}{}{name}", folder.trim_end_matches(separators), separators[0])
 }
