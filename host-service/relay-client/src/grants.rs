@@ -191,7 +191,7 @@ mod tests {
             let ServerMessage::AgentRequestOpened(opened) = serde_json::from_str(example).expect("範例讀得懂") else {
                 panic!("不是請求");
             };
-            let RequestContent::Approval(approval) = request(opened.agent_request).content else {
+            let RequestContent::Approval(approval) = request(opened.agent_request, true).content else {
                 panic!("不是核准");
             };
             approval.options.into_iter().next().expect("有選項")

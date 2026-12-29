@@ -14,6 +14,8 @@ pub enum Capability {
     Stop,
     /// 接收與回答核准。
     Approvals,
+    /// 主機判斷核准內容是不是全部;沒有的話仍收得到核准,只是不知道。
+    ApprovalCompleteness,
     /// 拒絕時附理由。
     DenyReason,
     /// 接收與回答提問。
@@ -58,6 +60,7 @@ impl Capability {
             Capability::Conversations => Sign::Feature("conversation_channel"),
             Capability::Stop => Sign::Feature("agent_stop"),
             Capability::Approvals => Sign::Feature("agent_requests"),
+            Capability::ApprovalCompleteness => Sign::Feature("approval_completeness"),
             Capability::DenyReason => Sign::Feature("deny_reason"),
             Capability::Questions => Sign::Feature("agent_questions"),
             Capability::ScreenRequests => Sign::Feature("screen_requests"),

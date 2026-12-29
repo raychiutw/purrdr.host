@@ -15,8 +15,8 @@ use purrdr_host_service::claude_hook::input_digest;
 use purrdr_host_service::screen_requests::Pause;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
-    AgentRequest, AnswerOutcome, Approval, CloseReason, Connection, Decision, Error, OptionEffect, PreviewKind, QuestionReply, Questions, Reply, RequestChange,
-    RequestContent, RequestId, Requests,
+    AgentRequest, AnswerOutcome, Approval, Capability, CloseReason, Completeness, Connection, Decision, Error, OptionEffect, PreviewKind, QuestionReply,
+    Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
 };
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, Way, within};
@@ -420,6 +420,57 @@ async fn an_approval_read_from_the_screen_names_its_options_and_refuses_an_answe
     assert_eq!(host.herdr.count("pane.send_keys"), 0);
 }
 
+/// `protocol/approval-completeness-cases.json` 裡從畫面讀的案例。
+fn screen_case(name: &str) -> Value {
+    let file: Value = serde_json::from_str(include_str!("../../../protocol/approval-completeness-cases.json")).unwrap();
+    let cases = file["cases"].as_array().unwrap();
+    cases.iter().find(|case| case["name"] == name && case["source"] == "screen").unwrap().clone()
+}
+
+async fn an_approval_read_from_the_screen_says_whether_it_is_everything(way: Way) {
+    for (name, completeness) in [
+        ("screen-command", Completeness::Complete),
+        ("screen-collapsed-by-the-agent", Completeness::Truncated),
+        ("screen-details-offscreen", Completeness::PartlyOffscreen),
+        ("screen-title-only", Completeness::Unreadable),
+    ] {
+        let case = screen_case(name);
+        let (host, _pacing) = asking_on_screen(case["screen"].as_str().unwrap()).await;
+        let connection = host.connect(way).await;
+        assert!(connection.supports(Capability::ApprovalCompleteness));
+        let request = waiting(&mut connection.requests()).await;
+        let approval = approval(&request);
+
+        assert_eq!(approval.completeness, completeness, "{name}");
+        let shown = approval.on_screen.as_ref().unwrap();
+        let details = &case["expected"]["screen_details"];
+        assert_eq!(shown.question.as_deref(), details["question"].as_str(), "{name}");
+        assert_eq!(shown.content.join("\n"), details["content"].as_str().unwrap_or_default(), "{name}");
+    }
+}
+
+async fn an_approval_from_a_hook_says_whether_it_is_everything(way: Way) {
+    let hooks = Hooks::start().await;
+    let connection = hooks.host.connect(way).await;
+    let mut requests = watching(&connection).await;
+    for (command, completeness) in [
+        ("echo waiting…".to_owned(), Completeness::Complete),
+        ("x".repeat(2001), Completeness::Truncated),
+        (String::new(), Completeness::Unreadable),
+    ] {
+        let _hook = hooks.approval(&command).await;
+        let request = opened(&mut requests).await;
+        assert_eq!(approval(&request).completeness, completeness);
+        let denied = Decision::Deny { reason: None };
+        assert_eq!(
+            within(connection.answer_approval(&request.id, denied)).await,
+            Ok(AnswerOutcome::Delivered),
+            "client 不擋回答"
+        );
+        assert_eq!(closed(&mut requests, &request.id).await, CloseReason::Answered);
+    }
+}
+
 async fn an_answer_the_host_could_not_see_take_effect_times_out(way: Way) {
     let (host, pacing) = asking_on_screen(CLAUDE_BASH).await;
     let connection = Arc::new(host.connect(way).await);
@@ -460,6 +511,8 @@ crate::each_way! {
     a_question_can_be_discussed_or_cancelled
     an_answer_whose_outcome_is_unknown_is_not_repeated
     an_approval_read_from_the_screen_names_its_options_and_refuses_an_answer_once_the_screen_changed
+    an_approval_read_from_the_screen_says_whether_it_is_everything
+    an_approval_from_a_hook_says_whether_it_is_everything
     an_answer_the_host_could_not_see_take_effect_times_out
     a_question_the_host_cannot_answer_is_left_to_the_terminal
 }

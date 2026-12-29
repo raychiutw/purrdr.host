@@ -62,8 +62,8 @@ pub use message::{FileAction, Message, Part, Role};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
 pub use pairing::{Pairing, Stage};
 pub use requests::{
-    AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question, QuestionOption,
-    QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
+    AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Completeness, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question,
+    QuestionOption, QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
 };
 pub use send::{Delivery, OutgoingMessage};
 pub use sessions::{PastSession, PastSessions, SessionId};

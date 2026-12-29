@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use purrdr_protocol::{
     AgentRequest as WireRequest, AgentRequestKind, AgentRequestOutcome, AgentRequestSource, AgentRequestsSubscribe, AgentRequestsUnsubscribe,
-    ApprovalPreviewKind, ClientMessage, ErrorCode, ErrorMessage, PermissionAnswer, PermissionAnswerOutcome, PermissionContent, PermissionDecision,
-    PermissionOptionSemantic, QuestionAction, QuestionAnswer, QuestionAnswerItem, QuestionContent, QuestionOutcome, ServerMessage, StructuredReadingState,
+    ApprovalCompleteness, ApprovalPreviewKind, ApprovalScreenDetails, ClientMessage, ErrorCode, ErrorMessage, PermissionAnswer, PermissionAnswerOutcome,
+    PermissionContent, PermissionDecision, PermissionOptionSemantic, QuestionAction, QuestionAnswer, QuestionAnswerItem, QuestionContent, QuestionOutcome,
+    ServerMessage, StructuredReadingState,
 };
 use serde::Deserialize;
 
@@ -50,8 +51,37 @@ pub struct Approval {
     pub has_no_input: bool,
     /// 請求是從終端機畫面讀出來的,這是畫面上寫的;這時沒有 `preview`。
     pub on_screen: Option<Box<OnScreen>>,
+    /// 上面這些是不是要核准的全部。
+    pub completeness: Completeness,
     /// 允許一次與拒絕以外的選擇。
     pub options: Vec<ApprovalOption>,
+}
+
+/// 看得到的核准內容是不是全部,由主機判斷。能不能允許由使用端決定,這裡不擋回答。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Completeness {
+    /// 主機說是全部。寫檔與套用修改的預覽只有路徑、沒有改了什麼,主機仍說是全部。
+    Complete,
+    /// 太長被截短,或 Agent 在畫面上收合了一段。
+    Truncated,
+    /// 一部分在終端機畫面外。
+    PartlyOffscreen,
+    /// 主機讀不到要核准什麼,或沒辦法確定讀到了每一行。
+    Unreadable,
+    /// 主機說了這個版本的 client 不認得的程度。
+    Unrecognized,
+    /// 主機會判斷,但這一筆沒有說。
+    NotStated,
+    /// 主機服務太舊,不會判斷([`Capability::ApprovalCompleteness`])。
+    HostTooOld,
+}
+
+impl Completeness {
+    /// 只有主機明說是全部才是;沒有說、不認得與主機太舊都不是。
+    pub fn is_complete(self) -> bool {
+        self == Completeness::Complete
+    }
 }
 
 /// 主機從終端機畫面整理出來的核准內容。
@@ -240,6 +270,7 @@ impl Follow for Watch {
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<RequestChange>) -> Result<(), Error> {
         host.require(Capability::Approvals)?;
         let (pending, mut pushes) = subscribe(host).await?;
+        let request = |wire| request(wire, host.greeting.supports(Capability::ApprovalCompleteness));
         outlet.publish(RequestChange::All(pending.into_iter().map(request).collect())).await;
         while let Some(push) = pushes.next().await {
             match push {
@@ -280,9 +311,9 @@ fn reason(outcome: AgentRequestOutcome) -> CloseReason {
     }
 }
 
-pub(crate) fn request(wire: WireRequest) -> AgentRequest {
+pub(crate) fn request(wire: WireRequest, judges_completeness: bool) -> AgentRequest {
     let content = match (wire.kind, wire.permission, wire.question) {
-        (AgentRequestKind::Permission, Some(permission), _) => RequestContent::Approval(approval(permission, wire.source)),
+        (AgentRequestKind::Permission, Some(permission), _) => RequestContent::Approval(approval(permission, wire.source, judges_completeness)),
         (AgentRequestKind::Question, _, Some(question)) => RequestContent::Questions(questions(question)),
         _ => RequestContent::Unsupported,
     };
@@ -294,10 +325,16 @@ pub(crate) fn request(wire: WireRequest) -> AgentRequest {
     }
 }
 
-fn approval(wire: PermissionContent, source: Option<AgentRequestSource>) -> Approval {
+fn approval(wire: PermissionContent, source: Option<AgentRequestSource>, judges_completeness: bool) -> Approval {
     let has_no_input = wire.preview.as_ref().is_some_and(|preview| preview.state == StructuredReadingState::None);
     let is_from_screen = source == Some(AgentRequestSource::Screen);
-    let on_screen = is_from_screen.then(|| serde_json::from_str(&wire.tool_input_json).ok()).flatten();
+    let completeness = completeness(wire.completeness, judges_completeness);
+    let on_screen = is_from_screen
+        .then(|| match wire.screen_details {
+            Some(details) => Some(Box::new(on_screen(details, completeness))),
+            None => serde_json::from_str(&wire.tool_input_json).ok(),
+        })
+        .flatten();
     let preview = wire.preview.and_then(|preview| {
         Some(Preview {
             kind: match preview.kind? {
@@ -333,7 +370,33 @@ fn approval(wire: PermissionContent, source: Option<AgentRequestSource>) -> Appr
         preview,
         has_no_input,
         on_screen,
+        completeness,
         options: options.collect(),
+    }
+}
+
+fn completeness(says: Option<ApprovalCompleteness>, judges_completeness: bool) -> Completeness {
+    match says {
+        Some(ApprovalCompleteness::Complete) => Completeness::Complete,
+        Some(ApprovalCompleteness::Truncated) => Completeness::Truncated,
+        Some(ApprovalCompleteness::Offscreen) => Completeness::PartlyOffscreen,
+        Some(ApprovalCompleteness::Missing) => Completeness::Unreadable,
+        Some(ApprovalCompleteness::Unrecognized) => Completeness::Unrecognized,
+        None if judges_completeness => Completeness::NotStated,
+        None => Completeness::HostTooOld,
+    }
+}
+
+fn on_screen(details: ApprovalScreenDetails, completeness: Completeness) -> OnScreen {
+    OnScreen {
+        question: details.question,
+        summary: details.summary,
+        content: details
+            .content
+            .map(|content| content.split('\n').map(str::to_owned).collect())
+            .unwrap_or_default(),
+        note: details.note,
+        is_cut: completeness == Completeness::PartlyOffscreen,
     }
 }
 
@@ -457,7 +520,7 @@ mod tests {
     }
 
     fn request_of(wire: serde_json::Value) -> RequestContent {
-        request(serde_json::from_value(wire).expect("請求")).content
+        request(serde_json::from_value(wire).expect("請求"), true).content
     }
 
     #[test]
@@ -507,5 +570,77 @@ mod tests {
         assert!(!has_no_input(json!(null)));
         assert!(!has_no_input(json!({"state": "unknown"})));
         assert!(!has_no_input(json!({"state": "found", "kind": "command"})));
+    }
+
+    fn judged(permission: &serde_json::Value, source: &str, judges_completeness: bool) -> Approval {
+        let request_from_host = json!({
+            "agent_request_id": "r1", "kind": "permission", "pane_id": "p1", "session_id": "s1", "opened_at": 0, "source": source, "permission": permission,
+        });
+        let request = request(serde_json::from_value(request_from_host).expect("請求"), judges_completeness);
+        let RequestContent::Approval(approval) = request.content else {
+            panic!("不是核准")
+        };
+        approval
+    }
+
+    #[test]
+    fn every_shared_case_is_passed_on_as_the_host_judged_it() {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../../../protocol/approval-completeness-cases.json")).expect("案例");
+        let cases = file["cases"].as_array().expect("案例");
+        for case in cases {
+            let is_from_screen = case["source"] == "screen";
+            let mut permission = case["expected"].clone();
+            permission["tool_name"] = json!("Bash");
+            permission["tool_input_json"] = json!("{}");
+            permission["options"] = json!([{"index": 0, "suggestion_json": "{}", "label": "  Yes, and don't ask again… ", "semantic": "allow"}]);
+
+            let approval = judged(&permission, if is_from_screen { "screen" } else { "hook" }, true);
+
+            let expected = match case["expected"]["completeness"].as_str().expect("程度") {
+                "complete" => Completeness::Complete,
+                "truncated" => Completeness::Truncated,
+                "offscreen" => Completeness::PartlyOffscreen,
+                "missing" => Completeness::Unreadable,
+                other => panic!("沒見過的程度:{other}"),
+            };
+            assert_eq!(approval.completeness, expected, "{}", case["name"]);
+            assert_eq!(approval.options[0].label.as_deref(), Some("  Yes, and don't ask again… "));
+            let details = &case["expected"]["screen_details"];
+            let shown = approval.on_screen.map(|shown| *shown);
+            assert_eq!(shown.is_some(), is_from_screen, "{}", case["name"]);
+            let shown = shown.unwrap_or_default();
+            let content = (!shown.content.is_empty()).then(|| shown.content.join("\n"));
+            assert_eq!(
+                [&shown.question, &shown.summary, &content, &shown.note].map(|text| json!(text)),
+                ["question", "summary", "content", "note"].map(|field| details[field].clone()),
+                "{}",
+                case["name"]
+            );
+            assert_eq!(shown.is_cut, is_from_screen && expected == Completeness::PartlyOffscreen, "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn only_a_host_that_says_complete_counts_as_complete() {
+        let says = |completeness: Option<&str>, judges_completeness| {
+            let mut permission = json!({"tool_name": "Bash", "tool_input_json": "{}", "options": []});
+            if let Some(completeness) = completeness {
+                permission["completeness"] = json!(completeness);
+            }
+            judged(&permission, "hook", judges_completeness).completeness
+        };
+        assert_eq!(says(None, true), Completeness::NotStated);
+        assert_eq!(says(None, false), Completeness::HostTooOld);
+        assert_eq!(says(Some("from_a_newer_host"), true), Completeness::Unrecognized);
+        assert_eq!(says(Some("complete"), true), Completeness::Complete);
+        let others = [
+            Completeness::Truncated,
+            Completeness::PartlyOffscreen,
+            Completeness::Unreadable,
+            Completeness::Unrecognized,
+            Completeness::NotStated,
+            Completeness::HostTooOld,
+        ];
+        assert!(Completeness::Complete.is_complete() && !others.into_iter().any(Completeness::is_complete));
     }
 }

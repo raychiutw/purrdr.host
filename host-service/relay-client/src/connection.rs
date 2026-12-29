@@ -534,7 +534,7 @@ mod tests {
     use crate::connector::{BoxFuture, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
-    use crate::{ChatStatus, Client, ConnectionStatus, ConversationChange};
+    use crate::{AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, RequestChange, RequestContent};
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
     const TOKEN: &str = "device-token-value";
@@ -1848,6 +1848,62 @@ mod tests {
             answer["request_id"] = asked["request_id"].clone();
             host.reply(answer.clone()).await;
             assert_eq!(listed.await.unwrap(), Err(expected), "{answer}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whether_an_approval_is_everything_follows_the_request_and_the_host() {
+        let features = ["agent_requests", "approval_completeness"];
+        let (mut relay, connection, mut host) = connected_with("0.30.0", &features).await;
+        let mut requests = connection.requests();
+        let asked = host.request().await;
+        host.reply(
+            json!({"type": "agent_requests.subscribe.result", "request_id": asked["request_id"], "stream_id": asked["stream_id"],
+                          "pending": [asks_to_run(Some("truncated"))]}),
+        )
+        .await;
+        let changed = soon(requests.next()).await.unwrap().unwrap();
+        assert!(matches!(changed, RequestChange::All(waiting) if completeness(&waiting[0]) == Completeness::Truncated));
+        for (says, expected) in [
+            (Some("complete"), Completeness::Complete),
+            (Some("offscreen"), Completeness::PartlyOffscreen),
+            (None, Completeness::NotStated),
+        ] {
+            host.reply(json!({"type": "agent_request.opened", "stream_id": asked["stream_id"], "agent_request": asks_to_run(says)}))
+                .await;
+            let changed = soon(requests.next()).await.unwrap().unwrap();
+            assert!(
+                matches!(changed, RequestChange::Opened(request) if completeness(&request) == expected),
+                "{says:?}"
+            );
+        }
+
+        host.relay_closes(None).await;
+        let mut host = relay.answer().await;
+        host.starts_over_at("0.30.0", &["agent_requests"]).await;
+        let asked = host.request().await;
+        host.reply(
+            json!({"type": "agent_requests.subscribe.result", "request_id": asked["request_id"], "stream_id": asked["stream_id"],
+                          "pending": [asks_to_run(None)]}),
+        )
+        .await;
+        let changed = soon(requests.next()).await.unwrap().unwrap();
+        assert!(matches!(changed, RequestChange::All(waiting) if completeness(&waiting[0]) == Completeness::HostTooOld));
+    }
+
+    fn asks_to_run(completeness: Option<&str>) -> Value {
+        let mut request = json!({"agent_request_id": "r1", "kind": "permission", "pane_id": "p1", "session_id": "s1", "opened_at": 0, "source": "hook",
+                                 "permission": {"tool_name": "Bash", "tool_input_json": "{}", "options": []}});
+        if let Some(completeness) = completeness {
+            request["permission"]["completeness"] = json!(completeness);
+        }
+        request
+    }
+
+    fn completeness(request: &AgentRequest) -> Completeness {
+        match &request.content {
+            RequestContent::Approval(approval) => approval.completeness,
+            other => panic!("應該是核准:{other:?}"),
         }
     }
 
