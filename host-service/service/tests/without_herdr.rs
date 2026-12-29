@@ -279,9 +279,10 @@ async fn a_folder_reported_by_a_source_is_refused(case: Unsafe) {
     let cli = HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new());
     let service = start_service_for_host(unique_socket(), cli, vec![source], home).await;
     let mut client = TestClient::connect(&service).await;
-    client
-        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "accepts_agent_sources": true}))
+    let welcome = client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0", "accepts_agent_sources": true, "accepts_herdr_state": true}))
         .await;
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
     wait_for_state(&mut client, "available").await;
 
     let stat = client
@@ -311,4 +312,105 @@ refused_folders! {
     a_folder_of_an_agent_on_another_computer_is_refused: OnAnotherComputer;
     #[cfg(unix)]
     a_link_to_the_home_folder_is_refused: LinkToHome;
+}
+
+const DEVICE: &str = "6f1c2a9e-iphone";
+
+fn push_install() -> Value {
+    json!({"type": "push.install", "request_id": "install", "device_id": DEVICE,
+           "pairing": {"endpoint": "https://push.example.com/v1/push",
+                       "key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}})
+}
+
+async fn push_is_turned_on_queried_and_turned_off_without_herdr(scenario: Scenario) {
+    let mut host = Host::start(scenario).await;
+    let pairing = host.home.path().join(".purrdr").join(format!("push-{DEVICE}")).join("pairing");
+
+    let installed = host.request(push_install()).await;
+    assert!(pairing.is_file(), "{installed}");
+    let status = host.request(json!({"type": "push.status", "request_id": "status", "device_id": DEVICE})).await;
+    let muted = host
+        .request(json!({"type": "push.update_muted", "request_id": "muted", "device_id": DEVICE, "muted": []}))
+        .await;
+    let removed = host.request(json!({"type": "push.remove", "request_id": "remove", "device_id": DEVICE})).await;
+
+    for (reply, paired) in [(&installed, true), (&status, true), (&muted, true), (&removed, false)] {
+        assert_eq!(reply["paired"], paired, "{reply}");
+        assert_eq!(reply["plugin_installed"], false, "{reply}");
+    }
+    assert_eq!(status["direct_push"], true, "{status}");
+    assert!(!pairing.exists());
+}
+
+async fn enabling_agents_leaves_herdr_settings_alone(scenario: Scenario) {
+    let mut host = Host::start(scenario).await;
+    for folder in [".claude", ".codex"] {
+        std::fs::create_dir_all(host.home.path().join(folder)).unwrap();
+    }
+
+    for (agent, items) in [("claude", ["agent_integration", "claude_hook"]), ("codex", ["agent_integration", "codex_pane_title"])] {
+        let reply = host.request(json!({"type": "agent_activation.enable", "request_id": agent, "agent": agent})).await;
+        let enabled = reply["agents"].as_array().unwrap().iter().find(|entry| entry["agent"] == agent).unwrap();
+        let expected: Vec<Value> = items.iter().map(|item| json!({"item": item, "state": "not_applicable"})).collect();
+        assert_eq!(enabled["items"], json!(expected), "{reply}");
+    }
+
+    assert!(!host.home.path().join(".claude/settings.json").exists());
+    assert!(!host.home.path().join(".codex/config.toml").exists());
+}
+
+macro_rules! scenarios_without_herdr {
+    ($($name:ident: $orca:ident;)*) => {$(
+        mod $name {
+            use super::*;
+
+            const SCENARIO: Scenario = Scenario { herdr: false, orca: Orca::$orca };
+
+            #[tokio::test]
+            async fn push_is_turned_on_queried_and_turned_off() {
+                super::push_is_turned_on_queried_and_turned_off_without_herdr(SCENARIO).await;
+            }
+
+            #[tokio::test]
+            async fn enabling_agents_leaves_herdr_settings_alone() {
+                super::enabling_agents_leaves_herdr_settings_alone(SCENARIO).await;
+            }
+        }
+    )*};
+}
+
+mod without_herdr_at_all {
+    use super::*;
+
+    scenarios_without_herdr! {
+        orca_only: Connected;
+        orca_not_connected: Disconnected;
+        none: Absent;
+    }
+}
+
+/// 開通知時沒有 herdr、之後才裝好:回報外掛還沒裝,主機服務自己直接送。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_herdr_installed_after_pairing_reports_the_plugin_as_not_installed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let program = home.path().join("herdr");
+    let cli = HerdrCli::at_path(program.clone(), Vec::new());
+    let service = start_service_for_host(unique_socket(), cli, Vec::new(), home.path().to_owned()).await;
+    let mut client = TestClient::connect(&service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0", "accepts_herdr_state": true}))
+        .await;
+    let installed = client.request(push_install()).await;
+    assert_eq!(installed["paired"], true, "{installed}");
+
+    std::fs::write(&program, "#!/bin/sh\necho '{\"result\":{\"plugins\":[],\"type\":\"plugin_list\"}}'\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let status = client.request(json!({"type": "push.status", "request_id": "status", "device_id": DEVICE})).await;
+
+    assert_eq!(status["paired"], true, "{status}");
+    assert_eq!(status["plugin_installed"], false, "{status}");
+    assert_eq!(status["direct_push"], true, "{status}");
 }
