@@ -4,12 +4,13 @@ use purrdr_protocol::{
     AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationOpenResult, ConversationPage, ConversationProgress,
     ConversationSubagent, ErrorCode, ServerMessage, SessionReference, TranscriptLocate, TranscriptLocateResult,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::capability::Capability;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet, Stream};
 use crate::message::{Message, messages};
+use crate::suggestions::Suggestions;
 
 /// 一頁最多幾則訊息。
 const PAGE: i64 = 200;
@@ -103,21 +104,29 @@ pub enum ConversationChange {
 pub struct Conversation {
     changes: Feed<ConversationChange>,
     older: mpsc::Sender<()>,
+    host: Host,
+    id: ConversationId,
+    suggestion: watch::Receiver<Option<String>>,
 }
 
 impl Conversation {
     pub(crate) fn start(host: Host, id: ConversationId) -> Self {
         let (older, older_wanted) = mpsc::channel(1);
+        let (told, suggestion) = watch::channel(None);
         let reader = Reader {
-            id,
+            id: id.clone(),
             cursor: None,
             older_cursor: None,
             older_wanted,
             loads_older: false,
+            suggestion: told,
         };
         Conversation {
-            changes: Feed::start(host, reader),
+            changes: Feed::start(host.clone(), reader),
             older,
+            host,
+            id,
+            suggestion,
         }
     }
 
@@ -130,6 +139,11 @@ impl Conversation {
     pub fn load_older(&self) {
         let _ = self.older.try_send(());
     }
+
+    /// Agent 建議使用者說的下一句。取得它不會送出任何內容。herdr 的聊天要讀終端機畫面,拿著 [`Suggestions`] 的期間才讀,不需要就放掉。
+    pub fn suggestions(&self) -> Suggestions {
+        Suggestions::start(&self.host, &self.id, self.suggestion.clone())
+    }
 }
 
 struct Reader {
@@ -139,12 +153,30 @@ struct Reader {
     older_cursor: Option<String>,
     older_wanted: mpsc::Receiver<()>,
     loads_older: bool,
+    /// 主機推送的建議提示詞。
+    suggestion: watch::Sender<Option<String>>,
 }
 
 impl Follow for Reader {
     type Update = ConversationChange;
 
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
+        let result = self.read_along(host, outlet).await;
+        self.suggest(None);
+        result
+    }
+}
+
+impl Reader {
+    fn suggest(&self, suggestion: Option<String>) {
+        self.suggestion.send_if_modified(|told| {
+            let is_new = *told != suggestion;
+            *told = suggestion;
+            is_new
+        });
+    }
+
+    async fn read_along(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
         host.require(Capability::Conversations)?;
         let place = locate(host, &self.id).await?;
         let (opened, mut updates) = open(host, &place, PAGE, self.cursor.clone()).await?;
@@ -279,6 +311,9 @@ pub(crate) async fn progress(host: &Host, id: &ConversationId) -> Result<Option<
 impl Reader {
     async fn show(&mut self, page: ConversationPage, outlet: &mut Outlet<ConversationChange>) {
         let messages = messages(&page.messages, self.id.is_subagent());
+        if page.reset || page.suggestion.is_some() {
+            self.suggest(page.suggestion.and_then(|suggestion| suggestion.text).filter(|text| !text.is_empty()));
+        }
         if page.cursor.is_some() {
             self.cursor = page.cursor;
         }

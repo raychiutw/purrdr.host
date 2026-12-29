@@ -1,10 +1,11 @@
 //! Claude Code 自己畫的狀態列在終端機畫面的哪裡。由主機判讀,這裡不讀畫面上的文字。
 
-use purrdr_protocol::{ClientMessage, PaneScreenState, ScreenStateItem, ServerMessage, StructuredReadingState};
+use purrdr_protocol::{ScreenStateItem, StructuredReadingState};
 
 use crate::capability::Capability;
 use crate::error::Error;
 use crate::host::Host;
+use crate::screen;
 use crate::terminal::TerminalSize;
 use crate::workspaces::PaneId;
 
@@ -25,18 +26,9 @@ impl StatusBar {
 
 pub(crate) async fn read(host: &Host, pane: &PaneId) -> Result<Option<StatusBar>, Error> {
     host.require(Capability::StatusBar)?;
-    let ask = |request_id| {
-        ClientMessage::PaneScreenState(PaneScreenState {
-            request_id,
-            pane_id: pane.0.clone(),
-            want: vec![ScreenStateItem::StatusBar],
-        })
-    };
-    let reading = match host.request(ask).await? {
-        ServerMessage::PaneScreenStateResult(screen) => screen.status_bar,
-        ServerMessage::ErrorMessage(_) => None,
-        _ => return Err(Error::ConnectionFailed),
-    };
+    let reading = screen::read(host, &pane.0, ScreenStateItem::StatusBar)
+        .await?
+        .and_then(|screen| screen.status_bar);
     Ok(reading.filter(|bar| bar.state == StructuredReadingState::Found).and_then(|bar| {
         let rows = u16::try_from(bar.bottom_rows?).ok()?;
         let screen_rows = u16::try_from(bar.screen_rows?).ok()?;

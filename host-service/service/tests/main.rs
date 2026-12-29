@@ -178,6 +178,7 @@ mod relay_client_source_creation;
 #[cfg(unix)]
 mod relay_client_ssh;
 mod relay_client_status_bar;
+mod relay_client_suggestions;
 mod relay_client_tabs;
 mod relay_client_text_files;
 mod relay_client_this_computer;

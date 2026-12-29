@@ -10,6 +10,8 @@ use crate::resume::Link;
 pub enum Capability {
     /// 開啟對話。
     Conversations,
+    /// herdr 的聊天的建議提示詞;沒有時 [`Suggestions`](crate::Suggestions) 一直是沒有,不是錯誤。
+    Suggestions,
     /// 停止 Agent。
     Stop,
     /// 列出聊天還在跑的背景 Agent,只停其中一個。
@@ -136,6 +138,7 @@ impl Capability {
     fn sign(self) -> Sign {
         match self {
             Capability::Conversations => Sign::Feature("conversation_channel"),
+            Capability::Suggestions => Sign::Feature("pane_screen_state"),
             Capability::Stop => Sign::Feature("agent_stop"),
             Capability::StopOne => Sign::Feature("agent_stop_one"),
             Capability::ForceStop => Sign::Since(0, 7, 0),

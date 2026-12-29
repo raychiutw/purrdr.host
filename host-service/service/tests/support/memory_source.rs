@@ -12,7 +12,7 @@ use purrdr_host_service::agent_source::{
 use purrdr_host_service::agent_terminal::AgentTerminals;
 use purrdr_host_service::protocol::{
     AdeCreatableKind, AgentCapability, AgentControlsState, AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, ConversationProgress,
-    TranscriptContext, TranscriptStreamEnd,
+    ConversationSuggestion, TranscriptContext, TranscriptStreamEnd,
 };
 use purrdr_host_service::transcript::TranscriptFailure;
 use serde_json::{Value, json};
@@ -65,6 +65,8 @@ struct State {
     presence: Presence,
     sessions: Vec<SourceSession>,
     messages: HashMap<String, Vec<Said>>,
+    /// 有這個對話的,`None` 是現在沒有建議。
+    suggestions: HashMap<String, Option<String>>,
     watchers: Vec<UnboundedSender<SourceChange>>,
     followers: Vec<Follower>,
     reads_hang: bool,
@@ -225,6 +227,7 @@ impl MemorySource {
                 presence: Presence::Available,
                 sessions,
                 messages: HashMap::new(),
+                suggestions: HashMap::new(),
                 watchers: Vec::new(),
                 followers: Vec::new(),
                 reads_hang: false,
@@ -389,6 +392,19 @@ impl MemorySource {
         state.tell_newest(conversation);
     }
 
+    pub fn suggest(&self, conversation: &str, text: Option<&str>) {
+        let mut state = self.state();
+        let text = text.map(str::to_owned);
+        state.suggestions.insert(conversation.to_owned(), text.clone());
+        let page = ConversationPage {
+            suggestion: Some(ConversationSuggestion { text }),
+            ..page(false, Vec::new())
+        };
+        state
+            .followers
+            .retain(|follower| follower.conversation != conversation || follower.sender.send(ConversationChange::Page(Box::new(page.clone()))).is_ok());
+    }
+
     /// 改寫 `conversation` 的最後一則;識別不變。
     pub fn rewrite_newest(&self, conversation: &str, role: &str, part: &Value) {
         let mut state = self.state();
@@ -540,6 +556,11 @@ impl AgentSource for MemorySource {
         };
         let is_older = matches!(request.at, ReadAt::Before(_)) && !reset;
         let page = ConversationPage {
+            suggestion: state
+                .suggestions
+                .get(conversation)
+                .filter(|_| !is_older)
+                .map(|text| ConversationSuggestion { text: text.clone() }),
             cursor: (!is_older).then(|| messages.len().to_string()),
             older_cursor: ((reset || is_older) && range.start > 0).then(|| range.start.to_string()),
             progress: state.context.clone().map(|context| ConversationProgress {

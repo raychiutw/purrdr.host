@@ -1063,6 +1063,7 @@ mod tests {
     use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, Credentials, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
+    use crate::suggestions::SuggestionChange;
     use crate::{
         AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, HostRelayState, LastConnected, NewDeviceChange, NewDeviceEnd,
         PermissionMode, RequestChange, RequestContent, SwitchOutcome, UpdateProgress,
@@ -4154,6 +4155,210 @@ mod tests {
     fn conversation(connection: &Connection) -> Conversation {
         let session = json!({"source": "herdr:claude", "agent": "claude", "kind": "id", "value": "s"});
         connection.conversation(&ConversationId::of(&serde_json::from_value(session).unwrap()))
+    }
+
+    /// 開著的 herdr 對話,還沒有人要建議。
+    async fn open_conversation(connection: &Connection, host: &mut Host) -> Conversation {
+        let mut conversation = conversation(connection);
+        let asked = opening(host).await;
+        host.reply(opened(&asked, &page(true, "c1", None, &["a"]))).await;
+        conversation.next().await.unwrap().unwrap();
+        conversation
+    }
+
+    impl Host {
+        /// 這段時間裡沒有新的請求。
+        async fn is_not_asked_for(&mut self, seconds: u64) {
+            for _ in 0..seconds.div_ceil(20) {
+                let asked = timeout(Duration::from_secs(20), self.request()).await;
+                assert!(asked.is_err(), "{asked:?}");
+                self.channel.send(Frame::Ping).await;
+            }
+        }
+
+        /// 下一個請求,略過取消訂閱。
+        async fn request_after_leaving(&mut self) -> Value {
+            loop {
+                let asked = self.request().await;
+                if asked["type"] != "events.unsubscribe" {
+                    return asked;
+                }
+            }
+        }
+
+        /// 換了要跟著的 Pane:重新訂閱,再回一次列表;回訂閱的編號。
+        async fn shows_again(&mut self, chats: &[(&str, &str, &str)]) -> Value {
+            let asked = self.request_after_leaving().await;
+            assert_eq!(asked["type"], "events.subscribe");
+            let stream = asked["stream_id"].clone();
+            self.reply(json!({"type": "events.subscribe.result", "request_id": asked["request_id"], "stream_id": stream}))
+                .await;
+            let asked = self.request_after_leaving().await;
+            self.reply(listed(&asked, chats)).await;
+            stream
+        }
+
+        /// 下一個請求是請主機判讀建議;回 `reading`。
+        async fn reads_the_screen(&mut self, reading: Value) {
+            let asked = self.request_after_leaving().await;
+            assert_eq!(
+                (&asked["type"], &asked["pane_id"], &asked["want"]),
+                (&json!("pane.screen_state"), &json!("p"), &json!(["suggestion"]))
+            );
+            self.reply(json!({"type": "pane.screen_state.result", "request_id": asked["request_id"], "suggestion": reading}))
+                .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_screen_is_read_again_until_there_is_a_suggestion_but_only_a_few_times() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["conversation_channel", "pane_screen_state"]).await;
+        let conversation = open_conversation(&connection, &mut host).await;
+        let mut suggestions = conversation.suggestions();
+        let nothing = json!({"state": "none"});
+        let stream = host.shows(&[("p", "done", "s")]).await;
+
+        let started = Instant::now();
+        host.reads_the_screen(nothing.clone()).await;
+        host.reads_the_screen(nothing.clone()).await;
+        assert!(started.elapsed() >= Duration::from_secs(4), "Agent 回完才產生,隔一下再讀");
+        host.reads_the_screen(nothing).await;
+        host.is_not_asked_for(60).await;
+        assert!(timeout(Duration::from_secs(1), suggestions.next()).await.is_err(), "一直沒有就是沒有變");
+
+        host.pushes(&stream, "pane_agent_status_changed", "p").await;
+        host.lists(&[("p", "done", "s")]).await;
+        host.reads_the_screen(json!({"state": "text", "text": "跑測試"})).await;
+        assert_eq!(
+            soon(suggestions.next()).await,
+            Some(SuggestionChange::Suggested("跑測試".to_owned())),
+            "跑完一輪又停下來"
+        );
+        host.is_not_asked_for(60).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_suggestion_read_while_the_agent_started_again_does_not_count() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["conversation_channel", "pane_screen_state"]).await;
+        let conversation = open_conversation(&connection, &mut host).await;
+        let mut suggestions = conversation.suggestions();
+        let stream = host.shows(&[("p", "done", "s")]).await;
+
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "pane.screen_state");
+        host.pushes(&stream, "pane_agent_status_changed", "p").await;
+        let late = json!({"state": "text", "text": "過期的"});
+        host.reply(json!({"type": "pane.screen_state.result", "request_id": asked["request_id"], "suggestion": late}))
+            .await;
+        host.lists(&[("p", "working", "s")]).await;
+
+        assert!(timeout(Duration::from_secs(30), suggestions.next()).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_suggestion_that_was_read_before_anyone_looked_stays() {
+        for _ in 0..8 {
+            let (_relay, connection, mut host) = connected_with("0.30.0", &["conversation_channel", "pane_screen_state"]).await;
+            let conversation = open_conversation(&connection, &mut host).await;
+            let mut suggestions = conversation.suggestions();
+            host.shows(&[("p", "done", "s")]).await;
+            host.reads_the_screen(json!({"state": "text", "text": "跑測試"})).await;
+            host.is_not_asked_for(20).await;
+
+            assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Suggested("跑測試".to_owned())));
+            assert!(timeout(Duration::from_secs(1), suggestions.next()).await.is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_suggestion_is_withdrawn_when_its_pane_changes_or_the_events_end() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["conversation_channel", "pane_screen_state"]).await;
+        let conversation = open_conversation(&connection, &mut host).await;
+        let mut suggestions = conversation.suggestions();
+        let stream = host.shows(&[("p", "done", "s"), ("q", "idle", "other")]).await;
+        host.reads_the_screen(json!({"state": "text", "text": "跑測試"})).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Suggested("跑測試".to_owned())));
+
+        host.pushes(&stream, "pane_agent_status_changed", "p").await;
+        host.lists(&[("p", "idle", "new"), ("q", "idle", "other")]).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Withdrawn), "Pane 裡是另一段對話");
+        let both = [("p", "idle", "new"), ("q", "idle", "other")];
+        let stream = host.shows_again(&both).await;
+
+        host.pushes(&stream, "pane_agent_status_changed", "q").await;
+        let asked = host.request_after_leaving().await;
+        host.reply(listed(&asked, &[("p", "idle", "s")])).await;
+        let stream = host.shows_again(&[("p", "idle", "s")]).await;
+        host.reads_the_screen(json!({"state": "text", "text": "開 PR"})).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Suggested("開 PR".to_owned())));
+
+        host.reply(json!({"type": "events.ended", "stream_id": stream, "code": "herdr_unavailable", "message": "x"}))
+            .await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Withdrawn), "中斷的時候可能又跑完一輪");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_herdr_events_the_screen_is_read_again_now_and_then() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["conversation_channel", "pane_screen_state"]).await;
+        let conversation = open_conversation(&connection, &mut host).await;
+        let mut suggestions = conversation.suggestions();
+        host.lists(&[("p", "done", "s")]).await;
+        host.refuses_to_subscribe("herdr_capability_missing", None).await;
+        host.lists(&[("p", "done", "s")]).await;
+        host.reads_the_screen(json!({"state": "text", "text": "跑測試"})).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Suggested("跑測試".to_owned())));
+
+        host.lists(&[("p", "done", "s")]).await;
+        host.reads_the_screen(json!({"state": "text", "text": "開 PR"})).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Suggested("開 PR".to_owned())));
+        host.lists(&[("p", "working", "s")]).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Withdrawn));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_or_a_host_without_suggestions_is_not_asked_again() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["conversation_channel", "pane_screen_state"]).await;
+        let conversation = open_conversation(&connection, &mut host).await;
+        let mut suggestions = conversation.suggestions();
+        host.shows(&[("p", "idle", "s")]).await;
+        host.reads_the_screen(json!({"state": "unsupported"})).await;
+        assert!(timeout(Duration::from_secs(10), suggestions.next()).await.is_err());
+        host.is_not_asked_for(20).await;
+
+        let (_relay, connection, mut host) = connected().await;
+        let conversation = open_conversation(&connection, &mut host).await;
+        let mut suggestions = conversation.suggestions();
+        assert!(timeout(Duration::from_secs(30), suggestions.next()).await.is_err(), "沒有就是沒有,不是錯誤");
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pushed_suggestion_does_not_outlive_the_stream_or_a_fresh_start() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut conversation = connection.conversation(&ConversationId::of_reference("ref".to_owned()));
+        let mut suggestions = conversation.suggestions();
+        let suggesting = |reset: bool, suggestion: Value| {
+            let mut page = page(reset, "c1", None, &[]);
+            page["suggestion"] = suggestion;
+            page
+        };
+        let asked = host.request().await;
+        host.reply(opened(&asked, &suggesting(true, json!({"text": "澆水"})))).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Suggested("澆水".to_owned())));
+
+        let update = |page: Value| json!({"type": "conversation.update", "stream_id": asked["stream_id"], "page": page});
+        host.reply(update(page(true, "c2", None, &["a"]))).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Withdrawn), "重新開始");
+        host.reply(update(suggesting(false, json!({"text": "施肥"})))).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Suggested("施肥".to_owned())));
+
+        let mut ended = update(page(false, "c2", None, &[]));
+        ended["ended"] = json!("replaced");
+        host.reply(ended).await;
+        assert_eq!(soon(suggestions.next()).await, Some(SuggestionChange::Withdrawn), "對話換掉了");
+        assert!(matches!(soon(conversation.next()).await, Some(Ok(_))));
+        drop(conversation);
+        assert_eq!(soon(suggestions.next()).await, None);
     }
 
     #[tokio::test(start_paused = true)]
