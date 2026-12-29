@@ -223,7 +223,8 @@ impl Connection {
     }
 
     /// 關閉整個 Workspace,裡面的 Tab、Pane、Agent 與程式都會停止。關之前以 [`Connection::workspaces`] 確認會停掉什麼。
-    /// 同一個 repo 的其他 worktree 還開著是 [`Error::WorktreesOpen`],已經不在了是 [`Error::WorkspaceGone`]。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,還在才再關。
+    /// 同一個 repo 的其他 worktree 還開著是 [`Error::WorktreesOpen`],已經不在了是 [`Error::WorkspaceGone`]。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,確認裡面還是原來那些才再關,編號可能已經給了別的 Workspace。
+    /// 比 [`Capability::Workspaces`] 早有的主機關得掉但列不出內容,要先看那一項才問得到會停掉什麼。
     pub async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), Error> {
         workspaces::close(&self.host, workspace).await
     }
