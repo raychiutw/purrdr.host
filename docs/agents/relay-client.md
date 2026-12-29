@@ -51,14 +51,14 @@
 - 連線現在怎麼樣走 `Connection::status`(`status.rs`):連著、重連中與原因、結束與原因。第一次連不上由使用 client 的程式自己重試;連上之後斷線由 client 重連。
 - 聊天的最後一句(`previews.rs`)跟列表分開讀:先給列表,再把要讀的合併成一個請求;只讀新出現、狀態變了或換了對話的,工作中的每 30 秒再讀一次,剛停下來的補讀一次。帶上次的版本,路徑每條連線重新定位;讀不到不影響列表。最後一句是對話內容,`Debug` 不印。
 - 最後一句像不像機密只由主機判斷(`push_preview::may_contain_secret`,和推播同一個函式,案例在 `protocol/push-preview-cases.json`),以 `LastMessage::may_contain_secret` 原樣交給使用端。這裡不另外判斷:`text` 已經清掉格式控制字元,看不出偽裝。空的是主機太舊,使用端自己檢查;重新連上後會整句重讀,主機更新過就拿得到。
-- 要記住一筆聊天(釘選、選取)用 `Chat::tab`:一筆聊天就是一個 Tab,Agent 重開、換對話或換 Pane 都不變。`ChatId` 是 Agent 現在的 Pane,只用來對它做事。Tab 關掉後 herdr 可能把編號給別的 Tab。
+- 要記住一筆聊天(釘選、選取)用 `Chat::tab`:一筆聊天就是一個 Tab,Agent 重開、換對話或換 Pane 都不變。`ChatId` 是 Agent 現在的 Pane,只用來對它做事;`OtherChat::id` 是例外,它不是 Pane,可以存起來。Tab 關掉後 herdr 可能把編號給別的 Tab。
 - Agent 的顯示名稱(`agent_names.rs`)與 app 的 `AgentNames` 一致;認不得的顯示主機給的名稱。
 - `Credentials::address` 是 HTTPS 憑證加入時實際連上的位址,可以顯示;其他連線方式沒有。
 - `Credentials::is_same_host` 只比同一種連線方式的憑證(HTTPS 都有指紋時比公鑰、否則比位址;中繼比主機指紋;主機重裝後指紋會變,是另一台)。不同連線方式是不是同一台,連上後比 `Connection::host_id`;它只用來認出同一台,不能用來信任主機。
 - 強制結束(`Connection::force_stop`,在 `stop.rs`)是另一個操作:對 Pane 送一次 Ctrl-C,可能連 Agent 程式一起結束,使用端先問過使用者。先重新讀取列表,只有同一個 Agent、同一段對話而且正在工作時才送,並帶上現在的 session 由主機在送出前再比對一次;停下來了、在等回答、看不出狀態各有自己的 `ForceStopOutcome`,不送;主機不知道 session 時沒有東西可以比對,當成看不出狀態。主機送出前只再比對 session,不看狀態:讀完列表到送出之間(包括途中斷線重連,最長一個請求的期限)才停下來的仍會收到。0.7.0 之前的主機會忽略 `expected_session` 直接送出,所以當成沒有這項功能。不在 herdr Pane 裡的聊天(有 `source`)是 `ActionUnsupported`;這裡看 `source` 是因為按鍵只送得進 herdr 的 Pane。
 - herdr 以外來源的聊天在 `other_sources.rs`。以 `Client::including_other_sources` 要求了,hello 才帶 `accepts_agent_sources`;沒要求的連線收到的內容不變,`other_chats` 一律是 `HostTooOld`。它和 `chats` 分開列,型別也不同:`OtherChat` 沒有 Tab 與 Pane,herdr 讀不到時照樣列出,而「讀不到 herdr」與「herdr 上沒有聊天」仍看 `chats` 是錯誤還是空的。
-- `OtherChat` 能做什麼只看 `abilities`,不看 `source` 與工具名稱;不認得的能力略過。來源不能用時聊天還在,狀態不明、沒有任何能力。
-- 其他來源的對話用同一個 `Connection::conversation` 讀,`ConversationId` 裡面是主機給這條連線的參照。重新連線(主機不記得這條連線)後失效,開著的對話一直是 `ConversationUnavailable`:這裡不自動換成新的,因為分不出那筆聊天是不是換了一段對話。使用端從 `watch_other_chats` 拿新的重新開啟,也不把它存起來。
+- `OtherChat` 能做什麼只看 `abilities`,不看 `source` 與工具名稱;不認得的能力略過。來源不能用時聊天還在,狀態不明、沒有任何能力。主機服務剛啟動、來源還沒回報時列表是空的,回報後才出現。
+- 其他來源的對話用同一個 `Connection::conversation` 讀,`ConversationId` 裡面是主機給這條連線的參照。重新連線(主機不記得這條連線),或來源中斷後恢復、列表上的值變了,舊的就失效,開著的對話一直是 `ConversationUnavailable`:這裡不自動換成新的,因為分不出那筆聊天是不是換了一段對話。使用端從 `watch_other_chats` 拿新的重新開啟,也不把它存起來。
 - 要求了其他來源的連線,`Connection::requests` 也會收到它們等著的核准與提問,`AgentRequest::chat` 和 `OtherChat::id` 相同。
 - 只有送訊息與啟動 Agent 會重送寫入:每則 `OutgoingMessage` 與每次 `AgentLaunch` 帶自己的識別碼,重送的內容完全相同。停止、強制結束、回答與其他寫入送出後結果不明就是 `OutcomeUnknown`,由使用者決定。
 - 終端機的輸入、改變大小與捲動不等回應,只送給還開著的那個串流;主機不記得這條連線時丟掉,不送到重新開啟的終端機。關閉前先送完已經收下的輸入。
