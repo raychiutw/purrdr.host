@@ -134,17 +134,22 @@ pub enum Error {
 }
 
 impl Error {
+    /// 主機連不上 herdr 時的原因。
+    pub(crate) fn of_herdr(state: Option<HerdrReadiness>) -> Self {
+        match state {
+            Some(HerdrReadiness::NotInstalled) => Error::HerdrMissing,
+            Some(HerdrReadiness::NotRunning) => Error::HerdrStopped,
+            _ => Error::HerdrFailed,
+        }
+    }
+
     /// 主機以錯誤回應時的原因。
     pub(crate) fn of_host(answer: &ErrorMessage) -> Self {
         match answer.code {
             ErrorCode::DeviceTokenInvalid | ErrorCode::DeviceTokenRevoked => Error::DeviceRevoked,
             ErrorCode::ProtocolVersionUnsupported => Error::VersionUnsupported,
             ErrorCode::InvalidMessage => Error::HostTooOld,
-            ErrorCode::HerdrUnavailable => match answer.herdr_state {
-                Some(HerdrReadiness::NotInstalled) => Error::HerdrMissing,
-                Some(HerdrReadiness::NotRunning) => Error::HerdrStopped,
-                _ => Error::HerdrFailed,
-            },
+            ErrorCode::HerdrUnavailable => Error::of_herdr(answer.herdr_state),
             ErrorCode::ReadOnlyDevice => Error::ReadOnly,
             ErrorCode::PaneChanged => Error::ChatChanged,
             ErrorCode::RequestInterrupted => Error::OutcomeUnknown,

@@ -267,6 +267,22 @@ async fn herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stoppe
     assert_eq!(host.herdr.count("tab.create"), 1);
 }
 
+#[cfg(unix)]
+async fn a_host_without_herdr_says_so_instead_of_showing_an_empty_list(way: Way) {
+    let herdr = herdr_with(snapshot(&[("w1", &[("w1:t1", "w1:p1", None)])])).await;
+    let host = RelayHost::start_with(herdr, |config| HostServiceConfig {
+        herdr_cli: HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new()),
+        ..config
+    })
+    .await;
+    let connection = host.connect(way).await;
+    std::fs::remove_file(host.herdr.socket.native_name()).unwrap();
+
+    assert_eq!(within(connection.workspaces()).await.unwrap_err(), Error::HerdrMissing);
+    assert_eq!(within(connection.chats()).await.unwrap_err(), Error::HerdrMissing);
+    assert_eq!(within(connection.create_tab(&existing(), None)).await.unwrap_err(), Error::OutcomeUnknown);
+}
+
 pub(crate) async fn new_tab(connection: &Connection) -> NewTab {
     within(connection.create_tab(&existing(), None)).await.unwrap()
 }
@@ -529,9 +545,10 @@ crate::each_way! {
 
 #[cfg(unix)]
 mod when_herdr_stops {
-    use super::herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped;
+    use super::{a_host_without_herdr_says_so_instead_of_showing_an_empty_list, herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped};
 
     crate::each_way! {
         herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped
+        a_host_without_herdr_says_so_instead_of_showing_an_empty_list
     }
 }

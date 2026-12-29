@@ -230,8 +230,10 @@ impl Follow for Watch {
     }
 }
 
+/// 沒有安裝 herdr 的主機可能回空的列表並附 `herdr_state`,那不是沒有聊天,是讀不到。
 pub(crate) async fn list(host: &Host) -> Result<AgentsListResult, Error> {
     match host.request(|request_id| ClientMessage::AgentsList(AgentsList { request_id })).await? {
+        ServerMessage::AgentsListResult(result) if result.herdr_state.is_some() => Err(Error::of_herdr(result.herdr_state)),
         ServerMessage::AgentsListResult(result) => Ok(result),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::ConnectionFailed),

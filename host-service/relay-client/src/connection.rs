@@ -1842,6 +1842,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_empty_list_of_a_host_that_cannot_reach_herdr_is_not_an_answer() {
+        let (_relay, connection, mut host) = connected().await;
+        for (state, expected) in [
+            ("not_installed", Error::HerdrMissing),
+            ("not_running", Error::HerdrStopped),
+            ("unknown", Error::HerdrFailed),
+            ("from_a_newer_host", Error::HerdrFailed),
+        ] {
+            let listing = list(&connection);
+            let asked = host.request().await;
+            host.reply(
+                json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [], "tabs": [], "panes": [], "agents": [],
+                              "herdr_state": state}),
+            )
+            .await;
+            assert_eq!(listing.await.unwrap(), Err(expected), "{state}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_request_that_runs_out_of_time_reports_what_is_wrong_right_now() {
         let (relay, connection, host) = connected().await;
         relay.refuse([DialError::Network; 50]);
