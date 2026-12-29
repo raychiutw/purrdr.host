@@ -240,6 +240,11 @@ impl SwitchObservations {
         observed
     }
 
+    /// 已經不在的 Pane 的觀察清掉。
+    pub(crate) fn keep_only(&self, is_listed: impl Fn(&str) -> bool) {
+        self.panes.lock().unwrap().retain(|pane_id, _| is_listed(pane_id));
+    }
+
     /// herdr 快照:Pane 不見、不再是 Claude Code、換了 session 的觀察清掉。
     pub(crate) fn retain(&self, snapshot: &HerdrSnapshot) {
         let mut panes = self.panes.lock().unwrap();

@@ -1,5 +1,7 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::agent_controls_switch;
 use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
 use crate::agent_requests::AnswerFailure;
@@ -7,9 +9,11 @@ use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Answer, Outcome}
 use crate::agent_stop;
 use crate::agent_terminal::{AttachedTerminal, ScreenView, TerminalAccess, TerminalInput};
 use crate::claude_composer;
+use crate::http::blocking;
 use crate::protocol::{AgentStatus, AgentStopTarget};
 use crate::screen_answer;
 use crate::screen_prompt::{Interpretation, ScreenState};
+use crate::switch_observations;
 use crate::terminal_prompt;
 
 const REDRAW_PAUSE: Duration = Duration::from_millis(300);
@@ -36,13 +40,7 @@ pub(crate) enum Performed {
 }
 
 pub(crate) async fn perform(terminal: AttachedTerminal, agent: AgentKind, status: AgentStatus, action: &TerminalAction<'_>) -> Performed {
-    let mut pane = TerminalPane {
-        terminal,
-        agent,
-        needs_control: false,
-        has_written: false,
-        failure: None,
-    };
+    let mut pane = TerminalPane::new(terminal, agent, None);
     let result = match action {
         TerminalAction::Answer { is_current, revision, answer } => pane.answer(*is_current, revision, answer).await,
         TerminalAction::Send { .. } if status == AgentStatus::Blocked => refused(AWAITS_ANSWER),
@@ -56,6 +54,23 @@ pub(crate) async fn perform(terminal: AttachedTerminal, agent: AgentKind, status
     }
 }
 
+pub(crate) struct Switched {
+    pub report: agent_controls_switch::Report,
+    pub has_written: bool,
+    pub failure: Option<ActFailure>,
+}
+
+/// 照 herdr 的 Pane 同一套程序切換;`None` 是要能打字的連接才做得下去,還沒送任何鍵。
+pub(crate) async fn switch(terminal: AttachedTerminal, request: &agent_controls_switch::Request<'_>, transcript: Option<(PathBuf, u64)>) -> Option<Switched> {
+    let mut pane = TerminalPane::new(terminal, request.agent, transcript);
+    let report = agent_controls_switch::switch(&mut pane, request).await;
+    (!pane.needs_control).then_some(Switched {
+        report,
+        has_written: pane.has_written,
+        failure: pane.failure,
+    })
+}
+
 fn refused(reason: &str) -> ActResult {
     Err(ActFailure::Refused(reason.to_owned()))
 }
@@ -66,6 +81,8 @@ struct TerminalPane {
     needs_control: bool,
     has_written: bool,
     failure: Option<ActFailure>,
+    /// 對話紀錄與動作開始時的位置。
+    transcript: Option<(PathBuf, u64)>,
 }
 
 impl Pane for TerminalPane {
@@ -85,6 +102,11 @@ impl Pane for TerminalPane {
         self.write(TerminalInput::Keys(keys.iter().map(|key| (*key).to_owned()).collect())).await
     }
 
+    async fn recorded_ultracode(&mut self) -> Option<String> {
+        let (path, mark) = self.transcript.clone()?;
+        blocking(move || switch_observations::recorded_ultracode_since(&path, mark)).await
+    }
+
     async fn pause(&mut self) {
         tokio::time::sleep(REDRAW_PAUSE).await;
     }
@@ -98,6 +120,17 @@ enum Seen {
 }
 
 impl TerminalPane {
+    fn new(terminal: AttachedTerminal, agent: AgentKind, transcript: Option<(PathBuf, u64)>) -> Self {
+        TerminalPane {
+            terminal,
+            agent,
+            needs_control: false,
+            has_written: false,
+            failure: None,
+            transcript,
+        }
+    }
+
     async fn write(&mut self, input: TerminalInput) -> bool {
         if self.terminal.access() == TerminalAccess::View {
             self.needs_control = true;

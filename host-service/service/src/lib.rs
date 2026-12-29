@@ -156,6 +156,7 @@ pub mod service_log;
 pub mod shutdown;
 mod slash_list;
 mod source_attention;
+mod source_controls;
 mod source_conversations;
 mod source_requests;
 mod source_terminal;

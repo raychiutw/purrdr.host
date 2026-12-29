@@ -324,9 +324,49 @@ struct Chats {
     groups: Vec<Value>,
     posts: Vec<Value>,
     changes_group_before_post: Option<Value>,
+    options: HashMap<String, Value>,
+    applies_options: bool,
+}
+
+/// 照 Orca 1.4.326 原始碼的 `agentSession.options` 組出來的,只留主機看的欄位。
+pub fn recorded_options() -> Value {
+    json!({
+        "models": [
+            { "id": "claude-opus-5-5", "label": "Opus 5.5", "isDefault": true, "supportsAutoMode": true,
+              "efforts": [{ "value": "low", "label": "Low" }, { "value": "medium", "label": "Medium" }, { "value": "high", "label": "High" }] },
+            { "id": "claude-haiku-5-5", "label": "Haiku 5.5", "isDefault": false, "efforts": [] },
+            { "id": "claude-opus-4-1", "label": "Opus 4.1", "isDefault": false, "hidden": true, "efforts": [] },
+        ],
+        "current": { "model": "claude-opus-5-5", "effort": "medium", "interactionMode": "default", "permissionMode": "ask",
+                     "confirmed": ["model", "effort"] },
+    })
 }
 
 impl Chats {
+    /// 照 Orca 1.4.326:先記下選擇;Agent 立刻回報時才放進 `confirmed`。
+    fn set_option(&mut self, session: &str, key: &str, value: &Value) -> Value {
+        let options = self.options.get_mut(session).unwrap();
+        let known = match key {
+            "model" => options["models"].as_array().unwrap().iter().any(|model| model["id"] == *value),
+            "permissionMode" => ["ask", "accept-edits", "auto", "full-access"].iter().any(|mode| value == mode),
+            "effort" | "interactionMode" => true,
+            _ => false,
+        };
+        if !known {
+            return refusal("agent_session_operation_invalid", "optionRejected", "claude has no such option");
+        }
+        options["current"][key] = value.clone();
+        let mut confirmed: Vec<Value> = options["current"]["confirmed"].as_array().cloned().unwrap_or_default();
+        confirmed.retain(|known| known != key);
+        if self.applies_options && key == "permissionMode" {
+            self.summaries.get_mut(session).unwrap()["runningPermissionMode"] = value.clone();
+        } else if self.applies_options {
+            confirmed.push(json!(key));
+        }
+        options["current"]["confirmed"] = json!(confirmed);
+        json!({ "ok": true, "value": { "key": key, "value": value, "options": { key: value } } })
+    }
+
     /// 照 Orca 1.4.324 實測:先認識別碼,再比版本。
     fn post(&mut self, params: &Value) -> Result<Value, Value> {
         let failure = |code: &str| json!({ "code": "runtime_error", "message": "", "data": { "botFailure": { "code": code } } });
@@ -560,6 +600,7 @@ impl Chats {
         let (allowed, signed_method): (&[&str], _) = match method {
             "agentSession.send" => (&["body", "delivery"], method),
             "agentSession.cancel" => (&["turnId"], method),
+            "agentSession.setOption" => (&["key", "value"], method),
             "agentSession.respondToApproval" => (&["itemId", "expectedRevision", "optionId", "feedback"], "agentSession.respondTo:approval"),
             _ => (&["itemId", "expectedRevision", "answers"], "agentSession.respondTo:question"),
         };
@@ -595,6 +636,14 @@ impl Chats {
             } else {
                 refusal("agent_session_operation_conflict", "operationIdReused", "The operation id was reused.")
             });
+        }
+        if method == "agentSession.setOption" {
+            let set = self.set_option(&session, fields["key"].as_str().ok_or("invalid_argument")?, &fields["value"]);
+            if set["ok"] == false {
+                return Ok(set);
+            }
+            self.operations.insert(id, (fingerprint, set["value"].clone()));
+            return Ok(accepted(set["value"].clone(), false));
         }
         let Some(journal) = self.journals.get_mut(&session) else {
             return Ok(refusal(
@@ -925,6 +974,19 @@ impl FakeOrca {
                 ..Journal::default()
             });
         });
+    }
+
+    pub fn set_options(&self, session: &str, options: Value) {
+        self.change_chats(|chats| _ = chats.options.insert(session.to_owned(), options));
+    }
+
+    pub fn change_current_options(&self, session: &str, fields: Value) {
+        self.change_chats(|chats| merge(&mut chats.options.get_mut(session).unwrap()["current"], fields));
+    }
+
+    /// Agent 一收到選擇就回報生效,不等下一輪。
+    pub fn apply_options_at_once(&self) {
+        self.change_chats(|chats| chats.applies_options = true);
     }
 
     /// 一個 bot 群組;成員是(名字, 對話)。
@@ -1429,11 +1491,12 @@ fn merge(target: &mut Value, fields: Value) {
     }
 }
 
-const ACTIONS: [&str; 4] = [
+const ACTIONS: [&str; 5] = [
     "agentSession.send",
     "agentSession.cancel",
     "agentSession.respondToApproval",
     "agentSession.respondToQuestion",
+    "agentSession.setOption",
 ];
 const GROUP_POST: &str = "bots.groups.send";
 const STRUCTURED: &str = "agent-session.structured.v1";
@@ -1463,6 +1526,7 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             let session = params["sessionId"].as_str().unwrap();
             Ok(chats.journals.get(session).ok_or("session_not_found")?.current_requests(session, params))
         }
+        "agentSession.options" => Ok(chats.options.get(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?.clone()),
         "agentSession.item" => {
             let journal = chats.journals.get(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?;
             Ok(json!({ "item": journal.items.get(params["itemId"].as_str().unwrap()) }))

@@ -90,6 +90,12 @@
   - 週期種類依長度:不到一天 `five_hour`、6–8 天 `week`、28–31 天 `month`,其他長度不回報;由短到長排序(herdr 的讀法同一條規則)。用量推播不帶週期種類,`month` 跨過門檻照樣通知。
   - Orca 管理的帳號一律不沿用本機讀法(email 相同也一樣)。Codex 終端機在 Orca 有管理帳號時分不出用哪一個,回報沒有。
   - Orca 回報的用量不發用量推播。
+- 模型、推理強度與權限模式(#523):
+  - 來源以 `AgentControlling` 回報與切換;回 `None` 的對話(終端機裡的 Agent)由核心(`source_controls.rs`)照 herdr 同一套程序讀畫面、送鍵,先以只看畫面的連接做,要打字才接上能打字的。核心拿著 `AgentTerminals::turn` 的順位才送鍵,和回答、送訊息、停止不會交錯。
+  - Orca 原生聊天(`orca/controls.rs`):`agentSession.setOption` 只記下選擇。模型與推理強度要 `current.confirmed` 有那一項、權限模式要 `runningPermissionMode` 變成目標才算 `switched`,否則是 `next_turn`;不看 Agent 種類。
+  - Orca 回報的模型與推理強度是下一則訊息會用的值,沒有「這一輪正在用的」。回 `next_turn` 時該項帶切換前的值,之後的讀取就是新的值。
+  - Orca 不回報一種 Agent 有哪些權限模式,`modes_of` 照 Orca 1.4.326 的對照表;`auto` 在 Claude 還要目前的模型有 `supportsAutoMode`,沒說就不列(Orca 自己也不給)。推理強度含 `chatEfforts`(Claude 的 `ultracode`);模型說 `effortsKnown: false` 是不知道,不是沒有。
+  - 離開規劃時先換權限再離開。主機上 `purrdr bypass-permissions deny` 時不列也不收 `bypassPermissions`。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

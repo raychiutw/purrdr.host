@@ -180,6 +180,14 @@ impl Chats {
         awaiting.map(|(id, summary)| (id.clone(), asked(id, summary))).collect()
     }
 
+    /// 各對話的 Agent 正在用的權限模式。
+    pub fn running_permission_modes(&self) -> HashMap<String, String> {
+        let summaries = self.summaries.iter();
+        summaries
+            .filter_map(|(id, summary)| Some((id.clone(), text(summary, "runningPermissionMode")?)))
+            .collect()
+    }
+
     pub fn sessions(&self) -> Vec<SourceSession> {
         self.rows
             .iter()

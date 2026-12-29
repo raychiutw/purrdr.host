@@ -153,7 +153,7 @@ impl SwitchOutcome {
             (AgentSwitchOutcome::Busy, Some(AgentSwitchReason::WaitingForAnswer)) => SwitchOutcome::NeedsAnswer,
             (AgentSwitchOutcome::Busy, _) => SwitchOutcome::Working,
             (_, Some(AgentSwitchReason::InputNotEmpty)) => SwitchOutcome::InputNotEmpty,
-            (AgentSwitchOutcome::NotApplied | AgentSwitchOutcome::Unrecognized, _) => SwitchOutcome::NotConfirmed,
+            (AgentSwitchOutcome::NotApplied | AgentSwitchOutcome::NextTurn | AgentSwitchOutcome::Unrecognized, _) => SwitchOutcome::NotConfirmed,
         }
     }
 }
@@ -176,6 +176,7 @@ pub(crate) async fn read(host: &Host, chat: &Chat) -> Result<AgentControls, Erro
             permission_mode_options: result.permission_mode_options,
             effort_options: result.effort_options,
             effort_options_source: result.effort_options_source,
+            model_options: result.model_options,
             ultracode: result.ultracode,
         })),
         _ => Err(Error::ConnectionFailed),

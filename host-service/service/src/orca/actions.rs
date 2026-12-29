@@ -138,7 +138,7 @@ pub(super) async fn submit(calls: &OrcaCalls, mutation: Mutation, session_id: &s
     calls.call(mutation.method, params).await
 }
 
-async fn mutate(calls: &OrcaCalls, method: &'static str, session_id: &str, fields: Value, key: &str) -> Result<Option<Value>, ActFailure> {
+pub(super) async fn mutate(calls: &OrcaCalls, method: &'static str, session_id: &str, fields: Value, key: &str) -> Result<Option<Value>, ActFailure> {
     let mutation = Mutation { method, signed_as: method };
     match submit(calls, mutation, session_id, fields, key).await {
         Ok(result) if result["ok"] == true => Ok(Some(result)),

@@ -17,6 +17,7 @@
 //! 不碰 herdr:實際送鍵與讀畫面經 [`Pane`],案例表在 `protocol/agent-controls-switch-cases.json`。
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::json;
@@ -25,17 +26,15 @@ use crate::agent_controls::{self, ControlSource, ControlState, ControlValue, Con
 use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
 use crate::claude_composer;
-use crate::connection::{error, guard_error, herdr_error, telling_reach};
+use crate::connection::{guard_error, herdr_error, telling_reach};
 use crate::conversation::{CommandOutput, parse_command_output};
 use crate::herdr_client::{HerdrClient, HerdrFailure, Reach};
 use crate::herdr_state::HerdrState;
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_guard;
-use crate::protocol::{
-    AgentControlsSwitch, AgentControlsSwitchResult, AgentStatus, AgentSwitchControl, AgentSwitchOutcome, AgentSwitchReason, ErrorCode, ServerMessage,
-};
-use crate::switch_observations::{self, Current};
+use crate::protocol::{AgentControlsSwitch, AgentControlsSwitchResult, AgentStatus, AgentSwitchControl, AgentSwitchOutcome, AgentSwitchReason, ServerMessage};
+use crate::switch_observations::{self, Current, SwitchObservations};
 use crate::transcript::TranscriptEnvironment;
 
 /// 切換後最多送幾次 Shift+Tab(輪替最長 5 格,多留 1 次容錯)。
@@ -64,7 +63,7 @@ impl Report {
         }
     }
 
-    fn refused(outcome: AgentSwitchOutcome, reason: AgentSwitchReason) -> Self {
+    pub(crate) fn refused(outcome: AgentSwitchOutcome, reason: AgentSwitchReason) -> Self {
         Report {
             outcome,
             reason: Some(reason),
@@ -72,8 +71,13 @@ impl Report {
         }
     }
 
-    fn not_applied(reason: AgentSwitchReason) -> Self {
+    pub(crate) fn not_applied(reason: AgentSwitchReason) -> Self {
         Self::refused(AgentSwitchOutcome::NotApplied, reason)
+    }
+
+    /// 狀態就是切換前讀到的,不必重讀。
+    pub(crate) fn leaves_things_alone(&self) -> bool {
+        matches!(self.outcome, AgentSwitchOutcome::Unsupported | AgentSwitchOutcome::Busy)
     }
 
     /// 按了鍵卻沒確認到結果:要記判讀診斷(固定類別,不含內容)。
@@ -802,7 +806,7 @@ pub(crate) struct LivePane<'a> {
     pane_id: &'a str,
     pub(crate) failure: Option<(&'static str, HerdrFailure)>,
     /// 對話紀錄與切換開始時的位置(確認指令輸出用)。
-    transcript: Option<(std::path::PathBuf, u64)>,
+    transcript: Option<(PathBuf, u64)>,
     /// 送過字或鍵(含失敗的嘗試:可能已部分送達)。
     sent_keys: bool,
     pub(crate) reach: Reach,
@@ -864,14 +868,36 @@ impl Pane for LivePane<'_> {
     }
 }
 
-/// 已確認的切換記成觀察。
-async fn remember(state: &HerdrState, pane_id: &str, before: &Gathered, control: AgentSwitchControl, report: &Report) {
+/// 切換後看到的事記成觀察:Claude Code 工作中的切換不寫進紀錄,之後的讀取靠它。
+/// `screen` 要是切換「之後」的畫面。
+pub(crate) async fn observe(
+    observations: &SwitchObservations,
+    pane_id: &str,
+    before: &Gathered,
+    control: AgentSwitchControl,
+    requested: &str,
+    report: &Report,
+    screen: impl Future<Output = Option<String>>,
+) {
+    if before.kind != Some(AgentKind::Claude) {
+        return;
+    }
+    let current = |screen| Current {
+        pane_id,
+        session: before.session.as_deref(),
+        transcript: before.transcript_path.as_deref(),
+        screen,
+        ticket: 0,
+    };
+    if report.reason == Some(AgentSwitchReason::ModeNotInCycle) && requested == "plan" {
+        // Shift+Tab 輪一圈沒看到 plan:這個模型之後的可選項不再列它。
+        observations.mark_plan_unreachable(&current(None), before.controls.model.value.as_deref());
+    }
     let Some(value) = report.verified.clone() else {
         return;
     };
-    // 記位置與畫面基準要看切換「之後」的樣子。
-    let screen = agent_controls::visible_screen(state.client(), pane_id).await;
-    let (observations, pane_id) = (state.switch_observations().clone(), pane_id.to_owned());
+    let screen = screen.await;
+    let (observations, pane_id) = (observations.clone(), pane_id.to_owned());
     let (session, path) = (before.session.clone(), before.transcript_path.clone());
     blocking(move || {
         observations.record(
@@ -888,6 +914,37 @@ async fn remember(state: &HerdrState, pane_id: &str, before: &Gathered, control:
         Some(())
     })
     .await;
+}
+
+/// 按了鍵卻沒確認到結果時留診斷(只記 Agent 種類、版本與哪一項)。
+pub(crate) fn note(report: &Report, agent: AgentKind, control: AgentSwitchControl, version: Option<&str>) {
+    if report.needs_diagnostic() {
+        note_unknown(
+            Interpretation::AgentSwitch {
+                agent: agent.herdr_name(),
+                control: control_name(control),
+            },
+            version,
+        );
+    }
+}
+
+/// 對話紀錄與切換開始時的位置(確認指令輸出用)。
+pub(crate) async fn transcript_mark(path: Option<PathBuf>) -> Option<(PathBuf, u64)> {
+    let path = path?;
+    blocking(move || {
+        let mark = switch_observations::transcript_mark(&path);
+        Some((path, mark))
+    })
+    .await
+}
+
+/// 送過鍵的重讀後要回給 app 的狀態。
+pub(crate) fn settled(mut after: Gathered, control: AgentSwitchControl, report: &Report) -> Gathered {
+    if let Some(verified) = report.verified.as_deref().filter(|_| after.kind != Some(AgentKind::Claude)) {
+        after.controls = confirmed(after.controls, control, verified);
+    }
+    after
 }
 
 /// 切換後的狀態(Claude Code 以外):重讀的結果,已確認生效的那一項以畫面確認的值為準(對話紀錄要等下一輪才寫入)。
@@ -932,9 +989,6 @@ fn control_name(control: AgentSwitchControl) -> &'static str {
 /// `agent.controls.switch`。
 pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment: &TranscriptEnvironment, request: AgentControlsSwitch) -> ServerMessage {
     let control = request.control;
-    if control == AgentSwitchControl::Unrecognized {
-        return error(Some(request.request_id), ErrorCode::InvalidMessage, "unknown control");
-    }
     if let Err(failure) = pane_guard::check(state, &request.pane_id, request.expected_session.as_deref(), None).await {
         return guard_error(request.request_id, failure);
     }
@@ -946,13 +1000,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
         None => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
         Some(agent) => {
             let mut pane = LivePane::new(herdr, &request.pane_id);
-            if let Some(path) = before.transcript_path.clone() {
-                pane.transcript = blocking(move || {
-                    let mark = switch_observations::transcript_mark(&path);
-                    Some((path, mark))
-                })
-                .await;
-            }
+            pane.transcript = transcript_mark(before.transcript_path.clone()).await;
             let report = switch(
                 &mut pane,
                 &Request {
@@ -971,48 +1019,21 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
             if let Some((method, failure)) = pane.failure {
                 return telling_reach(herdr_error(request.request_id, method, failure), pane.reach);
             }
-            if report.needs_diagnostic() {
-                note_unknown(
-                    Interpretation::AgentSwitch {
-                        agent: agent.herdr_name(),
-                        control: control_name(control),
-                    },
-                    before.version.as_deref(),
-                );
-            }
+            note(&report, agent, control, before.version.as_deref());
             report
         }
     };
-    // Claude Code 的結果記成觀察:工作中的切換不寫進紀錄,之後的讀取靠它。
-    let claude = before.kind == Some(AgentKind::Claude);
-    if claude && report.reason == Some(AgentSwitchReason::ModeNotInCycle) && request.value == "plan" {
-        // Shift+Tab 輪一圈沒看到 plan:這個模型之後的可選項不再列它。
-        state.switch_observations().mark_plan_unreachable(
-            &Current {
-                pane_id: &request.pane_id,
-                session: before.session.as_deref(),
-                transcript: before.transcript_path.as_deref(),
-                screen: None,
-                ticket: 0,
-            },
-            before.controls.model.value.as_deref(),
-        );
-    }
-    if claude {
-        remember(state, &request.pane_id, &before, control, &report).await;
-    }
+    let screen = agent_controls::visible_screen(state.client(), &request.pane_id);
+    observe(state.switch_observations(), &request.pane_id, &before, control, &request.value, &report, screen).await;
     // 沒送任何鍵時狀態就是切換前讀到的;送過鍵的重讀一次。
-    let mut after = if matches!(report.outcome, AgentSwitchOutcome::Unsupported | AgentSwitchOutcome::Busy) {
+    let after = if report.leaves_things_alone() {
         before
     } else {
         match agent_controls::gather(herdr, state, environment, &request.request_id, &request.pane_id).await {
-            Ok(gathered) => gathered,
+            Ok(gathered) => settled(gathered, control, &report),
             Err(message) => return *message,
         }
     };
-    if let Some(verified) = report.verified.as_deref().filter(|_| !claude) {
-        after.controls = confirmed(after.controls, control, verified);
-    }
     ServerMessage::AgentControlsSwitchResult(AgentControlsSwitchResult {
         request_id: request.request_id,
         control,

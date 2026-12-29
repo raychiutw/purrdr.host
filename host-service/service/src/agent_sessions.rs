@@ -16,21 +16,22 @@ use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
     ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SessionUsage, SourceChange, SourceFailure,
-    SourceSession, Unavailable,
+    SourceSession, SwitchEnd, Unavailable,
 };
-use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, Viewport};
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, TerminalTurn, Viewport};
 use crate::connection::sendable_status;
 use crate::herdr_client::HerdrFailure;
 use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
-    Ade, AdeSetup, AdeState, Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult,
-    PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
+    Ade, AdeSetup, AdeState, Agent, AgentCapability, AgentControlsState, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus,
+    AgentSwitchControl, AgentsListResult, PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
 };
 use crate::random_key::random_key;
 use crate::source_attention::{SourceAttention, SourcePushes};
 use crate::source_requests::{Asked, Given, ReplyDraft, SourceRequests};
+use crate::switch_observations::SwitchObservations;
 use crate::terminal_model::Replay;
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
@@ -117,6 +118,7 @@ pub(crate) struct AgentSessions {
     requests: SourceRequests,
     observer: Option<AgentObserver>,
     pushes: Option<SourcePushes>,
+    switch_observations: SwitchObservations,
 }
 
 struct WatchedSource {
@@ -240,6 +242,7 @@ impl AgentSessions {
             requests: SourceRequests::default(),
             observer,
             pushes,
+            switch_observations: SwitchObservations::default(),
         };
         let mut watching = JoinSet::new();
         for index in 0..sessions.others.len() {
@@ -668,7 +671,48 @@ impl ConnectionSessions {
             .unwrap_or(Err(ActFailure::Unavailable))
     }
 
-    async fn open_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
+    /// 來源自己回報的模型、推理強度與權限模式;`None` 要由主機讀終端機。
+    pub(crate) async fn reported_controls(&self, pane_id: &str, expected_session: Option<&str>) -> Result<Option<AgentControlsState>, ActFailure> {
+        let (source, target) = self.sessions.current(pane_id, expected_session)?;
+        let Some(controls) = self.sessions.others[source].source.controls() else {
+            return Ok(None);
+        };
+        tokio::time::timeout(ACT_TIMEOUT, controls.controls(target))
+            .await
+            .unwrap_or(Err(ActFailure::Unavailable))
+    }
+
+    pub(crate) async fn switch_reported(
+        &self,
+        pane_id: &str,
+        expected_session: Option<&str>,
+        control: AgentSwitchControl,
+        value: &str,
+        key: &str,
+    ) -> Result<SwitchEnd, ActFailure> {
+        let (source, target) = self.sessions.current(pane_id, expected_session)?;
+        let controls = self.sessions.others[source].source.controls().ok_or(ActFailure::Unsupported)?;
+        let switching = tokio::spawn(controls.switch(target, control, value, key));
+        match tokio::time::timeout(ACT_TIMEOUT, switching).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) | Err(_) => Ok(SwitchEnd::Unproven),
+        }
+    }
+
+    /// 終端機裡的 Agent 已確認的切換。
+    pub(crate) fn switch_observations(&self) -> &SwitchObservations {
+        &self.sessions.switch_observations
+    }
+
+    pub(crate) async fn terminal_turn(&self, pane_id: &str, expected_session: Option<&str>) -> Result<TerminalTurn, ActFailure> {
+        let (source, target) = self.sessions.current(pane_id, expected_session)?;
+        let terminals = self.sessions.others[source].source.terminals().ok_or(ActFailure::Unsupported)?;
+        tokio::time::timeout(ACT_TIMEOUT, terminals.turn(target))
+            .await
+            .unwrap_or(Err(ActFailure::Unavailable))
+    }
+
+    pub(crate) async fn open_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
         let terminal = self.attach_terminal(pane_id, expected_session, access, None).await?;
         tokio::time::timeout(ACT_TIMEOUT, terminal.opened())
             .await

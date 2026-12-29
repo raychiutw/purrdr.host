@@ -12,8 +12,8 @@ use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
 use crate::protocol::{
-    AdeCannotCreate, AdeCreatableKind, AdeSetup, AdeState, AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic,
-    PlanUsagePeriod, TranscriptStreamEnd,
+    AdeCannotCreate, AdeCreatableKind, AdeSetup, AdeState, AgentCapability, AgentControlsState, AgentSession, AgentStatus, AgentSwitchControl,
+    ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
 };
 use crate::transcript::TranscriptFailure;
 
@@ -35,6 +35,10 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     }
 
     fn usage(&self) -> Option<&dyn AgentUsage> {
+        None
+    }
+
+    fn controls(&self) -> Option<&dyn AgentControlling> {
         None
     }
 
@@ -77,6 +81,25 @@ impl SourcePresence {
 /// 來源知道自己的對話用哪個帳號時實作(#522)。
 pub trait AgentUsage {
     fn usage(&self, target: ActTarget) -> BoxFuture<'static, Result<SessionUsage, SourceFailure>>;
+}
+
+/// 來源自己管對話的模型、推理強度與權限模式時實作(#523)。
+pub trait AgentControlling {
+    /// `None` 是來源不管這段對話的設定,由主機讀它的終端機。
+    fn controls(&self, target: ActTarget) -> BoxFuture<'static, Result<Option<AgentControlsState>, ActFailure>>;
+
+    /// 值是 `controls` 列出的其中一個。
+    fn switch(&self, target: ActTarget, control: AgentSwitchControl, value: &str, key: &str) -> BoxFuture<'static, Result<SwitchEnd, ActFailure>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchEnd {
+    /// Agent 已經回報用上了。
+    InEffect,
+    /// 設定改好了,Agent 從下一輪開始用。
+    NextTurn,
+    /// 送出了,但不知道有沒有改。
+    Unproven,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

@@ -3,6 +3,7 @@ mod answers;
 mod calls;
 mod chats;
 pub mod command;
+mod controls;
 mod conversation;
 mod creation;
 mod fitted;

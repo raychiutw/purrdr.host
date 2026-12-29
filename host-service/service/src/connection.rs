@@ -70,12 +70,12 @@ use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
     AdeStatusResult, Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget,
-    AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult,
-    ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus,
-    FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding,
-    FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult,
-    HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
-    PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
+    AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList,
+    DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult, FileStat,
+    FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult,
+    FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer,
+    HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
+    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
     PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
     QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
     ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
@@ -88,6 +88,7 @@ use crate::request_stream::RequestStreams;
 use crate::session_history;
 use crate::session_title;
 use crate::shell_activity::ShellActivity;
+use crate::source_controls::SourceControls;
 use crate::source_terminal::SourceTerminal;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueue, SubscriptionQueues};
@@ -173,6 +174,7 @@ const FEATURE_AGENT_SOURCES: &str = "agent_sources";
 /// 其他來源的終端機照 app 的格數排,程式處理捲動時捲動也傳得進去(#521)。
 const FEATURE_AGENT_TERMINAL_FIT: &str = "agent_terminal_fit";
 const FEATURE_AGENT_SOURCE_USAGE: &str = "agent_source_usage";
+const FEATURE_AGENT_SOURCE_CONTROLS: &str = "agent_source_controls";
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
@@ -1186,7 +1188,24 @@ impl SharedHandlers {
             ClientMessage::PaneScreenState(request) => {
                 crate::screen_preview::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
             }
+            ClientMessage::AgentControls(request) if self.agent_sessions.is_from_source(&request.pane_id) => {
+                let request_id = request.request_id.clone();
+                match self.source_controls().read(request).await {
+                    Ok(result) => ServerMessage::AgentControlsResult(result),
+                    Err(failure) => act_error(Some(request_id), failure),
+                }
+            }
             ClientMessage::AgentControls(request) => crate::agent_controls::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await,
+            ClientMessage::AgentControlsSwitch(request) if request.control == AgentSwitchControl::Unrecognized => {
+                error(Some(request.request_id), ErrorCode::InvalidMessage, "unknown control")
+            }
+            ClientMessage::AgentControlsSwitch(request) if self.agent_sessions.is_from_source(&request.pane_id) => {
+                let request_id = request.request_id.clone();
+                match self.source_controls().switch(request).await {
+                    Ok(result) => ServerMessage::AgentControlsSwitchResult(result),
+                    Err(failure) => act_error(Some(request_id), failure),
+                }
+            }
             ClientMessage::AgentControlsSwitch(request) => {
                 crate::agent_controls_switch::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
             }
@@ -2229,6 +2248,14 @@ impl SharedHandlers {
         }
     }
 
+    fn source_controls(&self) -> SourceControls<'_> {
+        SourceControls {
+            sessions: &self.agent_sessions,
+            environment: &self.transcript_environment,
+            state_directory: &self.files.state_directory,
+        }
+    }
+
     async fn source_stop(&self, request: AgentStop) -> ServerMessage {
         if request.target != AgentStopTarget::Turn {
             return act_error(Some(request.request_id), ActFailure::Unsupported);
@@ -3156,6 +3183,7 @@ impl SharedHandlers {
             features.push(FEATURE_AGENT_SOURCES.to_owned());
             features.push(FEATURE_AGENT_TERMINAL_FIT.to_owned());
             features.push(FEATURE_AGENT_SOURCE_USAGE.to_owned());
+            features.push(FEATURE_AGENT_SOURCE_CONTROLS.to_owned());
         }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));

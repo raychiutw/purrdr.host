@@ -109,6 +109,13 @@ pub(crate) async fn read(
     }
 }
 
+/// 這台主機上 Claude Code 的模型目錄;沒有快取時是 `None`。
+pub(crate) async fn claude_models(environment: &TranscriptEnvironment) -> Option<Vec<LaunchModel>> {
+    let environment = environment.clone();
+    let options = crate::http::blocking(move || read_claude(&environment, false)).await?;
+    Some(options.models)
+}
+
 /// 啟動時可以選的權限模式,與使用者設定的預設。
 pub(crate) struct PermissionModes {
     offered: Vec<String>,
