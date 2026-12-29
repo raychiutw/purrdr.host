@@ -54,6 +54,8 @@ pub enum Capability {
     OtherTerminalSizes,
     /// 列出主機上每個 ADE 的狀態與版本。
     Ades,
+    /// 列出每個 ADE 能新增什麼、怎麼讓它可以用。
+    Creations,
     /// 列出權限模式,並在啟動 Agent 時指定。
     PermissionModes,
     /// 讀取執行中的 Agent 現在的模型、推理強度與權限模式。
@@ -144,6 +146,7 @@ impl Capability {
             Capability::OtherSources => Sign::Feature("agent_sources"),
             Capability::OtherTerminalSizes => Sign::Feature("agent_terminal_fit"),
             Capability::Ades => Sign::Feature("ade_status"),
+            Capability::Creations => Sign::Feature("ade_creates"),
             Capability::PermissionModes => Sign::Feature("launch_permission_modes"),
             Capability::Controls => Sign::Feature("agent_controls"),
             Capability::SwitchControls => Sign::Feature("agent_controls_switch"),

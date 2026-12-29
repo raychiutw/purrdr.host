@@ -73,7 +73,7 @@ use purrdr_relay_wire::pairing_wire::parse_pair_link;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-pub use ades::{Ade, AdeState};
+pub use ades::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreate, CannotCreateReason, CreatableKind};
 pub use agent_activation::{ActivationItem, ActivationItemKind, ActivationItemState, ActivationProblem, AgentActivation};
 pub use attachments::Attachment;
 pub use capability::Capability;

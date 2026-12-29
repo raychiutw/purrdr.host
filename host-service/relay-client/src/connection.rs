@@ -13,7 +13,7 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::ades::{self, Ade};
+use crate::ades::{self, Ade, AdeCreation};
 use crate::agent_activation::{self, AgentActivation};
 use crate::attachments::{self, Attachment};
 use crate::capability::{Capability, Greeting};
@@ -171,6 +171,12 @@ impl Connection {
     /// 連著而主機沒有給能用的回應是 [`Error::HostBusy`]。連不上、重新連線中,或等回應時主機一點聲音都沒有,是連線的錯誤。
     pub async fn ades(&self) -> Result<Vec<Ade>, Error> {
         ades::list(&self.host).await
+    }
+
+    /// 同 [`Connection::ades`],連同每個 ADE 現在能新增什麼,以及還不能用時怎麼讓它可以用;每次都重新看。
+    /// 唯讀裝置也讀得到,但不能新增。
+    pub async fn creations(&self) -> Result<Vec<AdeCreation>, Error> {
+        ades::creations(&self.host).await
     }
 
     /// 主機上現在的 Workspace,連同它們的 Tab 與 Pane,包含沒有 Agent 的。
@@ -1379,6 +1385,34 @@ mod tests {
             let expected: Vec<_> = ades.iter().map(|(id, _, state)| (*id, *state, Some("1.2"))).collect();
             assert_eq!(listed, expected, "{situation}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn kinds_and_ways_it_does_not_know_are_not_errors() {
+        use crate::{AdeSetup, CannotCreateReason, CreatableKind};
+        let (_relay, connection, mut host) = connected_with("0.40.0", &["ade_status"]).await;
+        assert_eq!(connection.creations().await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_with("0.40.0", &["ade_status", "ade_creates"]).await;
+        let answering = async {
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "ade.status");
+            let ades = json!([
+                {"id": "third", "name": "Third", "state": "available", "creates": ["canvas", "bot", "chat"],
+                 "cannot_create": [{"kind": "canvas", "reason": "turned_off"}, {"kind": "project", "reason": "later"}], "setup": "later"},
+                {"id": "fourth", "name": "Fourth", "state": "not_paired"},
+            ]);
+            host.reply(json!({"type": "ade.status.result", "request_id": asked["request_id"], "ades": ades}))
+                .await;
+        };
+        let (listed, ()) = tokio::join!(connection.creations(), answering);
+        let listed = listed.unwrap();
+        assert_eq!(listed[0].creates, [CreatableKind::Bot, CreatableKind::Chat], "照主機的順序");
+        let refused: Vec<_> = listed[0].cannot_create.iter().map(|refused| (refused.kind, refused.reason)).collect();
+        assert_eq!(refused, [(CreatableKind::Project, CannotCreateReason::Unknown)]);
+        assert_eq!(listed[0].setup, AdeSetup::Unknown);
+        assert_eq!((listed[1].creates.len(), listed[1].setup), (0, AdeSetup::Unknown));
     }
 
     #[tokio::test(start_paused = true)]

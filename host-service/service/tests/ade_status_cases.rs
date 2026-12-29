@@ -11,18 +11,18 @@ use crate::orca_installation::{create, on_a_host, orca_command};
 use crate::support::fake_orca::FakeOrca;
 use crate::support::{self, FakeHerdr, HANG_LIMIT, TestClient};
 
-const CASES: &str = include_str!("../../../protocol/ade-status-cases.json");
-const ORCA: &str = "Applications/Orca.app/Contents/Resources/bin/orca";
+pub(crate) const CASES: &str = include_str!("../../../protocol/ade-status-cases.json");
+pub(crate) const ORCA: &str = "Applications/Orca.app/Contents/Resources/bin/orca";
 
 /// 案例檔裡每個情況在主機上的樣子。
-struct Situation {
-    has_herdr: bool,
-    has_orca: bool,
-    is_paired: bool,
-    prepare: fn(&FakeOrca),
+pub(crate) struct Situation {
+    pub has_herdr: bool,
+    pub has_orca: bool,
+    pub is_paired: bool,
+    pub prepare: fn(&FakeOrca),
 }
 
-fn situation(name: &str) -> Situation {
+pub(crate) fn situation(name: &str) -> Situation {
     let (has_herdr, has_orca, is_paired): (bool, bool, bool) = match name {
         "only_herdr" => (true, false, false),
         "only_orca" => (false, true, true),
