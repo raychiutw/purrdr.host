@@ -551,12 +551,14 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         .as_ref()
         .zip(config.transcripts.home.clone())
         .map(|(options, home)| source_attention::SourcePushes::new(home, DeviceStore::new(&config.state_directory), options));
+    let pane_locks = pane_lock::PaneLocks::default();
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
         let task = agent_observer::spawn(
             agent_state.clone(),
             observer.clone(),
+            pane_locks.clone(),
             options,
             config.transcripts.home.clone(),
             direct,
@@ -663,7 +665,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         transcripts: config.transcripts,
         codex_live: config.codex_live,
         service_management: config.service_management,
-        pane_locks: pane_lock::PaneLocks::default(),
+        pane_locks,
         terminal_models,
         login_shells,
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),

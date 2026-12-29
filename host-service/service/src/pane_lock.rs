@@ -1,4 +1,4 @@
-//! 同一 Pane 的寫入依收到順序一個接一個做完，整串按鍵不被其他寫入插入;不同 Pane 互不等待。
+//! 同一 Pane 的寫入依收到順序一個接一個做完，整串按鍵不被其他寫入插入;不同 Pane 互不等待。app 的請求與 Send When Done 佇列都排。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,10 +30,13 @@ impl PaneLocks {
 }
 
 impl PaneTurn {
-    /// 等前一個寫入做完(或被中止)。
-    pub async fn wait(&mut self) {
-        if let Some(previous) = self.previous.take() {
-            let _ = previous.await;
+    /// 等前一個寫入做完(或被中止);回報有沒有真的等到。
+    pub async fn wait(&mut self) -> bool {
+        let Some(mut previous) = self.previous.take() else { return false };
+        if !matches!(previous.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+            return false;
         }
+        let _ = previous.await;
+        true
     }
 }

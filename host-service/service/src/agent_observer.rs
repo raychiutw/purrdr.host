@@ -5,10 +5,10 @@
 //! 佇列存在狀態資料夾，重啟後還原。另外定時讀 working Agent 的畫面指紋判斷可能卡住、看 blocked 多久提醒仍在等你
 //! (raychiutw/purrdr.host#31),經推播配對送後台。觀察者不記活動紀錄與對話內容(佇列本身就是使用者要送的文字)。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ use crate::direct_push::DirectDelivery;
 use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_state::{HerdrState, Reconciliation, StateEvent, TrackOptions, check_interval};
 use crate::pane_guard::{self, GuardFailure};
+use crate::pane_lock::PaneLocks;
 use crate::pane_screen;
 use crate::plan_usage::PlanUsage;
 use crate::protocol::{AgentStatus, PaneQueue, QueueChanged, QueuePause, QueuedPrompt, ServerMessage};
@@ -263,6 +264,7 @@ fn new_item_id() -> Result<String, getrandom::Error> {
 pub(crate) fn spawn(
     state: HerdrState,
     observer: AgentObserver,
+    pane_locks: PaneLocks,
     options: ObserverOptions,
     home: Option<PathBuf>,
     direct: Option<DirectDelivery>,
@@ -273,6 +275,13 @@ pub(crate) fn spawn(
     mut resident: ResidentModels,
     signal: WorkSignal,
 ) -> JoinHandle<()> {
+    let queue = QueueSender {
+        state: state.clone(),
+        observer,
+        pane_locks,
+        home: home.clone(),
+        waiting: Arc::default(),
+    };
     tokio::spawn(async move {
         // 上次異常結束可能留下還新鮮的 lease;先收回，確定能送了才重新宣告。
         if let Some(direct) = &direct {
@@ -308,7 +317,7 @@ pub(crate) fn spawn(
                                 }
                                 // 每個 Pane 的常駐 terminal model(raychiutw/purrdr.host#202):補起新的、收掉關掉的。
                                 resident.reconcile(&reconciliation.panes, &reconciliation.targets);
-                                reconcile(&state, &observer, &mut attention, reconciliation, after_resubscribe, home.as_deref(), &work).await;
+                                reconcile(&state, &queue, &mut attention, reconciliation, after_resubscribe, home.as_deref(), &work);
                             }
                             sending = match &direct {
                                 Some(direct) => direct.refresh().await,
@@ -330,7 +339,7 @@ pub(crate) fn spawn(
                             // 沒有 hook 時由主機判讀畫面(raychiutw/purrdr.host#346);有 hook 的請求先到就不重複。
                             screen_requests.status_changed(&pane_id, status);
                             if previous == Some(AgentStatus::Working) && is_finished(status) {
-                                send_next(&state, &observer, &pane_id, home.as_deref(), &work).await;
+                                queue.send_next(&pane_id, &work);
                                 // 做完一輪才查用量(不定時查);另開 task,查詢慢不擋事件處理。
                                 if let Some(kind) = agent.as_deref().and_then(AgentKind::from_herdr) {
                                     let plan_usage = plan_usage.clone();
@@ -388,9 +397,9 @@ pub(crate) fn spawn(
 }
 
 /// 訂閱上後的對帳：重新訂閱空檔裡變成 blocked／done 的補推播，斷線期間做完的 Agent 照樣送出佇列。
-async fn reconcile(
+fn reconcile(
     state: &HerdrState,
-    observer: &AgentObserver,
+    queue: &QueueSender,
     attention: &mut AttentionDetector,
     reconciliation: Reconciliation,
     after_resubscribe: bool,
@@ -422,7 +431,7 @@ async fn reconcile(
         .map(|(pane_id, _)| pane_id)
         .collect();
     for pane_id in finished {
-        send_next(state, observer, pane_id, home, work).await;
+        queue.send_next(pane_id, work);
     }
 }
 
@@ -643,28 +652,67 @@ where
     saved.is_ok() && newly_paused
 }
 
-/// 送出佇列第一則：比對通過才送，送出後從佇列移除;session 不符時暫停並標記(並推播 `queue_paused`,raychiutw/purrdr.host#97);herdr 失敗時留著等下次。
-async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, home: Option<&Path>, work: &Work) {
-    let newly_paused = send_first(observer, pane_id, |item| async move {
-        match pane_guard::check(state, pane_id, Some(&item.expected_session), None).await {
-            Ok(()) => {}
-            Err(GuardFailure::Changed(_)) => return QueuedDelivery::SessionChanged,
-            Err(GuardFailure::Herdr { .. }) => return QueuedDelivery::NotSent,
+/// 替 herdr 的 Agent 送出佇列。
+#[derive(Clone)]
+struct QueueSender {
+    state: HerdrState,
+    observer: AgentObserver,
+    pane_locks: PaneLocks,
+    home: Option<PathBuf>,
+    /// 已經在排順位的 Pane:等的途中又做完一輪,仍然只送一則。
+    waiting: Arc<Mutex<HashSet<String>>>,
+}
+
+impl QueueSender {
+    /// 和 app 的寫入排同一個順位,輪到了才送:主機正在操作畫面(只停一個、切換設定)時送的字會被當成按鍵。
+    /// 另開 task,等的時候不卡住事件迴圈。
+    fn send_next(&self, pane_id: &str, work: &Work) {
+        if !self.waiting.lock().unwrap_or_else(PoisonError::into_inner).insert(pane_id.to_owned()) {
+            return;
         }
-        match state.client().request("agent.prompt", json!({"target": pane_id, "text": item.text})).await {
-            Ok(_) => QueuedDelivery::Sent,
-            Err(_) => QueuedDelivery::NotSent,
-        }
-    })
-    .await;
-    // 只在「由未暫停變成暫停」時推播:同一次暫停不重送，佇列恢復(移除、重排)後再暫停才會再送。
-    if newly_paused && let Some(home) = home {
-        // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
-        let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
-        let push_work = work.child(ChildKind::Push);
+        let mut turn = self.pane_locks.enqueue(pane_id);
+        let (sender, pane_id, sending) = (self.clone(), pane_id.to_owned(), work.child(ChildKind::QueuedPrompt));
         tokio::spawn(async move {
-            push(&state, &home, &pane_id, "queue_paused", None, false, None).await;
-            push_work.finish();
+            let had_to_wait = turn.wait().await;
+            sender.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&pane_id);
+            if !had_to_wait || sender.is_still_finished(&pane_id).await {
+                sender.send_now(&pane_id, &sending).await;
+            }
+            drop(turn);
+            sending.finish();
         });
+    }
+
+    /// 還在忙的等它下次做完再送。
+    async fn is_still_finished(&self, pane_id: &str) -> bool {
+        let snapshot = self.state.snapshot().await;
+        snapshot.is_ok_and(|snapshot| snapshot.agent(pane_id).and_then(|agent| agent.agent_status).is_some_and(is_finished))
+    }
+
+    /// 送出佇列第一則：比對通過才送，送出後從佇列移除;session 不符時暫停並標記(並推播 `queue_paused`,raychiutw/purrdr.host#97);herdr 失敗時留著等下次。
+    async fn send_now(&self, pane_id: &str, work: &Work) {
+        let state = &self.state;
+        let newly_paused = send_first(&self.observer, pane_id, |item| async move {
+            match pane_guard::check(state, pane_id, Some(&item.expected_session), None).await {
+                Ok(()) => {}
+                Err(GuardFailure::Changed(_)) => return QueuedDelivery::SessionChanged,
+                Err(GuardFailure::Herdr { .. }) => return QueuedDelivery::NotSent,
+            }
+            match state.client().request("agent.prompt", json!({"target": pane_id, "text": item.text})).await {
+                Ok(_) => QueuedDelivery::Sent,
+                Err(_) => QueuedDelivery::NotSent,
+            }
+        })
+        .await;
+        // 只在「由未暫停變成暫停」時推播:同一次暫停不重送，佇列恢復(移除、重排)後再暫停才會再送。
+        if newly_paused && let Some(home) = self.home.clone() {
+            // 推播要抓 snapshot 再等 HTTP,不能占著 Pane 的順位:與其他推播一樣 spawn 出去。
+            let (state, pane_id) = (self.state.clone(), pane_id.to_owned());
+            let push_work = work.child(ChildKind::Push);
+            tokio::spawn(async move {
+                push(&state, &home, &pane_id, "queue_paused", None, false, None).await;
+                push_work.finish();
+            });
+        }
     }
 }

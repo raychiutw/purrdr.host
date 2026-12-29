@@ -43,6 +43,7 @@ pub enum WorkKind {
     RequestedUsageNotification,
     ShellOutput,
     ShellTrack,
+    QueuedPrompt,
     ConnectionClosed,
     HerdrLine,
     SnapshotRequest,
@@ -78,6 +79,8 @@ pub enum ChildKind {
     UsageRound,
     /// 用量通知的背景送出(由用量查詢衍生的那一種)。
     UsageNotification,
+    /// 送出 Send When Done 佇列的一則,含排順位的等待。
+    QueuedPrompt,
 }
 
 /// 一次性的完成點(不佔進行中,只記次數)。
@@ -110,6 +113,7 @@ impl From<ChildKind> for WorkKind {
             ChildKind::Push => WorkKind::Push,
             ChildKind::UsageRound => WorkKind::UsageRound,
             ChildKind::UsageNotification => WorkKind::UsageNotification,
+            ChildKind::QueuedPrompt => WorkKind::QueuedPrompt,
         }
     }
 }
