@@ -162,6 +162,10 @@ pub enum Error {
     FileExists,
     /// 路徑不是資料夾。
     NotAFolder,
+    /// 不是 UTF-8 的文字檔;只能下載。
+    NotText,
+    /// 主機上的檔案或要存的內容超過 [`TEXT_LIMIT`](crate::TEXT_LIMIT);什麼都沒寫。
+    TextTooLarge,
     /// 不在允許的根目錄裡,就是根目錄本身,或要把資料夾放進它自己裡面。
     OutsideAllowedRoots,
     /// 主機沒有權限動這個項目,或裡面有主機保護的檔案。刪除資料夾時,裡面可能已經少了一部分。
@@ -235,6 +239,8 @@ impl Error {
             ErrorCode::FilesPermissionDenied => Error::FileAccessDenied,
             ErrorCode::FilesNotFile => Error::NotAFile,
             ErrorCode::FilesNotDirectory => Error::NotAFolder,
+            ErrorCode::FilesNotUtf8 => Error::NotText,
+            ErrorCode::FilesTooLarge => Error::FileTooLarge,
             ErrorCode::FilesUnsupported => Error::HostTooOld,
             _ => return None,
         })
@@ -430,6 +436,8 @@ impl std::fmt::Display for Error {
             Error::FileChanged => "This file changed while it was being read; open it again.",
             Error::FileExists => "Something with this name is already there, so it was left alone; use another name, or move the other one first.",
             Error::NotAFolder => "This path is a file, not a folder.",
+            Error::NotText => "This is not a text file, so it cannot be edited here; download it instead.",
+            Error::TextTooLarge => "This file or text is larger than 1 MB, which is the most that can be edited here; download the file, or make the text shorter.",
             Error::OutsideAllowedRoots => {
                 "This is outside the folders the host allows, is one of those folders itself, or would go inside itself, so nothing was done; run `purrdr file-roots` on the host to see or add folders."
             }

@@ -44,6 +44,7 @@ use crate::status_bar::{self, StatusBar};
 use crate::stop::{self, ForceStopOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
+use crate::text_files::{self, TextFile, TextSave, TextVersion};
 use crate::tool_output::{self, OutputPage};
 use crate::usage::{self, ContextUsage, PlanUsage};
 use crate::workflows::WorkflowUpdates;
@@ -546,6 +547,22 @@ impl Connection {
     /// 最多等十分鐘,不自動重送:[`Error::OutcomeUnknown`] 時重新讀取資料夾。
     pub async fn delete_files(&self, paths: &[String]) -> Result<Vec<ItemOutcome<()>>, Error> {
         file_management::delete(&self.host, paths).await
+    }
+
+    /// 讀允許的根目錄裡的 UTF-8 文字檔,最多 [`TEXT_LIMIT`](crate::TEXT_LIMIT)。
+    pub async fn read_text(&self, path: &str) -> Result<TextFile, Error> {
+        text_files::read(&self.host, path).await
+    }
+
+    /// 存回文字檔;主機上的檔案還是 `over` 這個版本才寫,不是就回現在的版本。整個寫好才換掉原來的。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 時重新讀取,看內容是哪一個。
+    pub async fn save_text(&self, path: &str, text: &str, over: &TextVersion) -> Result<TextSave, Error> {
+        text_files::save(&self.host, path, text, over).await
+    }
+
+    /// 存成新的文字檔,`path` 是完整路徑;那裡已經有東西時是 [`Error::FileExists`],不覆蓋。不自動重送,同 [`Connection::save_text`]。
+    pub async fn create_text(&self, path: &str, text: &str) -> Result<TextVersion, Error> {
+        text_files::create(&self.host, path, text).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
@@ -1585,6 +1602,38 @@ mod tests {
             assert_eq!(reason, if counts { Error::NotCounted } else { Error::OutcomeUnknown });
             nothing_was_sent(&connection, &mut host).await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn text_is_not_saved_twice_and_what_cannot_be_saved_is_not_sent() {
+        let (_relay, connection, mut host) = connected().await;
+        assert_eq!(connection.read_text("/a").await, Err(Error::HostTooOld));
+        assert_eq!(connection.create_text("/a", "x").await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (mut relay, connection, mut host) = connected_with("0.30.0", &["file_management"]).await;
+        let too_long = "a".repeat(crate::TEXT_LIMIT as usize + 1);
+        assert_eq!(connection.create_text("/a", &too_long).await, Err(Error::TextTooLarge));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let answering = async {
+            let asked = host.request().await;
+            host.reply(json!({"type": "files.text.read.result", "request_id": asked["request_id"], "path": "/a", "text": "x", "version": "v1", "size": 1}))
+                .await;
+        };
+        let (file, ()) = tokio::join!(connection.read_text("/a"), answering);
+        let version = file.unwrap().version;
+        let lost = async {
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["expected_version"]), (&json!("files.text.write"), &json!("v1")));
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.starts_over_at("0.30.0", &["file_management"]).await;
+            host
+        };
+        let (saved, mut host) = tokio::join!(connection.save_text("/a", "y", &version), lost);
+        assert_eq!(saved, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
     }
 
     #[tokio::test(start_paused = true)]

@@ -12,14 +12,14 @@ use crate::support::relay_host::{RelayHost, Way, within};
 use crate::support::test_files_directory;
 
 /// 主機允許的家目錄,與旁邊不在範圍裡的資料夾。
-struct Disk {
+pub(crate) struct Disk {
     _root: TempDir,
-    home: PathBuf,
-    outside: PathBuf,
+    pub(crate) home: PathBuf,
+    pub(crate) outside: PathBuf,
 }
 
 impl Disk {
-    fn with(files: &[&str]) -> Disk {
+    pub(crate) fn with(files: &[&str]) -> Disk {
         let root = tempfile::tempdir_in(test_files_directory()).unwrap();
         let canonical = std::fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned();
         let base = PathBuf::from(canonical.trim_start_matches(r"\\?\"));
@@ -38,7 +38,7 @@ impl Disk {
         disk
     }
 
-    async fn host(&self) -> RelayHost {
+    pub(crate) async fn host(&self) -> RelayHost {
         let transcripts = TranscriptEnvironment {
             home: Some(self.home.clone()),
             ..TranscriptEnvironment::default()
@@ -50,7 +50,7 @@ impl Disk {
         RelayHost::start_with(herdr_with(&[]).await, configure).await
     }
 
-    fn path(&self, name: &str) -> String {
+    pub(crate) fn path(&self, name: &str) -> String {
         text(&self.home.join(name))
     }
 
@@ -59,7 +59,7 @@ impl Disk {
     }
 }
 
-fn text(path: &Path) -> String {
+pub(crate) fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
