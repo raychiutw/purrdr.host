@@ -34,6 +34,8 @@ pub enum Capability {
     RenameTab,
     /// 關閉 Tab。
     CloseTab,
+    /// 替 Workspace 改名與關閉 Workspace。
+    ChangeWorkspaces,
     /// 新增 worktree。
     Worktrees,
     /// 判斷一個 Workspace 是不是 Git 專案。
@@ -74,6 +76,7 @@ impl Capability {
             Capability::NewChats => Sign::Since(0, 22, 0),
             Capability::RenameTab => Sign::Since(0, 13, 1),
             Capability::CloseTab => Sign::Since(0, 15, 0),
+            Capability::ChangeWorkspaces => Sign::Since(0, 6, 1),
             Capability::Worktrees => Sign::Since(0, 6, 1),
             Capability::GitProjects => Sign::Since(0, 7, 0),
             Capability::FolderSessions => Sign::Since(0, 7, 0),

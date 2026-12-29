@@ -1,15 +1,16 @@
-//! 主機上的 Workspace、Tab 與 Pane,包含沒有 Agent 的。
+//! 主機上的 Workspace、Tab 與 Pane,包含沒有 Agent 的;替 Workspace 改名與關閉。
 
 use std::collections::{BTreeSet, HashMap};
 
-use purrdr_protocol::{Agent, AgentSession, AgentsListResult, Layout, ServerMessage, ShellActivity};
+use purrdr_protocol::{Agent, AgentSession, AgentsListResult, ClientMessage, Layout, ServerMessage, ShellActivity, WorkspaceClose, WorkspaceRename};
 
 use crate::capability::Capability;
 use crate::chats::{self, Chat, ChatId, ChatStatus, TabId, printable};
 use crate::conversation::ConversationId;
 use crate::error::Error;
-use crate::host::{Feed, Follow, Host, Outlet};
+use crate::host::{Feed, Follow, Host, Outlet, REQUEST_TIMEOUT};
 use crate::layouts::{TabLayout, tab_layout};
+use crate::tabs::checked_name;
 
 /// 同一台主機上不會重複,可以存起來。Workspace 關掉後 herdr 可能把編號給別的 Workspace。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -161,6 +162,32 @@ fn pane_agent(name: Option<&str>, status: ChatStatus, session: Option<&AgentSess
         name: name.map(chats::agent_name).filter(|name| !name.is_empty()),
         status,
         conversation: session.map(ConversationId::of),
+    }
+}
+
+/// 主機實際使用的名稱;它沒說時是空的。
+pub(crate) async fn rename(host: &Host, workspace: &WorkspaceId, name: &str) -> Result<Option<String>, Error> {
+    host.may_write()?;
+    let (workspace_id, label) = (workspace.0.clone(), checked_name(name)?);
+    let rename = |request_id| {
+        ClientMessage::WorkspaceRename(WorkspaceRename {
+            request_id,
+            workspace_id,
+            label,
+        })
+    };
+    match host.change(Capability::ChangeWorkspaces, REQUEST_TIMEOUT, Error::WorkspaceGone, rename).await? {
+        ServerMessage::WorkspaceRenameResult(renamed) => Ok(renamed.label.map(|label| printable(&label)).filter(|label| !label.is_empty())),
+        _ => Err(Error::OutcomeUnknown),
+    }
+}
+
+pub(crate) async fn close(host: &Host, workspace: &WorkspaceId) -> Result<(), Error> {
+    let workspace_id = workspace.0.clone();
+    let close = |request_id| ClientMessage::WorkspaceClose(WorkspaceClose { request_id, workspace_id });
+    match host.change(Capability::ChangeWorkspaces, REQUEST_TIMEOUT, Error::WorkspaceGone, close).await? {
+        ServerMessage::WorkspaceCloseResult(_) => Ok(()),
+        _ => Err(Error::OutcomeUnknown),
     }
 }
 

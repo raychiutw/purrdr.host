@@ -155,6 +155,7 @@ mod relay_client_sessions;
 mod relay_client_ssh;
 mod relay_client_tabs;
 mod relay_client_this_computer;
+mod relay_client_workspaces;
 mod relay_client_worktrees;
 mod relay_handshake;
 mod relay_management;

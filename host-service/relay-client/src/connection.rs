@@ -216,6 +216,18 @@ impl Connection {
         tabs::close(&self.host, tab).await
     }
 
+    /// 替 Workspace 改名,回傳主機實際使用的名稱;主機沒說時是空的,以重新讀到的為準。[`Error::WorkspaceGone`] 是已經不在了。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 時重新讀取 [`Connection::workspaces`] 看名稱。
+    pub async fn rename_workspace(&self, workspace: &WorkspaceId, name: &str) -> Result<Option<String>, Error> {
+        workspaces::rename(&self.host, workspace, name).await
+    }
+
+    /// 關閉整個 Workspace,裡面的 Tab、Pane、Agent 與程式都會停止。關之前以 [`Connection::workspaces`] 確認會停掉什麼。
+    /// 同一個 repo 的其他 worktree 還開著是 [`Error::WorktreesOpen`],已經不在了是 [`Error::WorkspaceGone`]。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,還在才再關。
+    pub async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), Error> {
+        workspaces::close(&self.host, workspace).await
+    }
+
     /// 開啟對話並持續接收新內容。
     pub fn conversation(&self, id: &ConversationId) -> Conversation {
         Conversation::start(self.host.clone(), id.clone())
@@ -851,6 +863,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn workspaces_are_not_changed_on_a_host_that_cannot() {
+        let workspace = WorkspaceId::from("w".to_owned());
+        let (_relay, connection, mut host) = connected_to("0.6.0").await;
+        assert_eq!(connection.rename_workspace(&workspace, "帳本").await, Err(Error::HostTooOld));
+        assert_eq!(connection.close_workspace(&workspace).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.6.1").await;
+        let renaming = tokio::spawn(async move { connection.rename_workspace(&workspace, "帳本").await });
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "workspace.rename");
+        host.reply(json!({"type": "workspace.rename.result", "request_id": asked["request_id"]})).await;
+        assert_eq!(renaming.await.unwrap(), Ok(None), "主機沒說用了什麼名稱");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn only_an_agent_in_a_pane_on_a_host_that_checks_the_session_is_force_stopped() {
         let (_relay, connection, mut host) = connected_to("0.6.9").await;
         let listing = list(&connection);
@@ -1035,11 +1063,13 @@ mod tests {
         let launch = AgentLaunch::new(&created, &AgentKind::from("claude".to_owned())).unwrap();
         let (tab, workspace) = (TabId::from("t".to_owned()), WorkspaceId::from("w".to_owned()));
         for (state, reason) in [("not_running", Error::HerdrStopped), ("not_installed", Error::HerdrMissing)] {
-            let changes: [(&str, BoxFuture<'_, Option<Error>>); 6] = [
+            let changes: [(&str, BoxFuture<'_, Option<Error>>); 8] = [
                 ("workspace.create", connection.create_workspace("/a", None).map(Result::err).boxed()),
                 ("tab.create", connection.create_tab(&workspace, None).map(Result::err).boxed()),
                 ("tab.rename", connection.rename_tab(&tab, "帳本").map(Result::err).boxed()),
                 ("tab.close", connection.close_tab(&tab).map(Result::err).boxed()),
+                ("workspace.rename", connection.rename_workspace(&workspace, "帳本").map(Result::err).boxed()),
+                ("workspace.close", connection.close_workspace(&workspace).map(Result::err).boxed()),
                 (
                     "worktree.create",
                     connection

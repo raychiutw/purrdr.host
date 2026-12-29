@@ -11,11 +11,13 @@ use crate::relay_client_new_chat::{created_tab, created_workspace, existing, new
 use crate::relay_client_operations::herdr_for_stopping;
 
 /// 每一種改變送到 herdr 的 method。
-const CHANGES: [&str; 8] = [
+const CHANGES: [&str; 10] = [
     "workspace.create",
     "tab.create",
     "tab.rename",
     "tab.close",
+    "workspace.rename",
+    "workspace.close",
     "worktree.create",
     "agent.start",
     "agent.prompt",
@@ -30,6 +32,8 @@ async fn herdr() -> FakeHerdr {
     herdr.set_reply("tab.create", created_tab());
     herdr.set_reply("tab.rename", json!({"id": "", "result": {"type": "ok"}}));
     herdr.set_reply("tab.close", json!({"id": "", "result": {"type": "ok"}}));
+    herdr.set_reply("workspace.rename", json!({"id": "", "result": {"type": "ok"}}));
+    herdr.set_reply("workspace.close", json!({"id": "", "result": {"type": "ok"}}));
     herdr.set_reply("agent.start", recorded("agent.start.ndjson"));
     herdr.set_reply("agent.get", recorded("agent.get.ready.ndjson"));
     let mut prompted = recorded("agent.prompt.ndjson");
@@ -75,6 +79,8 @@ impl Prepared {
             ("tab.create", within(connection.create_tab(&existing(), None)).await.err()),
             ("tab.rename", within(connection.rename_tab(&tab, "帳本")).await.err()),
             ("tab.close", within(connection.close_tab(&tab)).await.err()),
+            ("workspace.rename", within(connection.rename_workspace(&existing(), "帳本")).await.err()),
+            ("workspace.close", within(connection.close_workspace(&existing())).await.err()),
             (
                 "worktree.create",
                 within(connection.create_worktree(&existing(), "feature")).await.err().map(|error| error.reason),
