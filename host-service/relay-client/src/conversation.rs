@@ -14,18 +14,59 @@ use crate::message::{Message, messages};
 /// 一頁最多幾則訊息。
 const PAGE: i64 = 200;
 
-/// 一個對話;內容不透明,只用來開啟它與比對是不是同一個。
+/// 一個對話;內容不透明,只用來開啟它與比對是不是同一個。[`OtherChat`](crate::OtherChat) 的只在拿到它的那條連線有效。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ConversationId {
-    pub(crate) kind: String,
-    pub(crate) value: String,
+pub struct ConversationId(Identity);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Identity {
+    Session {
+        kind: String,
+        value: String,
+    },
+    /// 主機給這條連線的參照,不解讀。
+    Reference(String),
 }
 
 impl ConversationId {
     pub(crate) fn of(session: &AgentSession) -> Self {
-        ConversationId {
+        ConversationId(Identity::Session {
             kind: session.kind.clone(),
             value: session.value.clone(),
+        })
+    }
+
+    pub(crate) fn of_reference(reference: String) -> Self {
+        ConversationId(Identity::Reference(reference))
+    }
+
+    /// Agent 的 session;其他來源的沒有。
+    pub(crate) fn session(&self) -> Option<&str> {
+        match &self.0 {
+            Identity::Session { value, .. } => Some(value),
+            Identity::Reference(_) => None,
+        }
+    }
+}
+
+/// 要讀的對話在主機上是哪一個。
+pub(crate) enum Located {
+    Path(String),
+    Reference(String),
+}
+
+impl Located {
+    fn path(&self) -> Option<String> {
+        match self {
+            Located::Path(path) => Some(path.clone()),
+            Located::Reference(_) => None,
+        }
+    }
+
+    fn reference(&self) -> Option<String> {
+        match self {
+            Located::Path(_) => None,
+            Located::Reference(reference) => Some(reference.clone()),
         }
     }
 }
@@ -88,8 +129,8 @@ impl Follow for Reader {
 
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
         host.require(Capability::Conversations)?;
-        let path = locate(host, &self.id).await?;
-        let (page, ended, mut updates) = self.open(host, &path).await?;
+        let place = locate(host, &self.id).await?;
+        let (page, ended, mut updates) = self.open(host, &place).await?;
         self.show(page, outlet).await;
         if outlet.is_in_trouble() {
             outlet.publish(ConversationChange::Newer(Vec::new())).await;
@@ -99,7 +140,7 @@ impl Follow for Reader {
         }
         loop {
             if self.loads_older {
-                if !self.show_older(host, &path, outlet).await? {
+                if !self.show_older(host, &place, outlet).await? {
                     return Ok(());
                 }
                 self.loads_older = false;
@@ -121,11 +162,14 @@ impl Follow for Reader {
     }
 }
 
-/// 主機上這個對話的紀錄在哪裡;要讀它之前,每條連線都得先問過一次。
-pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<String, Error> {
-    let session = SessionReference {
-        kind: id.kind.clone(),
-        value: id.value.clone(),
+/// 要讀 herdr 的對話之前,每條連線都得先問過一次紀錄在哪裡。
+pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<Located, Error> {
+    let session = match &id.0 {
+        Identity::Session { kind, value } => SessionReference {
+            kind: kind.clone(),
+            value: value.clone(),
+        },
+        Identity::Reference(reference) => return Ok(Located::Reference(reference.clone())),
     };
     let locate = |request_id| {
         ClientMessage::TranscriptLocate(TranscriptLocate {
@@ -135,20 +179,20 @@ pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<String, E
         })
     };
     match host.request(locate).await? {
-        ServerMessage::TranscriptLocateResult(located) => Ok(located.path),
+        ServerMessage::TranscriptLocateResult(located) => Ok(Located::Path(located.path)),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::ConnectionFailed),
     }
 }
 
 impl Reader {
-    async fn open(&self, host: &Host, path: &str) -> Result<(ConversationPage, Option<TranscriptStreamEnd>, Stream), Error> {
+    async fn open(&self, host: &Host, place: &Located) -> Result<(ConversationPage, Option<TranscriptStreamEnd>, Stream), Error> {
         let open = |request_id, stream_id| {
             ClientMessage::ConversationOpen(ConversationOpen {
                 request_id,
                 stream_id,
-                path: Some(path.to_owned()),
-                conversation: None,
+                path: place.path(),
+                conversation: place.reference(),
                 limit: PAGE,
                 max_bytes: None,
                 cursor: self.cursor.clone(),
@@ -178,13 +222,13 @@ impl Reader {
     }
 
     /// 往前讀一頁;主機不再接受游標時回 `false`,要重新開啟。
-    async fn show_older(&mut self, host: &Host, path: &str, outlet: &mut Outlet<ConversationChange>) -> Result<bool, Error> {
+    async fn show_older(&mut self, host: &Host, place: &Located, outlet: &mut Outlet<ConversationChange>) -> Result<bool, Error> {
         let Some(cursor) = self.older_cursor.clone() else { return Ok(true) };
         let older = |request_id| {
             ClientMessage::ConversationOlder(ConversationOlder {
                 request_id,
-                path: Some(path.to_owned()),
-                conversation: None,
+                path: place.path(),
+                conversation: place.reference(),
                 cursor,
                 limit: PAGE,
                 max_bytes: None,

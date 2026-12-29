@@ -46,7 +46,7 @@ impl OutgoingMessage {
         Ok(OutgoingMessage {
             pane: chat.id.0.clone(),
             text: text.into(),
-            expected_session: chat.conversation.as_ref().map(|conversation| conversation.value.clone()),
+            expected_session: chat.conversation.as_ref().and_then(|conversation| conversation.session().map(str::to_owned)),
             key: new_key()?,
             is_first: false,
         })

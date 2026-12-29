@@ -147,5 +147,5 @@ fn keys(chat: &Chat, key: &str, session: Option<String>) -> impl FnOnce(String) 
 }
 
 fn expected_session(chat: &Chat) -> Option<String> {
-    chat.conversation.as_ref().map(|conversation| conversation.value.clone())
+    chat.conversation.as_ref().and_then(|conversation| conversation.session().map(str::to_owned))
 }

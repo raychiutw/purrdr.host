@@ -201,6 +201,8 @@ impl ResumableSession {
 pub(crate) struct Route {
     pub(crate) connector: Arc<dyn Connector>,
     pub(crate) credentials: Credentials,
+    /// 要 herdr 以外來源的聊天。
+    pub(crate) other_sources: bool,
 }
 
 impl Route {
@@ -212,7 +214,7 @@ impl Route {
             Access::Direct(place) => {
                 let wire = self.connector.open(place.clone(), self.credentials.device_token.clone()).await?;
                 let mut link = Link::new(Line::Direct(DirectWire(wire)), false);
-                link.greet().await?;
+                link.greet(self.other_sources).await?;
                 Ok(link)
             }
         }
@@ -236,7 +238,7 @@ impl Route {
                 ..ResumableSession::new()?
             };
             let mut link = Link::new(Line::resumable(host, session, VecDeque::new()), false);
-            link.greet().await?;
+            link.greet(self.other_sources).await?;
             return Ok(link);
         }
         let missing = kept.as_mut().and_then(|session| session.missing_after(reply.last_received_seq));
@@ -383,14 +385,14 @@ impl Link {
         }
     }
 
-    async fn greet(&mut self) -> Result<(), Loss> {
+    async fn greet(&mut self, other_sources: bool) -> Result<(), Loss> {
         let hello = ClientMessage::Hello(Hello {
             request_id: HELLO_ID.to_string(),
             protocol_version: PROTOCOL_VERSION,
             app_version: Some(UNDERSTOOD_ERRORS.to_owned()),
             challenge: None,
             accepts_herdr_state: Some(true),
-            accepts_agent_sources: None,
+            accepts_agent_sources: other_sources.then_some(true),
             device_name: None,
         });
         self.send(serde_json::to_string(&hello).map_err(|_| Loss::DROPPED)?).await?;

@@ -22,6 +22,7 @@ use crate::folders::{self, FolderListing};
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
+use crate::other_sources::{self, OtherChatUpdates, OtherChats};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
@@ -59,8 +60,7 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Connection {
-    pub(crate) async fn open(connector: Arc<dyn Connector>, credentials: Credentials) -> Result<Self, Error> {
-        let route = Route { connector, credentials };
+    pub(crate) async fn open(route: Route) -> Result<Self, Error> {
         let link = timeout(CONNECT_TIMEOUT, route.link(&mut None)).await.map_err(|_| Error::ConnectionFailed)??;
         Ok(Connection::over(route, link))
     }
@@ -129,6 +129,17 @@ impl Connection {
     /// 持續跟著聊天列表;斷線接回或重新連上後補上最新的。
     pub fn watch_chats(&self) -> ChatUpdates {
         ChatUpdates::start(self.host.clone())
+    }
+
+    /// 主機上 herdr 以外的工具裡的聊天,與那些工具能不能用。讀不讀得到 herdr 都不影響;herdr 的聊天仍看 [`Connection::chats`]。
+    /// 只有以 [`Client::including_other_sources`](crate::Client::including_other_sources) 連上的才有,其他的一律是 [`Error::HostTooOld`]。
+    pub async fn other_chats(&self) -> Result<OtherChats, Error> {
+        other_sources::list(&self.host).await
+    }
+
+    /// 持續跟著 [`Connection::other_chats`];斷線接回或重新連上後補上最新的。
+    pub fn watch_other_chats(&self) -> OtherChatUpdates {
+        OtherChatUpdates::start(self.host.clone())
     }
 
     /// 主機上現在的 Workspace,連同它們的 Tab 與 Pane,包含沒有 Agent 的。
@@ -229,7 +240,7 @@ impl Connection {
         workspaces::close(&self.host, workspace).await
     }
 
-    /// 開啟對話並持續接收新內容。
+    /// 開啟對話並持續接收新內容。[`OtherChat`](crate::OtherChat) 的對話在重新連線後失效,之後一直是 [`Error::ConversationUnavailable`],要以列表上新的重新開啟。
     pub fn conversation(&self, id: &ConversationId) -> Conversation {
         Conversation::start(self.host.clone(), id.clone())
     }
@@ -861,6 +872,49 @@ mod tests {
 
         let (_relay, connection, _host) = connected_to("0.15.0").await;
         assert!(connection.supports(Capability::CloseTab));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn other_sources_are_only_asked_of_a_host_that_lists_them() {
+        let (_relay, connection, mut host) = connected().await;
+        assert_eq!(connection.other_chats().await, Err(Error::HostTooOld));
+        assert_eq!(connection.watch_other_chats().next().await, Some(Err(Error::HostTooOld)));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_this_version_does_not_know_about_a_source_is_left_out() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", &["agent_sources"]).await;
+        let answering = async {
+            let asked = host.request().await;
+            let mut listed = agents(&asked, "later");
+            listed["agent_sources"] = json!([{"id": "later-tool", "name": "Later", "state": "later"}]);
+            let mut elsewhere = listed["agents"][0].clone();
+            elsewhere["source"] = json!("later-tool");
+            elsewhere["capabilities"] = json!(["later", "stop"]);
+            listed["agents"].as_array_mut().unwrap().push(elsewhere);
+            host.reply(listed).await;
+        };
+        let (listed, ()) = tokio::join!(connection.other_chats(), answering);
+        let listed = listed.unwrap();
+        assert_eq!(listed.sources[0].state, crate::SourceState::Unknown);
+        assert_eq!(listed.chats.len(), 1, "herdr 的不在裡面");
+        let chat = &listed.chats[0];
+        assert_eq!((chat.status, chat.source_name.as_str()), (ChatStatus::Unknown, "later-tool"));
+        assert_eq!((chat.abilities.as_slice(), &chat.conversation), ([crate::Ability::Stop].as_slice(), &None));
+
+        for (code, expected) in [
+            ("herdr_unavailable", Ok(crate::OtherChats::default())),
+            ("internal_error", Err(Error::HostBusy)),
+        ] {
+            let answering = async {
+                let asked = host.request().await;
+                host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": code, "herdr_state": "not_running", "message": ""}))
+                    .await;
+            };
+            let (listed, ()) = tokio::join!(connection.other_chats(), answering);
+            assert_eq!(listed, expected, "沒有設定其他來源時,讀不到 herdr 的錯誤和它們無關");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -2130,10 +2184,8 @@ mod tests {
     }
 
     fn conversation(connection: &Connection) -> Conversation {
-        connection.conversation(&ConversationId {
-            kind: "id".to_owned(),
-            value: "s".to_owned(),
-        })
+        let session = json!({"source": "herdr:claude", "agent": "claude", "kind": "id", "value": "s"});
+        connection.conversation(&ConversationId::of(&serde_json::from_value(session).unwrap()))
     }
 
     #[tokio::test(start_paused = true)]

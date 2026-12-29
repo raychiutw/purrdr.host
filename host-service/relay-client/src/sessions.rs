@@ -66,7 +66,12 @@ impl PastSession {
     pub fn is_open_in(&self, workspaces: &[Workspace]) -> bool {
         let tabs = workspaces.iter().flat_map(|workspace| &workspace.tabs);
         let mut agents = tabs.flat_map(|tab| &tab.panes).filter_map(|pane| pane.agent.as_ref());
-        agents.any(|agent| agent.conversation.as_ref().is_some_and(|conversation| conversation.value == self.id.0))
+        agents.any(|agent| {
+            agent
+                .conversation
+                .as_ref()
+                .is_some_and(|conversation| conversation.session() == Some(&self.id.0))
+        })
     }
 }
 

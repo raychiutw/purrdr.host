@@ -146,23 +146,33 @@ impl RelayHost {
 
     /// 加入並連上。
     pub async fn connect(&self, way: Way) -> Connection {
+        self.connect_with(way, |client| client).await
+    }
+
+    /// 同 [`RelayHost::connect`],也要 herdr 以外來源的聊天。
+    pub async fn connect_including_other_sources(&self, way: Way) -> Connection {
+        self.connect_with(way, Client::including_other_sources).await
+    }
+
+    async fn connect_with(&self, way: Way, prepared: impl FnOnce(Client) -> Client) -> Connection {
         match way {
             Way::Relay => {
                 let credentials = self.pair(&[]).await;
-                within(self.client.connect(&credentials)).await.unwrap()
+                let client = prepared(Client::with_connector(Arc::new(self.relay.clone())));
+                within(client.connect(&credentials)).await.unwrap()
             }
             Way::Https => {
                 let credentials = self.pair_over_https(&[]).await;
-                within(self.client_over_https().connect(&credentials)).await.unwrap()
+                within(prepared(self.client_over_https()).connect(&credentials)).await.unwrap()
             }
             Way::ThisComputer => {
-                let client = self.client_on_this_computer();
+                let client = prepared(self.client_on_this_computer());
                 let credentials = within(client.join_this_computer("Laptop")).await.unwrap();
                 within(client.connect(&credentials)).await.unwrap()
             }
             #[cfg(unix)]
             Way::Ssh => {
-                let client = self.client_over_ssh();
+                let client = prepared(self.client_over_ssh());
                 let destination = SshDestination::parse("me@studio").unwrap();
                 match within(client.join_ssh(&destination, "Laptop")).await.unwrap() {
                     SshJoin::Joined(credentials) => within(client.connect(&credentials)).await.unwrap(),

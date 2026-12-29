@@ -126,6 +126,8 @@ pub enum Error {
     HerdrTooOld,
     /// 這個聊天不在 herdr 的 Pane 裡,不能這樣做;什麼都沒做。
     ActionUnsupported,
+    /// 這個聊天所在的工具現在不能用:沒有啟動、要重新連接,或版本不支援。
+    SourceUnavailable,
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
@@ -165,6 +167,7 @@ impl Error {
             | ErrorCode::TranscriptCompressed
             | ErrorCode::TranscriptTooLarge => Error::ConversationUnavailable,
             ErrorCode::InternalError => Error::HostBusy,
+            ErrorCode::AgentSourceUnavailable => Error::SourceUnavailable,
             _ => Error::ConnectionFailed,
         }
     }
@@ -326,6 +329,7 @@ impl std::fmt::Display for Error {
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::ActionUnsupported => "This chat does not run in herdr, so nothing was done; do this in the app it runs in.",
+            Error::SourceUnavailable => "The app this chat runs in is not available on the host right now; open it there, or connect it to Purrdr again, then try again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The host did not confirm the change, so it may or may not have happened; check on the host before trying again."

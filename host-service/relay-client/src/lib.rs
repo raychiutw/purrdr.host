@@ -22,6 +22,7 @@ mod launch_options;
 mod layouts;
 mod message;
 mod new_chat;
+mod other_sources;
 mod pairing;
 mod previews;
 mod requests;
@@ -60,6 +61,7 @@ pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMod
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
 pub use message::{FileAction, Message, Part, Role};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
+pub use other_sources::{Ability, ChatSource, OtherChat, OtherChatUpdates, OtherChats, SourceId, SourceState};
 pub use pairing::{Pairing, Stage};
 pub use requests::{
     AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Completeness, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question,
@@ -95,7 +97,11 @@ struct Unclaimed {
 impl Unclaimed {
     fn new(connector: Arc<dyn connector::Connector>, credentials: Credentials) -> Self {
         Unclaimed {
-            route: Some(resume::Route { connector, credentials }),
+            route: Some(resume::Route {
+                connector,
+                credentials,
+                other_sources: false,
+            }),
             runtime: Handle::current(),
         }
     }
@@ -115,6 +121,7 @@ impl Drop for Unclaimed {
 
 pub struct Client {
     connector: Arc<dyn connector::Connector>,
+    other_sources: bool,
 }
 
 impl Default for Client {
@@ -141,12 +148,21 @@ impl Client {
     fn over(installation: Option<HostInstallation>, ssh: Option<SshSettings>) -> Self {
         Client {
             connector: Arc::new(connector::WebSocketConnector::new(installation, ssh)),
+            other_sources: false,
         }
+    }
+
+    /// 之後的連線也要 herdr 以外來源的聊天:[`Connection::other_chats`] 與它們等著的核准與提問。沒有要求的連線看不到,其他內容不變。
+    pub fn including_other_sources(self) -> Self {
+        Client { other_sources: true, ..self }
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_connector(connector: Arc<dyn connector::Connector>) -> Self {
-        Client { connector }
+        Client {
+            connector,
+            other_sources: false,
+        }
     }
 
     /// 以主機 `purrdr pair` 的配對連結開始配對;連結格式不對立刻回錯誤,其餘結果由 [`Pairing::next`] 依序回報。
@@ -222,15 +238,19 @@ impl Client {
 
     /// 以加入時拿到的憑證連上主機;放掉回傳的 future 就取消。第一次連不上直接回錯誤,連上之後斷線才會自動恢復。
     pub async fn connect(&self, credentials: &Credentials) -> Result<Connection, Error> {
-        Connection::open(self.connector.clone(), credentials.clone()).await
+        Connection::open(self.route(credentials)).await
     }
 
     /// 沒有連線時移除這台裝置;同 [`Connection::revoke`],期限內連不上會再試。
     pub async fn revoke(&self, credentials: &Credentials) -> Result<(), Error> {
-        let route = resume::Route {
+        connection::revoke(self.route(credentials), Arc::default()).await
+    }
+
+    fn route(&self, credentials: &Credentials) -> resume::Route {
+        resume::Route {
             connector: self.connector.clone(),
             credentials: credentials.clone(),
-        };
-        connection::revoke(route, Arc::default()).await
+            other_sources: self.other_sources,
+        }
     }
 }

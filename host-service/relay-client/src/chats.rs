@@ -11,7 +11,7 @@ use crate::host::{Feed, Follow, Host, Outlet, Stream};
 use crate::previews::Previews;
 use crate::workspaces::PaneId;
 
-/// 對一筆聊天做事時用的識別:它的 Agent 現在在哪個 Pane。同一台主機上不會重複。
+/// 對一筆聊天做事時用的識別:它的 Agent 現在在哪個 Pane;[`OtherChat`](crate::OtherChat) 的不是 Pane。同一台主機上不會重複。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChatId(pub(crate) String);
 
@@ -105,7 +105,7 @@ pub(crate) fn chats(result: AgentsListResult) -> Vec<Chat> {
     result
         .agents
         .iter()
-        .filter(|agent| listed.insert(agent.tab_id.as_str()))
+        .filter(|agent| agent.source.is_none() && listed.insert(agent.tab_id.as_str()))
         .map(|agent| {
             let tab = tabs.iter().find(|tab| tab.tab_id == agent.tab_id);
             let workspace = result.workspaces.iter().find(|workspace| workspace.workspace_id == agent.workspace_id);
@@ -176,7 +176,8 @@ impl Watch {
     /// 讀一次列表;回有 Agent 的 Pane。
     async fn read(&mut self, host: &Host, outlet: &mut Outlet<Vec<Chat>>) -> Result<BTreeSet<String>, Error> {
         let listed = list(host).await?;
-        let panes = listed.agents.iter().map(|agent| agent.pane_id.clone()).collect();
+        let in_herdr = listed.agents.iter().filter(|agent| agent.source.is_none());
+        let panes = in_herdr.map(|agent| agent.pane_id.clone()).collect();
         self.chats = chats(listed);
         self.previews.notice(&self.chats);
         self.show(outlet).await;
@@ -230,9 +231,13 @@ impl Follow for Watch {
     }
 }
 
-/// 沒有安裝 herdr 的主機可能回空的列表並附 `herdr_state`,那不是沒有聊天,是讀不到。
+pub(crate) async fn ask(host: &Host) -> Result<ServerMessage, Error> {
+    host.request(|request_id| ClientMessage::AgentsList(AgentsList { request_id })).await
+}
+
+/// 要求了其他來源的連線,`agents` 也有它們的(帶 `source`)。讀不到 herdr 時主機可能回沒有 herdr 內容的列表並附 `herdr_state`,那不是沒有聊天,是讀不到。
 pub(crate) async fn list(host: &Host) -> Result<AgentsListResult, Error> {
-    match host.request(|request_id| ClientMessage::AgentsList(AgentsList { request_id })).await? {
+    match ask(host).await? {
         ServerMessage::AgentsListResult(result) if result.herdr_state.is_some() => Err(Error::of_herdr(result.herdr_state)),
         ServerMessage::AgentsListResult(result) => Ok(result),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),

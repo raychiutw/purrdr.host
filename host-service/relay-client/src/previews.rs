@@ -10,7 +10,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::capability::Capability;
 use crate::chats::{Chat, ChatStatus, LastMessage, printable};
-use crate::conversation::{self, ConversationId};
+use crate::conversation::{self, ConversationId, Located};
 use crate::error::Error;
 use crate::host::Host;
 
@@ -221,7 +221,11 @@ async fn read(host: Host, wanted: Vec<Wanted>) -> Reading {
             async move {
                 let path = match &wanted.path {
                     Some(path) => Ok(path.clone()),
-                    None => conversation::locate(host, &wanted.conversation).await,
+                    None => match conversation::locate(host, &wanted.conversation).await {
+                        Ok(Located::Path(path)) => Ok(path),
+                        Ok(Located::Reference(_)) => Err(Error::ConversationUnavailable),
+                        Err(error) => Err(error),
+                    },
                 };
                 (wanted, path)
             }

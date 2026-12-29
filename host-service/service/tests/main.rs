@@ -148,6 +148,7 @@ mod relay_client_launch_options;
 mod relay_client_layouts;
 mod relay_client_new_chat;
 mod relay_client_operations;
+mod relay_client_other_sources;
 mod relay_client_reached_herdr;
 mod relay_client_requests;
 mod relay_client_sessions;
