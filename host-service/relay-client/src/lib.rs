@@ -2,6 +2,7 @@
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
 mod ades;
+mod agent_activation;
 mod agent_names;
 mod attachments;
 mod capability;
@@ -62,6 +63,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 pub use ades::{Ade, AdeState};
+pub use agent_activation::{ActivationItem, ActivationItemKind, ActivationItemState, ActivationProblem, AgentActivation};
 pub use attachments::Attachment;
 pub use capability::Capability;
 pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};

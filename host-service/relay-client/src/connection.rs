@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::ades::{self, Ade};
+use crate::agent_activation::{self, AgentActivation};
 use crate::attachments::{self, Attachment};
 use crate::capability::{Capability, Greeting};
 use crate::changes::{self, Changes, Diffs, FileDiff};
@@ -326,6 +327,22 @@ impl Connection {
     /// 讀取查詢到的檔案的內容,每讀完一塊以已經讀了幾 bytes 呼叫 `progress`。查詢之後檔案被改過就是 [`Error::FileChanged`],不會拼出兩個版本。可以取消。
     pub async fn read_file(&self, file: &HostFile, progress: impl FnMut(u64)) -> Result<Vec<u8>, Error> {
         files::read(&self.host, file, progress).await
+    }
+
+    /// 每種 Agent 在主機上啟用了沒有,照主機的順序。
+    pub async fn agent_activations(&self) -> Result<Vec<AgentActivation>, Error> {
+        agent_activation::read(&self.host).await
+    }
+
+    /// 這台裝置啟用一種 Agent;這個動作就是同意主機安裝它需要的設定。已經啟用但有一項沒裝成時,再啟用一次會補裝。
+    /// 回主機做完之後每一種的狀態;有一項沒裝成也是 `Ok`,看 [`AgentActivation::items`]。主機不認得這種 Agent 是 [`Error::HostTooOld`]。
+    pub async fn enable_agent(&self, kind: &AgentKind) -> Result<Vec<AgentActivation>, Error> {
+        agent_activation::turn(&self.host, kind, true).await
+    }
+
+    /// 這台裝置停用一種 Agent。沒有別的裝置啟用時,主機才還原它加的設定。
+    pub async fn disable_agent(&self, kind: &AgentKind) -> Result<Vec<AgentActivation>, Error> {
+        agent_activation::turn(&self.host, kind, false).await
     }
 
     /// 聊天目前的 You Should Know 註記。主機上的 Claude Code 沒有裝外掛、外掛沒有資料、聊天還不知道是哪個對話,或沒有註記時都是 `None`。
@@ -692,6 +709,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::agent_activation::{ActivationItemKind, ActivationItemState, ActivationProblem};
     use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, Credentials, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
@@ -1342,6 +1360,49 @@ mod tests {
         assert_eq!(usage.limits.len(), 1, "不認得的週期不猜");
         assert_eq!((usage.limits[0].period, usage.limits[0].used_percentage), (crate::UsagePeriod::Month, 2.5));
         assert_eq!(usage.account, None, "沒有 email 認不出是誰的方案");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_whose_answer_was_lost_is_not_enabled_again_and_an_old_host_is_not_asked() {
+        let kind = AgentKind::from("claude".to_owned());
+        let (_relay, connection, mut host) = connected().await;
+        assert_eq!(connection.agent_activations().await, Err(Error::HostTooOld));
+        assert_eq!(connection.enable_agent(&kind).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_activation"]).await;
+        let interrupted = async {
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["agent"]), (&json!("agent_activation.enable"), &json!("claude")));
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "request_interrupted", "message": "x"}))
+                .await;
+        };
+        let (turned, ()) = tokio::join!(connection.enable_agent(&kind), interrupted);
+        assert_eq!(turned, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_activation_from_a_newer_host_is_not_a_failure() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_activation"]).await;
+        let answering = async {
+            let asked = host.request().await;
+            let items = json!([{"item": "later", "state": "later"}, {"item": "claude_hook", "state": "failed", "reason": "claude_later"}]);
+            let agents = json!([{"agent": "claude", "enabled": false, "device_count": 2, "items": items, "restart_required": false}]);
+            host.reply(json!({"type": "agent_activation.status.result", "request_id": asked["request_id"], "agents": agents}))
+                .await;
+        };
+        let (read, ()) = tokio::join!(connection.agent_activations(), answering);
+        let activation = read.unwrap().remove(0);
+        assert_eq!(activation.other_devices, 2);
+        let states: Vec<_> = activation.items.iter().map(|item| (item.kind, item.state)).collect();
+        assert_eq!(
+            states,
+            [
+                (ActivationItemKind::Unrecognized, ActivationItemState::Unrecognized),
+                (ActivationItemKind::ClaudeHook, ActivationItemState::Failed(ActivationProblem::Other)),
+            ]
+        );
     }
 
     /// 回一份有這則註記的檔案。

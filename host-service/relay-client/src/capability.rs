@@ -84,6 +84,8 @@ pub enum Capability {
     Notes,
     /// 展開註記的說明與關閉註記。
     NoteActions,
+    /// 查看、啟用與停用 Agent。
+    AgentActivation,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -135,6 +137,7 @@ impl Capability {
             Capability::Files => Sign::Since(0, 4, 0),
             Capability::Notes => Sign::Since(0, 22, 0),
             Capability::NoteActions => Sign::Feature("you_should_know_actions"),
+            Capability::AgentActivation => Sign::Feature("agent_activation"),
         }
     }
 }
