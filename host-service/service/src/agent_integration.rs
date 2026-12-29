@@ -413,6 +413,11 @@ impl AgentIntegration {
         find(self.query(&journal).await?, agent)
     }
 
+    /// 安裝紀錄裡有沒有這種 Agent;讀不到紀錄當作有。
+    pub(crate) fn has_record(&self, agent: &str) -> bool {
+        self.read_journal().map_or(true, |journal| journal.entry(agent).is_some())
+    }
+
     pub(crate) async fn restore(&self, agent: &str) -> Result<(bool, Option<AgentIntegrationRestoreSkipped>, IntegrationView), Failure> {
         let kind = Self::agent_kind(agent)?;
         self.home()?;

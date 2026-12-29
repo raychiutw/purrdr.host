@@ -775,6 +775,23 @@ mod push {
         );
     }
 
+    #[tokio::test]
+    async fn an_approver_is_notified_from_a_host_without_herdr() {
+        let home = tempfile::tempdir().unwrap();
+        let recorder = Recorder::default();
+        let service = start_service_with_approval_push(support::unique_socket(), home.path().to_owned(), ApprovalPush::new(recorder.clone())).await;
+        let approver = service.store().authenticate(&service.device_token).unwrap();
+        write_push_pairing(home.path(), "phone");
+        service.store().set_push_device(&approver.device_id, Some("phone")).unwrap();
+
+        let (status, paired) = pair_with_approval(&service, "新手機").await;
+
+        assert_eq!(status, 200, "{paired}");
+        let sent = recorder.0.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1["event"], "device_approval");
+    }
+
     /// 揭露寫進裝置檔、還沒通知核准者時主機服務就停了:重送揭露時補上,只推播一次。
     #[tokio::test]
     async fn a_reveal_nobody_was_told_about_is_announced_once_when_it_is_sent_again() {

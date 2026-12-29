@@ -6,10 +6,11 @@ use serde_json::{Value, json};
 
 use super::calls::{CallFailure, OrcaCalls, Subscription};
 use super::messages::{Message, message_ids, messages};
+use super::options::{self, ContextReading};
 use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
 use crate::conversation::MAX_PAGE_MESSAGES;
-use crate::protocol::{ConversationPage, TranscriptStreamEnd};
+use crate::protocol::{ConversationPage, ConversationProgress, TranscriptStreamEnd};
 
 const PAGE_ITEMS: usize = 200;
 const LEAST_PAGE_ITEMS: usize = 20;
@@ -85,6 +86,14 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn calls(&self) -> &OrcaCalls {
+        &self.calls
+    }
+
     pub fn new(calls: OrcaCalls, session_id: &str) -> Self {
         Conversation {
             calls,
@@ -102,7 +111,11 @@ impl Conversation {
                 };
                 let page = match page {
                     Some(page) => page,
-                    None => self.latest(bounds).await?.page,
+                    None => {
+                        let mut page = self.latest(bounds).await?.page;
+                        page.progress = progress(&self.context().await);
+                        page
+                    }
                 };
                 return Ok((page, stream::empty().boxed()));
             }
@@ -112,11 +125,14 @@ impl Conversation {
             },
             ReadAt::Latest => None,
         };
-        let snapshot = match snapshot {
+        let mut snapshot = match snapshot {
             Some(snapshot) => snapshot,
             None => self.latest(bounds).await?,
         };
+        let context = self.context().await;
+        snapshot.page.progress = progress(&context);
         let updates = Updates {
+            context,
             sent: snapshot.messages.into_iter().map(|message| (message.id, message.text)).collect(),
             position: snapshot.position,
             conversation: self,
@@ -125,6 +141,10 @@ impl Conversation {
         };
         let updates = unfold(Some(updates), |updates| async move { updates?.next().await });
         Ok((snapshot.page, updates.boxed()))
+    }
+
+    async fn context(&self) -> ContextReading {
+        ContextReading::of_options(options::read(&self.calls, &self.session_id).await.as_ref())
     }
 
     async fn history(&self, direction: &str, cursor: Option<Value>, limit: usize) -> Result<Option<Value>, SourceFailure> {
@@ -252,6 +272,15 @@ fn visible(items: &[Value], floor: u64) -> Vec<Message> {
     shown.flat_map(|entry| entry.messages).collect()
 }
 
+fn progress(context: &ContextReading) -> Option<ConversationProgress> {
+    context.context().map(|context| ConversationProgress {
+        context: Some(context),
+        todos: None,
+        permission_mode: None,
+        observed_permission_modes: None,
+    })
+}
+
 fn page_of(messages: &[Message], position: Option<&Position>) -> ConversationPage {
     ConversationPage {
         reset: false,
@@ -301,6 +330,7 @@ struct Updates {
     bounds: Bounds,
     subscription: Option<Subscription>,
     sent: HashMap<String, String>,
+    context: ContextReading,
 }
 
 impl Updates {
@@ -315,7 +345,20 @@ impl Updates {
                 Err(CallFailure::NotSent | CallFailure::Disconnected | CallFailure::NoAnswer) => json!({ "type": "end" }),
             };
             let page = match event["type"].as_str() {
-                Some("batch") if !self.removes_a_message(&event["batch"]) => self.advance(&event["batch"]),
+                Some("batch") if !self.removes_a_message(&event["batch"]) => {
+                    let context = self.follow_context(&event).await;
+                    match (self.advance(&event["batch"]), context) {
+                        (Some(mut page), context) => {
+                            page.progress = context;
+                            Some(page)
+                        }
+                        (None, Some(context)) => Some(ConversationPage {
+                            progress: Some(context),
+                            ..page_of(&[], Some(&self.position))
+                        }),
+                        (None, None) => None,
+                    }
+                }
                 Some("batch" | "snapshot" | "reset") => match self.start_over().await {
                     Ok(page) => Some(page),
                     Err(_) => return Some((ConversationChange::Ended(TranscriptStreamEnd::Unreadable), None)),
@@ -334,6 +377,18 @@ impl Updates {
                 return Some((ConversationChange::Page(Box::new(page)), Some(self)));
             }
         }
+    }
+
+    /// 這個事件讓 context 用量變了才回新的進度;`contextUsage: null` 是即時讀數清掉,回頭讀存下的。
+    async fn follow_context(&mut self, event: &Value) -> Option<ConversationProgress> {
+        let usage = event.get("contextUsage")?;
+        let before = self.context.context();
+        if usage.is_null() {
+            self.context = self.conversation.context().await;
+        } else {
+            self.context.merge(usage);
+        }
+        progress(&self.context).filter(|_| self.context.context() != before)
     }
 
     fn removes_a_message(&self, batch: &Value) -> bool {
@@ -359,6 +414,9 @@ impl Updates {
         let snapshot = self.conversation.latest(self.bounds).await?;
         self.sent = snapshot.messages.into_iter().map(|message| (message.id, message.text)).collect();
         self.position = snapshot.position;
-        Ok(snapshot.page)
+        self.context = self.conversation.context().await;
+        let mut page = snapshot.page;
+        page.progress = progress(&self.context);
+        Ok(page)
     }
 }

@@ -179,6 +179,7 @@ fn account_from(account: &Value) -> Option<UsageAccount> {
     Some(UsageAccount {
         email: Some(email),
         workspace: text("organization"),
+        id: None,
     })
 }
 

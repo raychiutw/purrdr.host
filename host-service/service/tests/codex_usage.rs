@@ -16,9 +16,11 @@ use install_support::push_backend::{FakePushBackend, pair_home};
 use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::codex_usage::CodexCli;
 use serde_json::{Value, json};
+use support::fake_orca::FakeOrca;
+use support::orca_usage::{App, CHAT, TERMINAL, account_usage, orca_with_a_chat, orca_with_a_terminal, reported_periods};
 use support::{
-    FakeHerdr, TestClient, TestHostService, UsageClis, recorded, start_service_with_codex_cli, start_service_with_codex_cli_and_home,
-    start_service_with_observer_and_usage,
+    FakeHerdr, TestClient, TestHostService, UsageClis, recorded, start_service_paired_with_orca_and_usage, start_service_with_codex_cli,
+    start_service_with_codex_cli_and_home, start_service_with_observer_and_usage,
 };
 use tempfile::TempDir;
 
@@ -51,7 +53,12 @@ fn fake_codex(arguments: &[String]) -> i32 {
         let message: Value = serde_json::from_str(&line).unwrap();
         let reply = match (message["method"].as_str(), message["id"].as_i64()) {
             (Some("initialize"), Some(id)) => json!({"id": id, "result": {"userAgent": "codex/0.1"}}),
-            (Some("account/read"), Some(id)) => json!({"id": id, "result": {"account": account, "requiresOpenaiAuth": true, "futureField": 1}}),
+            // codex 0.180 起,沒帶 params 的 account/read 被當成格式錯誤。
+            (Some("account/read"), Some(id)) if !message["params"].is_object() => {
+                json!({"id": id, "error": {"code": -32600, "message": "Invalid request: missing field `params`"}})
+            }
+            (Some("account/read"), Some(id)) => json!({"id": id, "result": {"account": account, "requiresOpenaiAuth": true,
+                "workspaceRouting": {"chatgptAccountId": "acct-1"}, "futureField": 1}}),
             (Some("account/rateLimits/read"), Some(id)) => {
                 // 回應前先送一則通知，與一則 id 相同的 app-server 請求：主機服務只收回應。
                 writeln!(out, "{}", json!({"method": "account/updated", "params": {}})).unwrap();
@@ -88,6 +95,10 @@ fn rate_limits_reply(scenario: &str, id: i64) -> Value {
         }}}),
         "remap" => json!({"id": id, "result": {"rateLimits": {
             "primary": {"usedPercent": 70.0, "windowDurationMins": 10080, "resetsAt": 1_895_000_000.6},
+            "secondary": {"usedPercent": 5.0, "windowDurationMins": 10080}
+        }}}),
+        "monthly" => json!({"id": id, "result": {"rateLimits": {
+            "primary": {"usedPercent": 70.0, "windowDurationMins": 43200},
             "secondary": {"usedPercent": 5.0, "windowDurationMins": 10080}
         }}}),
         "not-signed-in" => json!({"id": id, "error": {"code": -32600, "message": "authentication required to read rate limits"}}),
@@ -372,6 +383,128 @@ async fn read_only_devices_can_read_usage() {
 
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
 
+// MARK: - Orca 對話的方案用量
+
+async fn codex_service(orca: &FakeOrca, home: &std::path::Path) -> Harness {
+    let fake = tempfile::tempdir().unwrap();
+    std::fs::write(fake.path().join("scenario"), "high").unwrap();
+    let codex = CodexCli::at_path(
+        std::env::current_exe().unwrap(),
+        vec![FAKE_CODEX.to_owned(), fake.path().to_string_lossy().into_owned()],
+    );
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let usage_clis = UsageClis { codex, ..UsageClis::none() };
+    let service = start_service_paired_with_orca_and_usage(herdr.socket.clone(), orca, home.to_owned(), usage_clis).await;
+    Harness { _herdr: herdr, fake, service }
+}
+
+fn codex_accounts(managed: Value, system_email: Value) -> Value {
+    json!({ "claude": { "activeAccountId": null, "accounts": [] }, "rateLimits": {},
+        "codex": { "activeAccountId": null, "accounts": managed,
+            "systemDefault": { "hasAuth": true, "authKind": "oauth", "email": system_email, "providerAccountId": "acct-1", "workspaceLabel": null } } })
+}
+
+async fn codex_chat_usage(system_email: &str) -> Value {
+    codex_chat_usage_between(system_email, json!("acct-1"), "local").await
+}
+
+async fn codex_chat_usage_between(system_email: &str, orca_account: Value, host_id: &str) -> Value {
+    let orca = orca_with_a_chat("codex").await;
+    orca.change_row("chat-a", json!({ "hostId": host_id }));
+    // Codex 的 `system` 帳號不帶 email,要另外問。
+    orca.answers("agentSession.accountUsage", account_usage(json!({"kind": "system"})));
+    let mut listed = codex_accounts(json!([]), json!(system_email));
+    listed["codex"]["systemDefault"]["providerAccountId"] = orca_account;
+    orca.answers("accounts.list", listed);
+    let home = tempfile::tempdir().unwrap();
+    let harness = codex_service(&orca, home.path()).await;
+    App::connect(&harness.service, CHAT).await.usage("codex", CHAT).await
+}
+
+async fn a_codex_chat_on_the_host_login_uses_the_host_reading() {
+    let reply = codex_chat_usage(EMAIL).await;
+    assert_eq!(reply["periods"][0]["used_percentage"], 96.0, "{reply}");
+    assert_eq!(reply["account_email"], EMAIL, "{reply}");
+}
+
+async fn a_codex_chat_on_another_login_uses_what_orca_reports() {
+    let reply = codex_chat_usage("other@example.com").await;
+    assert_eq!(reply["periods"], reported_periods(7.0, 8.0), "{reply}");
+    assert_eq!(reply["account_email"], "other@example.com", "{reply}");
+}
+
+async fn a_codex_chat_on_another_account_of_the_same_email_uses_what_orca_reports() {
+    for orca_account in [json!("acct-2"), Value::Null] {
+        let reply = codex_chat_usage_between(EMAIL, orca_account.clone(), "local").await;
+        assert_eq!(reply["periods"], reported_periods(7.0, 8.0), "{orca_account} {reply}");
+    }
+}
+
+async fn a_codex_chat_on_another_computer_does_not_borrow_this_computers_login() {
+    let reply = codex_chat_usage_between(EMAIL, json!("acct-1"), "ssh:box").await;
+    assert_eq!(reply["periods"], reported_periods(7.0, 8.0), "{reply}");
+    assert!(reply["account_email"].is_null(), "{reply}");
+}
+
+async fn orca_thirty_day_usage(weekly: bool) -> Value {
+    let orca = orca_with_a_chat("codex").await;
+    let mut reported = account_usage(json!({"kind": "managed", "email": "other@example.com"}));
+    reported["rateLimits"]["session"]["windowMinutes"] = json!(43200);
+    if !weekly {
+        reported["rateLimits"]["weekly"] = Value::Null;
+    }
+    orca.answers("agentSession.accountUsage", reported);
+    let home = tempfile::tempdir().unwrap();
+    let harness = codex_service(&orca, home.path()).await;
+    App::connect(&harness.service, CHAT).await.usage("codex", CHAT).await
+}
+
+async fn an_orca_thirty_day_window_is_the_month_period_beside_the_real_week() {
+    let month = json!({ "kind": "month", "used_percentage": 7.0, "resets_at": "2030-01-02T03:04:05Z" });
+    let both = orca_thirty_day_usage(true).await;
+    assert_eq!(both["periods"], json!([{ "kind": "week", "used_percentage": 8.0 }, month]), "{both}");
+    let alone = orca_thirty_day_usage(false).await;
+    assert_eq!(alone["periods"], json!([month]), "{alone}");
+}
+
+async fn a_thirty_day_window_of_the_host_codex_is_the_month_period_listed_last() {
+    let reply = Harness::start("monthly").await.request().await;
+    assert_eq!(
+        reply["periods"],
+        json!([{"kind": "week", "used_percentage": 5.0}, {"kind": "month", "used_percentage": 70.0}]),
+        "{reply}"
+    );
+}
+
+async fn codex_terminal_usage(managed: Value, codex_home: &str) -> Value {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join(codex_home).join("sessions/2026/01/01");
+    std::fs::create_dir_all(&folder).unwrap();
+    let transcript = folder.join("rollout.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let orca = orca_with_a_terminal("codex", &transcript).await;
+    orca.answers("accounts.list", codex_accounts(managed, json!(EMAIL)));
+    let harness = codex_service(&orca, home.path()).await;
+    App::connect(&harness.service, TERMINAL).await.usage("codex", TERMINAL).await
+}
+
+async fn a_codex_terminal_without_managed_accounts_uses_the_host_reading() {
+    let reply = codex_terminal_usage(json!([]), ".codex").await;
+    assert_eq!(reply["periods"][0]["used_percentage"], 96.0, "{reply}");
+}
+
+async fn a_codex_terminal_with_another_codex_home_reports_no_usage() {
+    let reply = codex_terminal_usage(json!([]), "orca/codex-home").await;
+    assert_eq!(reply["periods"], json!([]), "{reply}");
+}
+
+async fn a_codex_terminal_with_managed_accounts_reports_no_usage() {
+    let reply = codex_terminal_usage(json!([{ "id": "a1", "email": "work@example.com" }]), ".codex").await;
+    assert_eq!(reply["type"], "usage.codex.result", "{reply}");
+    assert_eq!(reply["periods"], json!([]), "{reply}");
+    assert!(reply["account_email"].is_null(), "{reply}");
+}
+
 fn tests() -> Vec<TestCase> {
     vec![
         ("a_finished_codex_round_queries_usage_and_notifies_without_any_app", || {
@@ -397,6 +530,33 @@ fn tests() -> Vec<TestCase> {
         }),
         ("a_failed_query_returns_the_last_value_of_the_same_account", || {
             Box::pin(a_failed_query_returns_the_last_value_of_the_same_account())
+        }),
+        ("a_codex_chat_on_the_host_login_uses_the_host_reading", || {
+            Box::pin(a_codex_chat_on_the_host_login_uses_the_host_reading())
+        }),
+        ("a_codex_chat_on_another_login_uses_what_orca_reports", || {
+            Box::pin(a_codex_chat_on_another_login_uses_what_orca_reports())
+        }),
+        ("a_codex_terminal_without_managed_accounts_uses_the_host_reading", || {
+            Box::pin(a_codex_terminal_without_managed_accounts_uses_the_host_reading())
+        }),
+        ("a_codex_terminal_with_another_codex_home_reports_no_usage", || {
+            Box::pin(a_codex_terminal_with_another_codex_home_reports_no_usage())
+        }),
+        ("a_codex_chat_on_another_account_of_the_same_email_uses_what_orca_reports", || {
+            Box::pin(a_codex_chat_on_another_account_of_the_same_email_uses_what_orca_reports())
+        }),
+        ("a_codex_chat_on_another_computer_does_not_borrow_this_computers_login", || {
+            Box::pin(a_codex_chat_on_another_computer_does_not_borrow_this_computers_login())
+        }),
+        ("an_orca_thirty_day_window_is_the_month_period_beside_the_real_week", || {
+            Box::pin(an_orca_thirty_day_window_is_the_month_period_beside_the_real_week())
+        }),
+        ("a_thirty_day_window_of_the_host_codex_is_the_month_period_listed_last", || {
+            Box::pin(a_thirty_day_window_of_the_host_codex_is_the_month_period_listed_last())
+        }),
+        ("a_codex_terminal_with_managed_accounts_reports_no_usage", || {
+            Box::pin(a_codex_terminal_with_managed_accounts_reports_no_usage())
         }),
     ]
 }

@@ -526,3 +526,89 @@ async fn secrets_in_a_chat_are_masked_like_in_any_other_conversation() {
 
     assert!(!page.to_string().contains(&secret), "{page}");
 }
+
+fn report(used: i64, window: i64) -> Value {
+    json!({"used": {"kind": "report", "usedTokens": used, "windowTokens": window}})
+}
+
+async fn context_of_an_opened_chat(usage: Value) -> Value {
+    let orca = orca_with_a_chat().await;
+    orca.answers("agentSession.options", json!({"contextUsage": {"current": usage}}));
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    open(&mut client, 20, None).await["progress"]["context"].clone()
+}
+
+#[tokio::test]
+async fn a_chat_shows_the_context_usage_orca_reports() {
+    let orca = orca_with_a_chat().await;
+    orca.answers("agentSession.options", json!({"contextUsage": {"current": report(1_200, 200_000)}}));
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    let page = open(&mut client, 20, None).await;
+    assert_eq!(page["progress"]["context"], json!({"tokens": 1_200, "limit": 200_000}));
+
+    orca.push_context("session-a", report(3_000, 200_000));
+    let page = update(&mut client).await;
+    assert_eq!(page["progress"]["context"], json!({"tokens": 3_000, "limit": 200_000}));
+}
+
+#[tokio::test]
+async fn an_estimated_context_adds_every_token_kind_to_its_window() {
+    let estimate = json!({"window": {"tokens": 1_000_000, "capturedAt": 1}, "used": {"kind": "estimate", "capturedAt": 2,
+        "usage": {"inputTokens": 10, "cacheCreationInputTokens": 20, "cacheReadInputTokens": 30, "outputTokens": 40}}});
+    assert_eq!(context_of_an_opened_chat(estimate).await, json!({"tokens": 100, "limit": 1_000_000}));
+}
+
+#[tokio::test]
+async fn a_context_orca_does_not_know_is_not_guessed() {
+    for usage in [
+        json!({"used": {"kind": "unknown"}, "window": {"tokens": 200_000, "capturedAt": 1}}),
+        json!({"used": {"kind": "percentage"}}),
+        json!({"window": {"tokens": 200_000, "capturedAt": 1}}),
+    ] {
+        assert_eq!(context_of_an_opened_chat(usage.clone()).await, Value::Null, "{usage}");
+    }
+}
+
+/// 對話開著時,Orca 回報 Agent 自己的 session id:可續接清單不列它,續接不會兩邊同時寫。
+#[tokio::test]
+async fn the_session_of_an_open_chat_is_not_offered_for_resuming() {
+    let orca = FakeOrca::start().await;
+    orca.open_chat("chat-a", "session-a");
+    orca.change_summary(
+        "session-a",
+        json!({"providerSession": {"key": "session_id", "id": "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f"}}),
+    );
+    let home = tempfile::tempdir().unwrap();
+    let project = "/Users/demo/Projects/seed-list";
+    let folder = home
+        .path()
+        .join(".claude/projects")
+        .join(purrdr_host_service::transcript::claude_project_folder(project));
+    std::fs::create_dir_all(&folder).unwrap();
+    let line = json!({"type": "user", "cwd": project, "message": {"role": "user", "content": "繼續"}});
+    std::fs::write(folder.join("0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f.jsonl"), format!("{line}\n")).unwrap();
+    let service = start_service_paired_with_orca(unique_socket(), &orca, Some(home.path().to_owned()), None).await;
+    let mut client = TestClient::connect(&service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
+                        "accepts_agent_sources": true, "accepts_herdr_state": true}))
+        .await;
+    tokio::time::timeout(HANG_LIMIT, async {
+        while client.request(json!({"type": "agents.list", "request_id": "list"})).await["agents"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let reply = client.request(json!({"type": "sessions.list", "request_id": "sessions"})).await;
+
+    assert_eq!(reply["sessions"], json!([]), "{reply}");
+    assert!(reply.get("running_unknown").is_none(), "{reply}");
+}

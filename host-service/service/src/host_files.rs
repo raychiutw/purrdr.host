@@ -92,6 +92,13 @@ pub enum Grant {
 }
 
 impl FileAccessRules {
+    /// 這個資料夾本身能不能當工作目錄放行:不在排除清單,解析 symlink 前後都不是根目錄、家目錄或它的上層。
+    pub(crate) fn allows_working_directory(&self, directory: &str) -> bool {
+        let requested = Path::new(directory);
+        let allows = |rules: &FileAccessRules, path: &Path| !rules.is_excluded(path) && !rules.is_too_broad(path);
+        is_plain_absolute(directory) && allows(self, requested) && resolve(requested).is_some_and(|actual| allows(&self.resolved(), &actual))
+    }
+
     /// 只看路徑判斷;`is_mentioned` 只在需要時才查(要讀對話紀錄)。
     /// `is_prompted`:路徑出現在使用者 prompt 裡(只放行在上傳資料夾的路徑)。
     pub fn grant(&self, requested: &str, is_mentioned: impl FnOnce() -> bool, is_prompted: impl FnOnce() -> bool) -> Option<Grant> {
@@ -635,8 +642,12 @@ pub(crate) fn is_plain_absolute(path: &str) -> bool {
 
 /// 絕對路徑、沒有控制字元(Windows 只收磁碟機路徑、不含資料流的冒號);`.`／`..` 段落不在這裡擋(`file_scope` 先正規化再比對)。
 pub(crate) fn is_absolute_form(path: &str) -> bool {
+    is_absolute_form_on(path, cfg!(windows))
+}
+
+pub(crate) fn is_absolute_form_on(path: &str, windows: bool) -> bool {
     let is_clean = !path.chars().any(char::is_control);
-    let is_absolute = if cfg!(windows) {
+    let is_absolute = if windows {
         let bytes = path.as_bytes();
         bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') && !path[2..].contains(':')
     } else {
