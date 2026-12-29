@@ -6957,7 +6957,7 @@ extension HostServiceProtocol {
         public var requestId: String
         public var paths: [String]
         public var destinationDirectory: String
-        /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。
+        /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。replace 不會取代同一批前面剛放過去的,後面的回 files_already_exists。
         public var onConflict: FileConflictChoice?
 
         public init(requestId: String, paths: [String], destinationDirectory: String, onConflict: FileConflictChoice? = nil) {
@@ -6999,7 +6999,7 @@ extension HostServiceProtocol {
         public var requestId: String
         public var paths: [String]
         public var destinationDirectory: String
-        /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。
+        /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。replace 不會取代同一批前面剛放過去的,後面的回 files_already_exists。
         public var onConflict: FileConflictChoice?
 
         public init(requestId: String, paths: [String], destinationDirectory: String, onConflict: FileConflictChoice? = nil) {

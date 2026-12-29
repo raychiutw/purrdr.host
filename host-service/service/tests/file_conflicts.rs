@@ -511,6 +511,150 @@ impl Disk for TwoDisks {
     }
 }
 
+/// 記下每一步;`fails_to_sync` 時改名寫不進磁碟。
+struct Watched<'a> {
+    fixture: &'a Fixture,
+    other_disk: bool,
+    fails_to_sync: bool,
+    steps: std::cell::RefCell<Vec<String>>,
+}
+impl<'a> Watched<'a> {
+    fn new(fixture: &'a Fixture, other_disk: bool, fails_to_sync: bool) -> Self {
+        Watched {
+            fixture,
+            other_disk,
+            fails_to_sync,
+            steps: Default::default(),
+        }
+    }
+
+    fn step(&self, step: &str) {
+        let notes = std::fs::read_to_string(self.fixture.state.join("file-replacements.json")).unwrap_or_default();
+        let is_recorded = notes.contains("\"swapped\"");
+        let has_old = self.fixture.tree().iter().any(|path| path.ends_with("old.txt"));
+        self.steps.borrow_mut().push(format!("{step} 已記換上:{is_recorded} 舊的還在:{has_old}"));
+    }
+}
+impl Disk for Watched<'_> {
+    fn exchange(&self, left: &Path, right: &Path) -> std::io::Result<()> {
+        self.step("換上");
+        RealDisk.exchange(left, right)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        if self.other_disk && from.parent() != to.parent() {
+            return Err(Error::from(ErrorKind::CrossesDevices));
+        }
+        std::fs::rename(from, to)
+    }
+    fn rename_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        if self.other_disk && from.parent() != to.parent() {
+            return Err(Error::from(ErrorKind::CrossesDevices));
+        }
+        RealDisk.rename_new(from, to)
+    }
+    fn sync_tree(&self, _: &Path) -> std::io::Result<()> {
+        self.step("內容寫進磁碟");
+        Ok(())
+    }
+    fn sync_folder(&self, folder: &Path) -> std::io::Result<()> {
+        self.step(&format!("{} 寫進磁碟", folder.file_name().unwrap().to_string_lossy()));
+        if self.fails_to_sync { Err(Error::other("io")) } else { Ok(()) }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn everything_is_on_the_disk_before_the_old_one_and_the_source_go() {
+    let kept = |step: &str| format!("{step} 已記換上:false 舊的還在:true");
+    for (mode, other_disk, expected) in [
+        (Mode::Move, false, &["換上", "dest 寫進磁碟"][..]),
+        (Mode::Move, true, &["內容寫進磁碟", "換上", "dest 寫進磁碟", "home 寫進磁碟"]),
+        (Mode::Copy, false, &["內容寫進磁碟", "換上", "dest 寫進磁碟"]),
+    ] {
+        let (fixture, source, destination) = with_a_folder_to_replace().await;
+        let disk = Watched::new(&fixture, other_disk, false);
+        let outcome = fixture.on(&disk, mode, &source, &destination);
+        assert_eq!(outcome.conflict, Some(FileConflictResult::Replaced), "{outcome:?}");
+        assert_eq!(
+            *disk.steps.borrow(),
+            expected.iter().map(|step| kept(step)).collect::<Vec<_>>(),
+            "{mode:?} {other_disk}"
+        );
+        assert!(!fixture.tree().contains(&"dest/docs/old.txt".to_owned()));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_old_one_and_the_source_stay_while_the_new_one_may_not_be_on_the_disk() {
+    let (fixture, source, destination) = with_a_folder_to_replace().await;
+    fixture.on(&Watched::new(&fixture, true, true), Mode::Move, &source, &destination);
+    let left = |name: &str| fixture.tree().iter().filter(|path| path.ends_with(name)).count();
+    assert_eq!((left("/old.txt"), left("/new.txt")), (1, 2), "{:?}", fixture.tree());
+
+    Unfinished::under(&fixture.state).tidy();
+    assert_eq!(fixture.tree(), ["dest/docs/new.txt"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_disk_that_went_back_to_before_the_swap_loses_nothing_even_if_the_notes_say_swapped() {
+    let (fixture, source, destination) = with_a_folder_to_replace().await;
+    fixture.on(&Watched::new(&fixture, true, true), Mode::Move, &source, &destination);
+    let hidden = |folder: &Path| -> PathBuf {
+        let mut entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+        entries
+            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(".purrdr-"))
+            .unwrap()
+    };
+    let notes = fixture.state.join("file-replacements.json");
+    let said = std::fs::read_to_string(&notes).unwrap().replace("\"swapping\"", "\"swapped\"");
+    std::fs::write(&notes, said).unwrap();
+    RealDisk.exchange(&hidden(&destination), &destination.join("docs")).unwrap();
+
+    Unfinished::under(&fixture.state).tidy();
+
+    assert_eq!(fixture.tree(), ["dest/docs/old.txt", "docs/new.txt"]);
+}
+
+#[tokio::test]
+async fn moving_to_another_disk_keeps_the_source_until_the_copy_is_on_the_disk() {
+    let fixture = Fixture::start().await;
+    let source = fixture.write("a/old.txt", "x");
+    std::fs::create_dir(fixture.home.join("dest")).unwrap();
+    let destination = fixture.home.join("dest");
+    let failing = fixture.on(&Watched::new(&fixture, true, true), Mode::Move, &source, &destination);
+    assert!(failing.error.is_some(), "{failing:?}");
+    assert_eq!(fixture.tree(), ["a/old.txt", "dest/"]);
+
+    let disk = Watched::new(&fixture, true, false);
+    assert_eq!(fixture.on(&disk, Mode::Move, &source, &destination).error, None);
+    assert_eq!(disk.steps.borrow().len(), 2);
+    assert_eq!(fixture.tree(), ["a/", "dest/old.txt"]);
+}
+
+#[tokio::test]
+async fn items_of_one_batch_with_the_same_name_do_not_replace_each_other() {
+    for kind in ["files.move", "files.copy"] {
+        let fixture = Fixture::start().await;
+        let [first, second] = ["a", "b"].map(|folder| fixture.write(&format!("{folder}/報告.txt"), folder));
+        for old in [None, Some("old")] {
+            let destination = fixture.home.join(format!("dest-{}", old.is_some()));
+            std::fs::create_dir(&destination).unwrap();
+            if let Some(old) = old {
+                std::fs::write(destination.join("報告.txt"), old).unwrap();
+            }
+            fixture.write("a/報告.txt", "a");
+            let (mut client, _) = fixture.client().await;
+            let reply = client.request(batch(kind, &[&first, &second], &destination, "replace")).await;
+            assert_eq!(reply["results"][0]["ok"], true, "{reply}");
+            assert_eq!(reply["results"][1]["error_code"], "files_already_exists", "{reply}");
+            assert_eq!(std::fs::read_to_string(destination.join("報告.txt")).unwrap(), "a", "{kind}");
+            assert_eq!(fixture.read("b/報告.txt"), "b", "{kind}");
+        }
+    }
+}
+
 /// 換上的那一刻行程被結束。
 struct Killed {
     exchanges: bool,

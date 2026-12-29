@@ -2800,7 +2800,7 @@
         "request_id": { "type": "string" },
         "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
         "destination_directory": { "type": "string" },
-        "on_conflict": { "$ref": "#/$defs/FileConflictChoice", "description": "目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。" }
+        "on_conflict": { "$ref": "#/$defs/FileConflictChoice", "description": "目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。replace 不會取代同一批前面剛放過去的,後面的回 files_already_exists。" }
       },
       "required": ["type", "request_id", "paths", "destination_directory"]
     },
@@ -2822,7 +2822,7 @@
         "request_id": { "type": "string" },
         "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
         "destination_directory": { "type": "string" },
-        "on_conflict": { "$ref": "#/$defs/FileConflictChoice", "description": "目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。" }
+        "on_conflict": { "$ref": "#/$defs/FileConflictChoice", "description": "目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。replace 不會取代同一批前面剛放過去的,後面的回 files_already_exists。" }
       },
       "required": ["type", "request_id", "paths", "destination_directory"]
     },

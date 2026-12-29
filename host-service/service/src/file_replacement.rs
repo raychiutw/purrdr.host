@@ -48,6 +48,16 @@ pub trait Disk {
     fn exchange(&self, left: &Path, right: &Path) -> io::Result<()> {
         exchange(left, right)
     }
+
+    /// 等一個項目(資料夾是裡面的全部)真的寫進磁碟。
+    fn sync_tree(&self, path: &Path) -> io::Result<()> {
+        sync_tree(path)
+    }
+
+    /// 等資料夾裡的改名真的寫進磁碟。
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        sync(folder)
+    }
 }
 
 pub struct RealDisk;
@@ -252,7 +262,7 @@ fn look(path: &Path) -> io::Result<Option<u64>> {
     Ok(found.map(|(_, number)| number))
 }
 
-fn is_same_entry(left: &Path, right: &Path) -> bool {
+pub(crate) fn is_same_entry(left: &Path, right: &Path) -> bool {
     identify(left).is_ok_and(|left| identify(right).is_ok_and(|right| left == right))
 }
 
@@ -277,10 +287,9 @@ enum Phase {
     /// 還在準備,或已經確定沒有換上。
     Preparing,
     /// 正要換上;`new` 是新內容的檔案編號。
-    Swapping {
-        new: u64,
-    },
-    Swapped,
+    Swapping { new: u64 },
+    /// 已經換上,而且寫進磁碟了。
+    Swapped { new: u64 },
 }
 
 /// 一次取代的紀錄。
@@ -321,17 +330,27 @@ impl Record {
         is_beside && is_named(&self.stage, STAGE_PREFIX) && is_retired(&self.backup) && self.retired.as_deref().is_none_or(is_retired)
     }
 
-    /// 新的還在 `stage` 就是沒換上;新的在 `target` 或 `stage` 放的是舊的就是換上了。都不是(例如磁碟沒有接上)就不知道。
+    /// 新的還在 `stage` 就是沒換上,紀錄寫著換上了也一樣(斷電後磁碟可能回到換上之前);新的在 `target` 或 `stage` 放的是舊的就是換上了。都不是(例如磁碟沒有接上)就不知道。
     fn is_swapped(&self) -> io::Result<Option<bool>> {
-        let Phase::Swapping { new } = self.phase else {
-            return Ok(Some(self.phase == Phase::Swapped));
+        let (Phase::Swapping { new } | Phase::Swapped { new }) = self.phase else {
+            return Ok(Some(false));
         };
         let staged = look(&self.stage)?;
         if staged == Some(new) {
             return Ok(Some(false));
         }
-        let is_swapped = look(&self.target)? == Some(new) || (staged.is_some() && staged == self.old);
+        let is_recorded = matches!(self.phase, Phase::Swapped { .. });
+        let is_swapped = is_recorded || look(&self.target)? == Some(new) || (staged.is_some() && staged == self.old);
         Ok(is_swapped.then_some(true))
+    }
+
+    /// 改了名的都寫進磁碟,才可以說換上了並刪掉舊的。
+    fn sync_places(&self, disk: &dyn Disk) -> io::Result<()> {
+        let mut folders = [Some(&self.target), self.retired.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.parent());
+        folders.try_for_each(|folder| disk.sync_folder(folder))
     }
 
     /// 換上了:刪掉舊的。回報是不是都刪完了。
@@ -388,11 +407,24 @@ fn edit_journal(state_directory: &Path, edit: impl FnOnce(&mut Vec<Record>)) -> 
     sync(state_directory)
 }
 
-/// 等內容真的寫進磁碟。Windows 的資料夾不必也不能,唯讀的檔案開不了就算了。
+/// 等內容真的寫進磁碟。檔案系統沒有這項保證時(部分網路磁碟)盡力就好。
+#[cfg(unix)]
 fn sync(path: &Path) -> io::Result<()> {
-    if cfg!(unix) {
-        return fs::File::open(path)?.sync_all();
-    }
+    use rustix::io::Errno;
+    let is_unsupported = |error: &io::Error| {
+        let errors = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOTTY];
+        errors.iter().any(|errno| error.raw_os_error() == Some(errno.raw_os_error()))
+    };
+    let file = fs::File::open(path)?;
+    let synced = file
+        .sync_all()
+        .or_else(|error| if is_unsupported(&error) { Ok(rustix::fs::fsync(&file)?) } else { Err(error) });
+    synced.or_else(|error| if is_unsupported(&error) { Ok(()) } else { Err(error) })
+}
+
+/// 等內容真的寫進磁碟。Windows 的資料夾不必也不能,唯讀的檔案開不了就算了。
+#[cfg(not(unix))]
+fn sync(path: &Path) -> io::Result<()> {
     match fs::OpenOptions::new().write(true).open(path) {
         Ok(file) => file.sync_all(),
         Err(_) => Ok(()),
@@ -465,8 +497,9 @@ impl Replacement {
 
     /// 把準備好的換上;失敗後要 [`tidy`](Self::tidy)。回報有沒有取代到東西。
     pub fn put_in_place(&mut self, scope: &FileScope, disk: &dyn Disk) -> Result<bool, ErrorCode> {
-        if self.record.retired.is_some() {
-            sync_tree(&self.record.stage).map_err(|error| io_code(&error))?;
+        let is_renamed = self.record.source.is_some() && self.record.retired.is_none();
+        if !is_renamed {
+            disk.sync_tree(&self.record.stage).map_err(|error| io_code(&error))?;
         }
         let mut is_retired = false;
         for _ in 1..MAXIMUM_PLACEMENTS {
@@ -520,33 +553,48 @@ impl Replacement {
             Some(false) => disk.rename(&stage, &target).map_err(failed)?,
             None => disk.rename_new(&stage, &target).map_err(failed)?,
         }
-        self.record.phase = Phase::Swapped;
-        if self.save().is_err() {
-            self.record.phase = Phase::Swapping { new };
-        }
+        self.confirm(new, disk);
         Ok(existing.is_some())
     }
 
+    /// 等換上的結果寫進磁碟再記下來;次序反過來的話,斷電後會照紀錄刪掉還沒換掉的。回報有沒有記好。
+    fn confirm(&mut self, new: u64, disk: &dyn Disk) -> bool {
+        if self.record.sync_places(disk).is_err() {
+            return false;
+        }
+        self.record.phase = Phase::Swapped { new };
+        let is_saved = self.save().is_ok();
+        if !is_saved {
+            self.record.phase = Phase::Swapping { new };
+        }
+        is_saved
+    }
+
     /// 換上了就刪掉舊的,沒有就還原。檔案一時被別的程式占用會再試幾次;這次收拾不完的留在紀錄裡,下次啟動再做。
-    pub fn tidy(&mut self) {
+    pub fn tidy(&mut self, disk: &dyn Disk) {
         for _ in 1..TIDY_TRIES {
-            if self.try_tidy() {
+            if self.try_tidy(disk) {
                 return;
             }
             std::thread::sleep(TIDY_DELAY);
         }
-        self.try_tidy();
+        self.try_tidy(disk);
     }
 
     /// 回報是不是不必再試。
-    fn try_tidy(&mut self) -> bool {
+    fn try_tidy(&mut self, disk: &dyn Disk) -> bool {
         let Ok(Some(is_swapped)) = self.record.is_swapped() else { return true };
-        if let swapping @ Phase::Swapping { .. } = self.record.phase {
-            self.record.phase = if is_swapped { Phase::Swapped } else { Phase::Preparing };
-            if self.save().is_err() && is_swapped {
-                self.record.phase = swapping;
-                return false;
+        match self.record.phase {
+            Phase::Swapping { new } if is_swapped => {
+                if !self.confirm(new, disk) {
+                    return false;
+                }
             }
+            Phase::Swapping { .. } | Phase::Swapped { .. } if !is_swapped => {
+                self.record.phase = Phase::Preparing;
+                let _ = self.save();
+            }
+            _ => {}
         }
         let is_done = if is_swapped { self.record.clear_old() } else { self.record.restore() }.unwrap_or(false);
         if is_done {
@@ -578,7 +626,7 @@ impl Unfinished {
     pub fn tidy(self) {
         for record in self.records.into_iter().filter(Record::is_ours) {
             let state_directory = self.state_directory.clone();
-            Replacement { state_directory, record }.tidy();
+            Replacement { state_directory, record }.tidy(&RealDisk);
         }
     }
 }
@@ -638,7 +686,7 @@ impl FolderReplacement {
     pub fn finish(mut self, scope: &FileScope) -> Result<(PathBuf, bool), Refusal> {
         let mut replacement = self.replacement.take().expect("換上之前都在");
         let replaced = check_uploaded(scope, &replacement).and_then(|()| replacement.put_in_place(scope, &RealDisk).map_err(|code| (code, NOT_REPLACED)));
-        replacement.tidy();
+        replacement.tidy(&RealDisk);
         Ok((replacement.record.target, replaced?))
     }
 }
@@ -646,7 +694,7 @@ impl FolderReplacement {
 impl Drop for FolderReplacement {
     fn drop(&mut self) {
         if let Some(mut replacement) = self.replacement.take() {
-            std::thread::spawn(move || replacement.tidy());
+            std::thread::spawn(move || replacement.tidy(&RealDisk));
         }
     }
 }

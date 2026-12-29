@@ -3381,7 +3381,7 @@ pub struct FilesMove {
     pub request_id: String,
     pub paths: Vec<String>,
     pub destination_directory: String,
-    /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。
+    /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。replace 不會取代同一批前面剛放過去的,後面的回 files_already_exists。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_conflict: Option<FileConflictChoice>,
 }
@@ -3398,7 +3398,7 @@ pub struct FilesCopy {
     pub request_id: String,
     pub paths: Vec<String>,
     pub destination_directory: String,
-    /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。
+    /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。replace 不會取代同一批前面剛放過去的,後面的回 files_already_exists。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_conflict: Option<FileConflictChoice>,
 }

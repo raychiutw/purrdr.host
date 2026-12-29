@@ -136,6 +136,7 @@ pub fn transfer_on(
     disk: &dyn Disk,
 ) -> Vec<Outcome> {
     let directory = resolve_destination(scope, destination_directory);
+    let mut landed = Vec::new();
     paths
         .iter()
         .map(|requested| {
@@ -146,11 +147,14 @@ pub fn transfer_on(
                 conflict: None,
             };
             let result = match &directory {
-                Ok(directory) => run(scope, mode, requested, directory, on_conflict, disk, &mut outcome.destination),
+                Ok(directory) => run(scope, mode, requested, directory, on_conflict, disk, &landed, &mut outcome.destination),
                 Err(code) => Err(*code),
             };
             match result {
-                Ok(conflict) => outcome.conflict = conflict,
+                Ok(conflict) => {
+                    outcome.conflict = conflict;
+                    landed.extend(outcome.destination.clone());
+                }
                 Err(code) => outcome.error = Some(code),
             }
             outcome
@@ -182,6 +186,8 @@ fn locate_source(scope: &FileScope, requested: &str) -> Result<PathBuf, Failure>
     Ok(source)
 }
 
+/// `landed`:這一批前面的項目放到的位置;要取代的是它們時就拒絕,不然兩個來源都搬走了只剩一個。
+#[allow(clippy::too_many_arguments)]
 fn run(
     scope: &FileScope,
     mode: Mode,
@@ -189,6 +195,7 @@ fn run(
     directory: &Path,
     on_conflict: Option<FileConflictChoice>,
     disk: &dyn Disk,
+    landed: &[PathBuf],
     attempted: &mut Option<PathBuf>,
 ) -> Result<Option<FileConflictResult>, Failure> {
     let source = locate_source(scope, requested)?;
@@ -201,6 +208,9 @@ fn run(
     }
     // 目的本身不能落在排除位置(搬進 .config 的 gh 之類)。
     scope.check_resolved(&target).map_err(scope_code)?;
+    if on_conflict == Some(FileConflictChoice::Replace) && landed.iter().any(|earlier| file_replacement::is_same_entry(earlier, &target)) {
+        return Err(ErrorCode::FilesAlreadyExists);
+    }
     put(scope, mode, &source, &metadata, &target, on_conflict, disk, attempted)
 }
 
@@ -252,7 +262,7 @@ fn put_once(
     if conflict == Some(FileConflictResult::Replaced) {
         let mut replacement = Replacement::begin(scope, &target, (mode == Mode::Move).then_some(source))?;
         let replaced = prepare(scope, mode, source, &mut replacement, disk).and_then(|()| replacement.put_in_place(scope, disk));
-        replacement.tidy();
+        replacement.tidy(disk);
         return Ok(replaced?.then_some(FileConflictResult::Replaced));
     }
     let land: Rename = if on_conflict.is_some() {
@@ -267,6 +277,11 @@ fn put_once(
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::CrossesDevices => {
                 copy_item(scope, source, &target, disk, finish)?;
+                let folder = target.parent().ok_or(ErrorCode::FilesOutOfScope)?;
+                if let Err(error) = disk.sync_tree(&target).and_then(|()| disk.sync_folder(folder)) {
+                    file_replacement::remove_any(&target);
+                    return Err(io_code(&error));
+                }
                 remove_source(source, metadata, &target)?;
             }
             Err(error) => return Err(io_code(&error)),
