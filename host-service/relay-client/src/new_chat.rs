@@ -11,6 +11,7 @@ use crate::capability::Capability;
 use crate::chats::{self, TabId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
+use crate::launch_options::{LaunchEffort, LaunchModel};
 use crate::send::new_key;
 use crate::sessions::{PastSession, SessionId};
 use crate::tabs::checked_name;
@@ -183,6 +184,8 @@ pub struct AgentLaunch {
     pane: PaneId,
     kind: AgentKind,
     session: Option<SessionId>,
+    model: Option<String>,
+    effort: Option<String>,
     key: String,
     usage: Usage,
 }
@@ -193,6 +196,8 @@ impl AgentLaunch {
             pane: tab.pane.clone(),
             kind: kind.clone(),
             session: None,
+            model: None,
+            effort: None,
             key: new_key()?,
             usage: tab.usage.clone(),
         })
@@ -203,6 +208,16 @@ impl AgentLaunch {
         Ok(AgentLaunch {
             session: Some(session.id.clone()),
             ..AgentLaunch::new(tab, &session.agent)?
+        })
+    }
+
+    /// 指定模型與推理強度,來自同一種 Agent 的 [`Connection::launch_options`](crate::Connection::launch_options);沒有給的用主機的預設。內容不同就是新的一次啟動。
+    pub fn with_options(self, model: Option<&LaunchModel>, effort: Option<&LaunchEffort>) -> Result<Self, Error> {
+        Ok(AgentLaunch {
+            model: model.map(|model| model.id.clone()),
+            effort: effort.map(|effort| effort.id.clone()),
+            key: new_key()?,
+            ..self
         })
     }
 }
@@ -229,6 +244,10 @@ impl ReadyAgent {
 }
 
 pub(crate) async fn start_agent(host: &Host, launch: &AgentLaunch) -> Result<Launched, Error> {
+    host.may_write()?;
+    if launch.model.is_some() || launch.effort.is_some() {
+        host.require(Capability::LaunchOptions)?;
+    }
     let mut retries = 0;
     loop {
         match try_start(host, launch, retries).await {
@@ -264,8 +283,8 @@ async fn send_start(host: &Host, launch: &AgentLaunch, key: String) -> Result<La
             permission_mode: None,
             args: None,
             resume_session: launch.session.as_ref().map(|session| session.0.clone()),
-            model: None,
-            effort: None,
+            model: launch.model.clone(),
+            effort: launch.effort.clone(),
             timeout_ms: Some(LAUNCH_WAIT_MS),
             idempotency_key: Some(key),
         })

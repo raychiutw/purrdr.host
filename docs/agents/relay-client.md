@@ -9,7 +9,7 @@
 - `host-service/relay-client`(`purrdr-relay-client`):中繼 client(GLOSSARY)。不依賴 `service`,也不進主機服務的發行檔;`test-support` feature 只給測試換掉連線。
 - `host-service/relay-cli`(`purrdr-relay-cli`):中繼 client 的命令列小工具,薄外殼。
 
-中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,開新聊天在 `relay_client_new_chat.rs`,改名與關閉 Tab 在 `relay_client_tabs.rs`,新增 worktree 在 `relay_client_worktrees.rs`,核准與提問在 `relay_client_requests.rs`,舊的 session 在 `relay_client_sessions.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,以 HTTPS 配對在 `relay_client_https.rs`,以 SSH 加入在 `relay_client_ssh.rs`(只在 Unix 跑),共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
+中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,開新聊天在 `relay_client_new_chat.rs`,改名與關閉 Tab 在 `relay_client_tabs.rs`,新增 worktree 在 `relay_client_worktrees.rs`,核准與提問在 `relay_client_requests.rs`,舊的 session 在 `relay_client_sessions.rs`,瀏覽資料夾在 `relay_client_folders.rs`,模型選項在 `relay_client_launch_options.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,以 HTTPS 配對在 `relay_client_https.rs`,以 SSH 加入在 `relay_client_ssh.rs`(只在 Unix 跑),共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
 
 - 斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。斷線後重連遇 409 可能是自己的舊連線還占著名額,有限次重試後才說裝置已滿;第一次連線遇 409 立刻說明。
 - 怎麼建立通道只有一個接點:`connector.rs` 的 `Connector`。經中繼是一條密文的線(`connect`),直接連是一條協定訊息的線(`open`);連上之後的打招呼、沉默逾時、重連與操作都在 `resume.rs` 的 `Link` 以上,不分連線方式。新的直接連線方式只加一個 `Place`、它的憑證內容與建立通道的方法。
@@ -37,6 +37,9 @@
 - `Connection::git_project` 用 `git.status` 判斷,主機只收目前有 Agent 的工作資料夾。每個 Pane 的資料夾都問得到而且答案相同才回是或不是,否則是 `Unknown`。
 - 舊的 session 在 `sessions.rs`:`recent_sessions` 是整台主機(`Capability::AllSessions`),`sessions_in` 是指定資料夾(`Capability::FolderSessions`),Claude 與 Codex 各問一次再合併。主機不說清單有沒有截短,到了上限 50 筆就當成可能還有。整台主機的清單會排除正在執行的,主機讀不到 herdr 時不會;指定資料夾一律不排除,由 `may_include_running` 說明。摘要是對話內容,`Debug` 不印。
 - 接續以 `AgentLaunch::resume` 在 `NewTab` 啟動,建立與啟動的規則和開新聊天相同。
+- 瀏覽資料夾在 `folders.rs`,起點是打招呼時主機說的家目錄。上一層與子資料夾的路徑照主機的系統組(Windows 與其他不同),使用端不自己拼。
+- 模型與推理強度的選項在 `launch_options.rs`,只列主機給的。`AgentLaunch::with_options` 換了內容就換識別碼;主機沒有這項功能時不送,不會悄悄用預設值啟動。
+- 終端機以 Pane 開啟(`open_pane_terminal`),不必有 Agent;只有終端機的 Tab 就是建立之後不啟動 Agent。以聊天開啟的 `open_terminal` 是同一條路。
 - 一次 `AgentLaunch` 有自己的識別碼。Pane 的 shell 還沒準備好(`agent_pane_busy`)時換識別碼再試幾次;識別碼依次數固定,再送同一次會照同樣的順序拿到同樣的結果,不會啟動兩次。
 - 只有 `Launched::Ready` 給的 `ReadyAgent` 能建立第一則訊息(`OutgoingMessage::first`);還沒就緒的從聊天列表送。`Chat::id` 的 `pane()` 與 `NewTab::pane` 相同就是那一筆聊天。
 - 憑證要留到下次啟動時,用 `Credentials::to_secret_string` 存進系統安全儲存區,以 `from_secret_string` 讀回;格式帶版本,改欄位要遞增並仍讀得懂舊版,否則使用者得重新配對。中繼以外的連線方式多一個 `kind`;沒有 `kind` 的就是中繼。

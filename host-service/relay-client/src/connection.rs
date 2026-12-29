@@ -18,8 +18,10 @@ use crate::connector::Connector;
 use crate::conversation::{Conversation, ConversationId};
 use crate::credentials::Credentials;
 use crate::error::Error;
+use crate::folders::{self, FolderListing};
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
-use crate::new_chat::{self, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
+use crate::launch_options::{self, LaunchOptions};
+use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
@@ -28,7 +30,7 @@ use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
-use crate::workspaces::{self, Workspace, WorkspaceId};
+use crate::workspaces::{self, PaneId, Workspace, WorkspaceId};
 use crate::worktrees::{self, GitProject, WorktreeError};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
@@ -139,6 +141,16 @@ impl Connection {
         new_chat::agents(&self.host).await
     }
 
+    /// 主機上 `folder` 裡的子資料夾;沒有給時從主機使用者的家目錄開始。`folder` 是主機上的完整路徑。
+    pub async fn folders(&self, folder: Option<&str>) -> Result<FolderListing, Error> {
+        folders::list(&self.host, folder).await
+    }
+
+    /// 啟動這種 Agent 時可以選的模型與推理強度;主機拿不到清單是 [`Error::OptionsUnavailable`],仍可以不選就啟動。
+    pub async fn launch_options(&self, kind: &AgentKind) -> Result<LaunchOptions, Error> {
+        launch_options::read(&self.host, kind).await
+    }
+
     /// 主機上最近的舊 session,不分資料夾,不含正在執行的。只有 [`Capability::FolderSessions`] 的主機回 [`Error::HostTooOld`],改用 [`Connection::sessions_in`]。
     pub async fn recent_sessions(&self) -> Result<PastSessions, Error> {
         sessions::recent(&self.host).await
@@ -226,12 +238,22 @@ impl Connection {
 
     /// 開啟聊天的終端機;已經有人在操作時以 [`crate::TerminalEnd::InUse`] 結束。
     pub async fn open_terminal(&self, chat: &ChatId, size: TerminalSize) -> Result<Terminal, Error> {
-        Terminal::open(self.host.clone(), chat, size, false).await
+        Terminal::open(self.host.clone(), &chat.pane(), size, false).await
     }
 
     /// 從正在操作的人手上接管終端機。
     pub async fn take_over_terminal(&self, chat: &ChatId, size: TerminalSize) -> Result<Terminal, Error> {
-        Terminal::open(self.host.clone(), chat, size, true).await
+        Terminal::open(self.host.clone(), &chat.pane(), size, true).await
+    }
+
+    /// 同 [`Connection::open_terminal`],開啟任一 Pane 的終端機,沒有 Agent 的也可以。
+    pub async fn open_pane_terminal(&self, pane: &PaneId, size: TerminalSize) -> Result<Terminal, Error> {
+        Terminal::open(self.host.clone(), pane, size, false).await
+    }
+
+    /// 同 [`Connection::take_over_terminal`],接管任一 Pane 的終端機。
+    pub async fn take_over_pane_terminal(&self, pane: &PaneId, size: TerminalSize) -> Result<Terminal, Error> {
+        Terminal::open(self.host.clone(), pane, size, true).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
@@ -505,7 +527,7 @@ mod tests {
     use crate::connector::{BoxFuture, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
-    use crate::{AgentKind, ChatStatus, Client, ConnectionStatus, ConversationChange};
+    use crate::{ChatStatus, Client, ConnectionStatus, ConversationChange};
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
     const TOKEN: &str = "device-token-value";
@@ -825,6 +847,39 @@ mod tests {
         let listed = listing.await.unwrap().unwrap().sessions;
         let listed: Vec<_> = listed.iter().map(|session| (session.agent.as_str(), session.folder.as_deref())).collect();
         assert_eq!(listed, [("codex", Some("/a")), ("claude", Some("/a"))], "舊主機不說種類與資料夾");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn folders_and_launch_options_are_not_asked_of_a_host_without_them() {
+        let (_relay, connection, mut host) = connected_to("0.11.9").await;
+        let claude = AgentKind::from("claude".to_owned());
+
+        assert_eq!(connection.folders(Some("/a")).await.unwrap_err(), Error::HostTooOld);
+        assert_eq!(connection.folders(None).await.unwrap_err(), Error::HostTooOld);
+        assert_eq!(connection.launch_options(&claude).await.unwrap_err(), Error::HostTooOld);
+
+        nothing_was_sent(&connection, &mut host).await;
+        let (_relay, connection, _host) = connected_to("0.12.0").await;
+        assert!(connection.supports(Capability::Folders) && !connection.supports(Capability::LaunchOptions));
+        assert_eq!(connection.folders(None).await.unwrap_err(), Error::FolderNotFound, "主機沒說家目錄在哪裡");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_is_not_started_without_the_model_that_was_chosen() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+        let model = crate::LaunchModel {
+            id: "opus".to_owned(),
+            name: "Opus".to_owned(),
+            efforts: Vec::new(),
+            default_effort: None,
+        };
+        let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
+        let chosen = launch.with_options(Some(&model), None).unwrap();
+
+        assert!(matches!(connection.start_agent(&chosen).await, Err(Error::HostTooOld)));
+
+        nothing_was_sent(&connection, &mut host).await;
     }
 
     fn half_created(asked: &Value, terminal: &str, shell_activity: &str) -> Value {

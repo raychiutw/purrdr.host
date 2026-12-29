@@ -34,6 +34,10 @@ pub enum Capability {
     FolderSessions,
     /// 列出整台主機的舊 session。
     AllSessions,
+    /// 瀏覽主機上的資料夾。
+    Folders,
+    /// 列出模型與推理強度,並在啟動 Agent 時指定。
+    LaunchOptions,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -60,6 +64,8 @@ impl Capability {
             Capability::Worktrees => Sign::Since(0, 6, 1),
             Capability::FolderSessions => Sign::Since(0, 7, 0),
             Capability::AllSessions => Sign::Feature("sessions_list_all"),
+            Capability::Folders => Sign::Since(0, 12, 0),
+            Capability::LaunchOptions => Sign::Feature("agent_launch_options"),
         }
     }
 }
@@ -84,6 +90,7 @@ struct Facts {
     read_only: bool,
     features: Vec<String>,
     host_id: Option<String>,
+    home: Option<String>,
     version: Option<Version>,
 }
 
@@ -94,6 +101,7 @@ impl Greeting {
             read_only: welcome.read_only,
             features: welcome.features.unwrap_or_default(),
             host_id: welcome.host_id,
+            home: welcome.home_directory,
             version: version(&welcome.host_service_version),
         };
     }
@@ -104,6 +112,11 @@ impl Greeting {
 
     pub(crate) fn host_id(&self) -> Option<String> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).host_id.clone()
+    }
+
+    /// 主機使用者家目錄的完整路徑。
+    pub(crate) fn home(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).home.clone()
     }
 
     pub(crate) fn supports(&self, capability: Capability) -> bool {

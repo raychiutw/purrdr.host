@@ -90,6 +90,10 @@ pub enum Error {
     InvalidFolder,
     /// 主機上沒有這個資料夾;什麼都沒做。
     FolderNotFound,
+    /// 主機不讓裝置看這個資料夾。
+    FolderNotAllowed,
+    /// 主機讀不了這個資料夾,通常是沒有權限。
+    FolderUnreadable,
     /// Workspace 已經不在主機上;什麼都沒做。
     WorkspaceGone,
     /// Tab 已經不在主機上;什麼都沒做。
@@ -112,6 +116,10 @@ pub enum Error {
     WorktreeRefused,
     /// 主機上已經沒有這個 session 的對話紀錄;什麼都沒做。
     SessionGone,
+    /// 主機拿不到這種 Agent 的模型與推理強度清單:沒有安裝、沒有登入,或不支援這種 Agent。
+    OptionsUnavailable,
+    /// 主機的清單裡沒有選的模型或推理強度;什麼都沒做。
+    OptionNotOffered,
     /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
@@ -158,6 +166,10 @@ impl Error {
         match (answer.code, answer.herdr_code.as_deref()) {
             (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld,
             (ErrorCode::DirectoryNotFound, _) => Error::FolderNotFound,
+            (ErrorCode::DirectoryNotAllowed, _) => Error::FolderNotAllowed,
+            (ErrorCode::DirectoryUnreadable, _) => Error::FolderUnreadable,
+            (ErrorCode::LaunchOptionsUnsupported, _) => Error::OptionsUnavailable,
+            (ErrorCode::ValueNotOffered, _) => Error::OptionNotOffered,
             (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
             (ErrorCode::HerdrError, Some(code)) => match code {
                 "workspace_not_found" => Error::WorkspaceGone,
@@ -271,6 +283,8 @@ impl std::fmt::Display for Error {
             Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line.",
             Error::InvalidFolder => "This is not a full path on the host, so nothing was done; enter the whole path, starting from the top folder.",
             Error::FolderNotFound => "The host does not have this folder, so nothing was done; check the path or choose another folder.",
+            Error::FolderNotAllowed => "The host does not show this folder to devices; choose another folder.",
+            Error::FolderUnreadable => "The host cannot read this folder; check its permissions there, or choose another folder.",
             Error::WorkspaceGone => "This workspace is no longer on the host, so nothing was done; choose another one.",
             Error::TabGone => "This tab is no longer on the host, so nothing was done.",
             Error::WorktreesOpen => {
@@ -286,6 +300,10 @@ impl std::fmt::Display for Error {
                 "Git on the host did not create the worktree; its folder may already exist, or the branch may be in use in another worktree."
             }
             Error::SessionGone => "The host no longer has this session, so nothing was started; choose another one, or start a new chat.",
+            Error::OptionsUnavailable => {
+                "The host has no list of models for this agent; start it without choosing a model, or check on the host that it is installed and signed in."
+            }
+            Error::OptionNotOffered => "The host no longer offers this model or effort, so nothing was started; choose again.",
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
