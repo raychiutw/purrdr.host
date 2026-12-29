@@ -24,11 +24,12 @@ use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
 use crate::message::{OutputId, WorkflowId};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
-use crate::other_sources::{self, OtherChatUpdates, OtherChats};
+use crate::other_sources::{self, OtherChat, OtherChatUpdates, OtherChats};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::sessions::{self, PastSessions};
+use crate::slash_commands::{self, SlashCommands};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, ForceStopOutcome, StopReport};
 use crate::tabs;
@@ -304,6 +305,16 @@ impl Connection {
     /// 不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn force_stop(&self, chat: &Chat) -> Result<ForceStopOutcome, Error> {
         stop::force_stop(&self.host, chat).await
+    }
+
+    /// 聊天可用的 slash 指令與 skill,每次都重新讀;Agent 內建的指令不在裡面。`None` 是主機不知道這種 Agent 有哪些。
+    pub async fn slash_commands(&self, chat: &Chat) -> Result<Option<SlashCommands>, Error> {
+        slash_commands::of_chat(&self.host, chat).await
+    }
+
+    /// 同 [`Connection::slash_commands`],給 [`Connection::other_chats`] 裡的聊天。工具不在這台主機上執行的也是 `None`。
+    pub async fn other_slash_commands(&self, chat: &OtherChat) -> Result<Option<SlashCommands>, Error> {
+        slash_commands::of_other_chat(&self.host, chat).await
     }
 
     /// 聊天的 Agent 現在的模型、推理強度、權限模式與 Ultracode,以及可以切換的項目。看的是 Pane 裡現在的 Agent。
@@ -1294,6 +1305,49 @@ mod tests {
         assert_eq!(usage.limits.len(), 1, "不認得的週期不猜");
         assert_eq!((usage.limits[0].period, usage.limits[0].used_percentage), (crate::UsagePeriod::Month, 2.5));
         assert_eq!(usage.account, None, "沒有 email 認不出是誰的方案");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slash_commands_are_not_asked_of_a_host_that_would_list_those_of_another_agent() {
+        let (_relay, connection, mut host) = connected().await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        assert_eq!(connection.slash_commands(&chat).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["slash_list_agents"]).await;
+        let of = |asked: &Value, agent: Value| {
+            let mut listed = agents(asked, "idle");
+            listed["agents"][0]["agent"] = agent;
+            listed
+        };
+        let unknown = async {
+            let asked = host.request().await;
+            host.reply(of(&asked, Value::Null)).await;
+        };
+        let (listed, ()) = tokio::join!(connection.slash_commands(&chat), unknown);
+        assert_eq!(listed, Ok(None), "不知道是哪一種 Agent");
+        nothing_was_sent(&connection, &mut host).await;
+
+        let codex = Chat {
+            agent: Some("Codex".to_owned()),
+            ..chat
+        };
+        let gone = async {
+            let asked = host.request().await;
+            host.reply(of(&asked, json!("codex"))).await;
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["per_agent"]), (&json!("slash.list"), &json!(true)));
+            host.reply(
+                json!({"type": "slash.list.result", "request_id": asked["request_id"], "commands": [], "disabled_plugins": [],
+                "truncated": false, "agent": "claude_code"}),
+            )
+            .await;
+        };
+        let (listed, ()) = tokio::join!(connection.slash_commands(&codex), gone);
+        assert_eq!(listed, Err(Error::ChatChanged), "讀完列表之後才不見的");
     }
 
     #[tokio::test(start_paused = true)]

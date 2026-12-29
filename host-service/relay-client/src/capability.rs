@@ -72,6 +72,10 @@ pub enum Capability {
     Changes,
     /// 認出改名的檔案;沒有的話是一個刪除加一個新檔。
     Renames,
+    /// 列出聊天可用的 slash 指令與 skill。
+    SlashCommands,
+    /// 同上,herdr 以外的工具裡的聊天。
+    OtherSlashCommands,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -117,6 +121,8 @@ impl Capability {
             Capability::ToolOutput => Sign::Feature("paged_tool_output"),
             Capability::Changes => Sign::Since(0, 7, 0),
             Capability::Renames => Sign::Feature("git_renames"),
+            Capability::SlashCommands => Sign::Feature("slash_list_agents"),
+            Capability::OtherSlashCommands => Sign::Feature("slash_list_sources"),
         }
     }
 }

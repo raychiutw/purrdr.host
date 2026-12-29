@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use purrdr_protocol::{Agent, AgentCapability, AgentSourceState, AgentsListResult, ErrorCode, ServerMessage};
 
 use crate::capability::Capability;
-use crate::chats::{self, ChatId, ChatStatus, printable};
+use crate::chats::{self, ChatId, ChatStatus, printable, shown};
 use crate::conversation::ConversationId;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet};
@@ -166,7 +166,6 @@ fn other_chats(listed: AgentsListResult) -> OtherChats {
 /// herdr 的 Agent 是空的。
 fn other_chat(agent: Agent) -> Option<OtherChat> {
     let source = agent.source?;
-    let shown = |text: Option<String>| text.map(|text| printable(&text)).filter(|text| !text.is_empty());
     Some(OtherChat {
         id: ChatId(agent.pane_id),
         source_name: shown(agent.source_name).unwrap_or_else(|| printable(&source)),

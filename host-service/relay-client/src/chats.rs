@@ -147,6 +147,11 @@ pub(crate) fn printable(text: &str) -> String {
     kept.trim().to_owned()
 }
 
+/// 可以顯示的一行;沒有內容就是沒有。
+pub(crate) fn shown(text: Option<String>) -> Option<String> {
+    text.map(|text| printable(&text)).filter(|text| !text.is_empty())
+}
+
 /// 聊天列表的變化。放掉就停止。
 pub struct ChatUpdates(Feed<Vec<Chat>>);
 

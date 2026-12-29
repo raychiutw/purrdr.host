@@ -156,6 +156,7 @@ mod relay_client_other_sources;
 mod relay_client_reached_herdr;
 mod relay_client_requests;
 mod relay_client_sessions;
+mod relay_client_slash_commands;
 #[cfg(unix)]
 mod relay_client_ssh;
 mod relay_client_tabs;
