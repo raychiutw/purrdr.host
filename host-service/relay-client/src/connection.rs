@@ -14,9 +14,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::capability::{Capability, Greeting};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
-use crate::connector::Connector;
 use crate::conversation::{Conversation, ConversationId};
-use crate::credentials::Credentials;
 use crate::error::Error;
 use crate::folders::{self, FolderListing};
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
@@ -567,8 +565,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::connector::{BoxFuture, Dial, DialError, Incoming, Wire};
-    use crate::credentials::{Access, RelayAccess};
+    use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Wire};
+    use crate::credentials::{Access, Credentials, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
     use crate::{AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, PermissionMode, RequestChange, RequestContent};
 
