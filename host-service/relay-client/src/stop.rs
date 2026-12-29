@@ -1,6 +1,6 @@
-//! 停止 Agent 這一輪。不自動重送:結果不明時由使用者看過再決定。
+//! 停止 Agent 這一輪,與強制結束。不自動重送:結果不明時由使用者看過再決定。
 
-use purrdr_protocol::{AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, ClientMessage, PaneSendKeys, ServerMessage};
+use purrdr_protocol::{Agent, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, ClientMessage, PaneSendKeys, ServerMessage};
 
 use crate::capability::Capability;
 use crate::chats::{self, Chat};
@@ -71,24 +71,71 @@ fn report(outcome: StopOutcome, result: &AgentStopResult) -> StopReport {
 
 /// 主機不會停這種 Agent,由 client 送 Esc;只在它正在工作時送,不然會變成取消別的東西。
 async fn interrupt(host: &Host, chat: &Chat) -> Result<StopOutcome, Error> {
-    let listed = chats::list(host).await?;
-    let agent = listed.agents.iter().find(|agent| agent.pane_id == chat.id.0).ok_or(Error::ChatChanged)?;
-    match agent.status {
+    match current(host, chat).await?.status {
         AgentStatus::Working => {}
         AgentStatus::Blocked => return Ok(StopOutcome::NeedsAnswer),
         _ => return Ok(StopOutcome::NothingRunning),
     }
-    let escape = |request_id| {
+    press(host, chat, "esc", expected_session(chat)).await?;
+    Ok(StopOutcome::Requested)
+}
+
+/// 要求強制結束的結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ForceStopOutcome {
+    /// 送出 Ctrl-C 了;主機不確認結果,看聊天的狀態。
+    Requested,
+    /// Agent 已經停下來,沒有送。
+    NothingRunning,
+    /// Agent 在等使用者回答,沒有送。
+    NeedsAnswer,
+    /// 主機看不出 Agent 在做什麼,沒有送;到終端機處理。
+    Unclear,
+}
+
+pub(crate) async fn force_stop(host: &Host, chat: &Chat) -> Result<ForceStopOutcome, Error> {
+    host.may_write()?;
+    host.require(Capability::ForceStop)?;
+    let agent = current(host, chat).await?;
+    if agent.source.is_some() {
+        return Err(Error::ActionUnsupported);
+    }
+    let session = agent.session.map(|session| session.value);
+    let expected = expected_session(chat);
+    let is_another = chat.agent.is_some() && chat.agent != agent.agent.as_deref().map(chats::agent_name);
+    if is_another || expected.is_some() && expected != session {
+        return Err(Error::ChatChanged);
+    }
+    match agent.status {
+        AgentStatus::Working => {}
+        AgentStatus::Blocked => return Ok(ForceStopOutcome::NeedsAnswer),
+        AgentStatus::Idle | AgentStatus::Done => return Ok(ForceStopOutcome::NothingRunning),
+        AgentStatus::Unknown | AgentStatus::Unrecognized => return Ok(ForceStopOutcome::Unclear),
+    }
+    press(host, chat, "ctrl+c", session).await?;
+    Ok(ForceStopOutcome::Requested)
+}
+
+/// 聊天的 Agent 現在的樣子;不在了是 [`Error::ChatChanged`]。
+async fn current(host: &Host, chat: &Chat) -> Result<Agent, Error> {
+    let listed = chats::list(host).await?;
+    listed.agents.into_iter().find(|agent| agent.pane_id == chat.id.0).ok_or(Error::ChatChanged)
+}
+
+/// 送一次按鍵;Pane 裡已經不是 `session` 時主機不送。
+async fn press(host: &Host, chat: &Chat, key: &str, session: Option<String>) -> Result<(), Error> {
+    let press = |request_id| {
         ClientMessage::PaneSendKeys(PaneSendKeys {
             request_id,
             pane_id: chat.id.0.clone(),
-            keys: vec!["esc".to_owned()],
-            expected_session: expected_session(chat),
+            keys: vec![key.to_owned()],
+            expected_session: session,
             expected_screen: None,
         })
     };
-    match host.request(escape).await? {
-        ServerMessage::PaneSendKeysResult(_) => Ok(StopOutcome::Requested),
+    match host.request(press).await? {
+        ServerMessage::PaneSendKeysResult(_) => Ok(()),
         ServerMessage::ErrorMessage(error) => Err(Error::of_change(&error, Error::of_host)),
         _ => Err(Error::OutcomeUnknown),
     }

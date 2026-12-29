@@ -12,6 +12,8 @@ pub enum Capability {
     Conversations,
     /// 停止 Agent。
     Stop,
+    /// 對 Agent 送 Ctrl-C。
+    ForceStop,
     /// 接收與回答核准。
     Approvals,
     /// 主機判斷核准內容是不是全部;沒有的話仍收得到核准,只是不知道。
@@ -59,6 +61,7 @@ impl Capability {
         match self {
             Capability::Conversations => Sign::Feature("conversation_channel"),
             Capability::Stop => Sign::Feature("agent_stop"),
+            Capability::ForceStop => Sign::Since(0, 7, 0),
             Capability::Approvals => Sign::Feature("agent_requests"),
             Capability::ApprovalCompleteness => Sign::Feature("approval_completeness"),
             Capability::DenyReason => Sign::Feature("deny_reason"),

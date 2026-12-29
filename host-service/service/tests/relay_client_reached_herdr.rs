@@ -83,6 +83,7 @@ impl Prepared {
             ("agent.prompt", within(connection.send(&self.message)).await.err()),
             ("first message", within(connection.send(&self.first)).await.err()),
             ("agent.stop", within(connection.stop(&self.chat)).await.err()),
+            ("ctrl+c", within(connection.force_stop(&self.chat)).await.err()),
         ]
     }
 }
@@ -105,8 +106,8 @@ async fn a_change_herdr_may_have_received_has_an_unknown_outcome_and_is_not_repe
     }
 
     for ((method, count), (_, before)) in counts(&host.herdr).into_iter().zip(before) {
-        let messages = if method == "agent.prompt" { 2 } else { 1 };
-        assert_eq!(count - before, messages, "{method} 不重送");
+        let times = if matches!(method, "agent.prompt" | "pane.send_keys") { 2 } else { 1 };
+        assert_eq!(count - before, times, "{method} 不重送");
     }
     assert_eq!(
         within(connection.send(&prepared.message)).await,

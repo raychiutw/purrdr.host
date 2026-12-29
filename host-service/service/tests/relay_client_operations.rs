@@ -8,8 +8,8 @@ use std::sync::Arc;
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
-    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, LastMessage, Message, OutgoingMessage, Part,
-    Role, StopOutcome, StopReport, TabId,
+    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, ForceStopOutcome, LastMessage, Message,
+    OutgoingMessage, Part, Role, StopOutcome, StopReport, TabId,
 };
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, Way, within};
@@ -591,6 +591,77 @@ async fn a_stop_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     assert_eq!(host.herdr.count("pane.send_keys"), 1);
 }
 
+async fn a_working_agent_is_force_stopped_with_one_ctrl_c(way: Way) {
+    for agent in ["claude", "codex"] {
+        let host = RelayHost::start(herdr_for_stopping(agent, &[]).await).await;
+        let connection = host.connect(way).await;
+        let chat = first_chat(&connection).await;
+
+        assert_eq!(within(connection.force_stop(&chat)).await, Ok(ForceStopOutcome::Requested));
+        assert_eq!(sent_keys(&host.herdr), [json!(["ctrl+c"])]);
+
+        let watcher = host.connect_read_only(way).await;
+        assert_eq!(within(watcher.force_stop(&chat)).await, Err(Error::ReadOnly));
+        assert_eq!(sent_keys(&host.herdr).len(), 1);
+    }
+}
+
+async fn an_agent_that_stopped_waits_or_changed_is_not_force_stopped(way: Way) {
+    let host = RelayHost::start(herdr_for_stopping("claude", &[]).await).await;
+    let connection = host.connect(way).await;
+    let chat = first_chat(&connection).await;
+    for (status, expected) in [
+        ("idle", ForceStopOutcome::NothingRunning),
+        ("done", ForceStopOutcome::NothingRunning),
+        ("blocked", ForceStopOutcome::NeedsAnswer),
+        ("unknown", ForceStopOutcome::Unclear),
+    ] {
+        host.herdr.set_reply("session.snapshot", panes(&[("w1:p1", status)]));
+        assert_eq!(within(connection.force_stop(&chat)).await, Ok(expected), "{status}");
+    }
+
+    let mut another_session = panes(&[("w1:p1", "working")]);
+    another_session["result"]["snapshot"]["agents"][0]["agent_session"]["value"] = json!("another-session");
+    let mut another_agent = panes(&[("w1:p1", "working")]);
+    another_agent["result"]["snapshot"]["agents"][0]["agent"] = json!("codex");
+    for changed in [another_session, another_agent, panes(&[("w1:p2", "working")])] {
+        host.herdr.set_reply("session.snapshot", changed);
+        assert_eq!(within(connection.force_stop(&chat)).await, Err(Error::ChatChanged));
+    }
+    assert_eq!(sent_keys(&host.herdr), Vec::<Value>::new());
+}
+
+async fn an_agent_replaced_while_it_is_force_stopped_does_not_get_the_key(way: Way) {
+    let host = RelayHost::start(herdr_for_stopping("claude", &[]).await).await;
+    let connection = Arc::new(host.connect(way).await);
+    let chat = first_chat(&connection).await;
+    let mut replaced = panes(&[("w1:p1", "working")]);
+    replaced["result"]["snapshot"]["agents"][0]["agent_session"]["value"] = json!("another-session");
+    host.herdr.reply_once("session.snapshot", panes(&[("w1:p1", "working")]));
+    host.herdr.set_reply("session.snapshot", replaced);
+
+    assert_eq!(within(connection.force_stop(&chat)).await, Err(Error::ChatChanged));
+    assert_eq!(sent_keys(&host.herdr), Vec::<Value>::new());
+}
+
+async fn a_force_stop_whose_outcome_is_unknown_is_not_repeated(way: Way) {
+    let host = RelayHost::start(herdr_for_stopping("claude", &[]).await).await;
+    let connection = Arc::new(host.connect(way).await);
+    let chat = first_chat(&connection).await;
+    let _gate = host.herdr.hold_next("pane.send_keys");
+    let stopping = tokio::spawn({
+        let connection = connection.clone();
+        async move { connection.force_stop(&chat).await }
+    });
+    host.herdr.wait_until(|herdr| herdr.count("pane.send_keys") == 1).await;
+
+    let host = host.restart().await;
+
+    assert_eq!(within(stopping).await.unwrap(), Err(Error::OutcomeUnknown));
+    within(connection.chats()).await.unwrap();
+    assert_eq!(host.herdr.count("pane.send_keys"), 1);
+}
+
 crate::each_way! {
     a_connection_tells_what_the_host_supports_and_whether_the_device_is_read_only
     a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_again
@@ -612,4 +683,8 @@ crate::each_way! {
     an_agent_is_stopped_and_what_still_runs_is_reported
     an_agent_the_host_cannot_stop_is_interrupted_only_while_it_works
     a_stop_whose_outcome_is_unknown_is_not_repeated
+    a_working_agent_is_force_stopped_with_one_ctrl_c
+    an_agent_that_stopped_waits_or_changed_is_not_force_stopped
+    an_agent_replaced_while_it_is_force_stopped_does_not_get_the_key
+    a_force_stop_whose_outcome_is_unknown_is_not_repeated
 }

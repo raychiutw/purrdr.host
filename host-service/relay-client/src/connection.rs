@@ -27,7 +27,7 @@ use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::sessions::{self, PastSessions};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
-use crate::stop::{self, StopReport};
+use crate::stop::{self, ForceStopOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
 use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
@@ -225,6 +225,13 @@ impl Connection {
     /// 停止 Agent 這一輪。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn stop(&self, chat: &Chat) -> Result<StopReport, Error> {
         stop::stop(&self.host, chat).await
+    }
+
+    /// 對停不下來的 Agent 的 Pane 送一次 Ctrl-C。和 [`Connection::stop`] 不同:可能連 Agent 程式一起結束,聊天就不在了,先問過使用者。
+    /// 只在 Agent 正在工作時送;已經換成別的 Agent 或別的對話是 [`Error::ChatChanged`],不在 herdr 裡的聊天是 [`Error::ActionUnsupported`]。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
+    pub async fn force_stop(&self, chat: &Chat) -> Result<ForceStopOutcome, Error> {
+        stop::force_stop(&self.host, chat).await
     }
 
     /// 跟著所有等使用者回答的核准與提問。
@@ -836,6 +843,28 @@ mod tests {
 
         let (_relay, connection, _host) = connected_to("0.15.0").await;
         assert!(connection.supports(Capability::CloseTab));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_agent_in_a_pane_on_a_host_that_checks_the_session_is_force_stopped() {
+        let (_relay, connection, mut host) = connected_to("0.6.9").await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "working")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        assert_eq!(connection.force_stop(&chat).await, Err(Error::HostTooOld), "舊主機不看 session 就送");
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.7.0").await;
+        let elsewhere = async {
+            let asked = host.request().await;
+            let mut listed = agents(&asked, "working");
+            listed["agents"][0]["source"] = json!("orca");
+            host.reply(listed).await;
+        };
+        let (refused, ()) = tokio::join!(connection.force_stop(&chat), elsewhere);
+        assert_eq!(refused, Err(Error::ActionUnsupported));
+        nothing_was_sent(&connection, &mut host).await;
     }
 
     #[tokio::test(start_paused = true)]

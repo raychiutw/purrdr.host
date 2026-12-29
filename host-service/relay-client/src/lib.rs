@@ -71,7 +71,7 @@ pub use ssh::{SshJoin, SshSettings};
 pub use ssh_destination::SshDestination;
 pub use ssh_host_key::SshHostKey;
 pub use status::{ConnectionStatus, ConnectionStatuses};
-pub use stop::{StopOutcome, StopReport};
+pub use stop::{ForceStopOutcome, StopOutcome, StopReport};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 pub use this_computer::{HostInstallation, ThisComputer};
 pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};
