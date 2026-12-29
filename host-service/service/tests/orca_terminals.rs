@@ -422,7 +422,7 @@ async fn the_computer_gets_its_size_back_before_the_host_service_ends() {
     assert_eq!(orca.terminal_size(PANE_KEY), (40, 6));
 }
 
-async fn record(service: &TestHostService) -> String {
+fn saved_record(service: &TestHostService) -> String {
     std::fs::read_to_string(service.state_path.join("orca-fitted-terminals.json")).unwrap_or_default()
 }
 
@@ -454,7 +454,7 @@ async fn leaving_after_the_computer_took_the_terminal_back_leaves_its_choice_alo
     service.service.restore_terminals().await;
 
     assert_eq!(orca.requests("terminal.setDisplayMode"), Vec::<Value>::new());
-    assert!(!record(&service).await.contains(PANE_KEY));
+    assert!(!saved_record(&service).contains(PANE_KEY));
 }
 
 #[tokio::test]
@@ -502,7 +502,7 @@ async fn a_restore_that_keeps_failing_is_kept_for_the_next_connection() {
     orca.refuse_with("terminal.setDisplayMode", "runtime_error");
     close(&mut client, "t").await;
     wait_until(|| orca.requests("terminal.setDisplayMode").len() >= 2, "重試").await;
-    assert!(record(&service).await.contains(PANE_KEY));
+    assert!(saved_record(&service).contains(PANE_KEY));
     orca.refuse(None);
     orca.stop().await;
     orca.listen().await;
@@ -519,10 +519,10 @@ async fn an_incomplete_terminal_list_does_not_forget_the_size_to_restore() {
     orca.truncate_terminal_list(true);
     let listed = orca.requests("terminal.list").len();
     orca.listen().await;
-    wait_until(|| orca.requests("terminal.list").len() > listed, "重新連上後查清單").await;
+    wait_until(|| orca.requests("terminal.list").len() >= listed + 2, "重新連上後查清單").await;
     service.service.restore_terminals().await;
 
-    assert!(record(&service).await.contains(PANE_KEY));
+    assert!(saved_record(&service).contains(PANE_KEY));
 }
 
 #[tokio::test]
@@ -534,15 +534,52 @@ async fn a_phone_that_opens_while_the_size_is_being_restored_keeps_its_record() 
     orca.hold_replies("terminal.setDisplayMode");
     orca.listen().await;
     wait_until(|| !orca.requests("terminal.setDisplayMode").is_empty(), "補還原").await;
+    // 新的手機只看得到訂閱當下的畫面。
+    orca.hold_terminal_events();
     agent_until(&mut client, |agent| offers(agent, "terminal")).await;
     open(&mut client, "again").await;
     wait_until(|| orca.terminal_viewers(PANE_KEY).1 == 1, "新的訂閱").await;
-    orca.release_replies();
-    sized(&orca, (100, 50)).await;
+    orca.release_held_replies();
     wait_until(|| orca.requests("terminal.setDisplayMode").len() == 2, "改回 auto").await;
-
-    assert!(record(&service).await.contains(PANE_KEY));
+    sized(&orca, (100, 50)).await;
+    // 補還原做完之前,新的手機就離開了。
+    let listed = orca.requests("terminal.list").len();
+    orca.hold_next_reply("terminal.list");
+    close(&mut client, "again").await;
+    wait_until(|| orca.requests("terminal.list").len() > listed, "離開後查清單").await;
+    orca.release_replies();
     service.service.restore_terminals().await;
+
+    assert_eq!(orca.terminal_size(PANE_KEY), (40, 6));
+    assert!(!saved_record(&service).contains(PANE_KEY));
+}
+
+#[tokio::test]
+async fn leaving_right_as_the_computer_takes_the_terminal_back_leaves_its_choice_alone() {
+    let orca = orca_with_a_terminal().await;
+    let (service, mut client, _screen) = fitted(&orca).await;
+
+    orca.hold_terminal_events();
+    orca.take_back(PANE_KEY);
+    close(&mut client, "t").await;
+    service.service.restore_terminals().await;
+
+    assert_eq!(orca.requests("terminal.setDisplayMode"), Vec::<Value>::new());
+    assert!(!saved_record(&service).contains(PANE_KEY));
+}
+
+#[tokio::test]
+async fn leaving_before_hearing_the_phone_size_is_back_still_restores_it() {
+    let orca = orca_with_a_terminal().await;
+    let (service, mut client, mut screen) = fitted(&orca).await;
+    orca.resize_terminal(PANE_KEY, 77, 20);
+    resized(&mut client, &mut screen, (77, 20)).await;
+
+    orca.hold_terminal_events();
+    orca.resize_terminal(PANE_KEY, 100, 50);
+    close(&mut client, "t").await;
+    service.service.restore_terminals().await;
+
     assert_eq!(orca.terminal_size(PANE_KEY), (40, 6));
 }
 
@@ -594,7 +631,7 @@ async fn rotating_after_the_computer_took_the_terminal_back_still_leaves_it_alon
     service.service.restore_terminals().await;
 
     assert_eq!(orca.requests("terminal.setDisplayMode"), Vec::<Value>::new());
-    assert!(!record(&service).await.contains(PANE_KEY));
+    assert!(!saved_record(&service).contains(PANE_KEY));
 }
 
 #[tokio::test]
@@ -611,7 +648,7 @@ async fn leaving_before_the_screen_arrives_does_not_touch_a_terminal_the_compute
     service.service.restore_terminals().await;
 
     assert_eq!(orca.requests("terminal.setDisplayMode"), Vec::<Value>::new());
-    assert!(!record(&service).await.contains(PANE_KEY));
+    assert!(!saved_record(&service).contains(PANE_KEY));
 }
 
 #[tokio::test]
@@ -621,17 +658,19 @@ async fn a_refused_restore_does_not_later_undo_the_computer_taking_the_terminal_
     orca.refuse_with("terminal.setDisplayMode", "runtime_error");
     close(&mut client, "t").await;
     wait_until(|| orca.requests("terminal.setDisplayMode").len() >= 2, "重試").await;
+    // 主機收到第二次被拒的回覆、記完了,才斷線。
+    wait_until(|| saved_record(&service).contains(r#""pinned":false"#), "記下被拒").await;
     orca.refuse(None);
 
     orca.stop().await;
     orca.take_back(PANE_KEY);
-    let (sent, listed) = (orca.requests("terminal.setDisplayMode").len(), orca.requests("terminal.list").len());
+    let sent = orca.requests("terminal.setDisplayMode").len();
     orca.listen().await;
-    wait_until(|| orca.requests("terminal.list").len() > listed, "重新連上後查清單").await;
+    wait_until(|| !saved_record(&service).contains(PANE_KEY), "刪掉紀錄").await;
     service.service.restore_terminals().await;
 
     assert_eq!(orca.requests("terminal.setDisplayMode").len(), sent);
-    assert!(!record(&service).await.contains(PANE_KEY));
+    assert!(!saved_record(&service).contains(PANE_KEY));
 }
 
 #[tokio::test]

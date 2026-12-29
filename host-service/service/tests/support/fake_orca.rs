@@ -308,6 +308,7 @@ impl Journal {
 
 #[derive(Default)]
 struct Chats {
+    holds_terminal_events: bool,
     rows: Vec<Value>,
     summaries: BTreeMap<String, Value>,
     journals: HashMap<String, Journal>,
@@ -709,6 +710,9 @@ impl Subscribed {
             } => {
                 let terminal = &chats.terminals[pane_key.as_str()];
                 if terminal.handle != *handle {
+                    return Vec::new();
+                }
+                if chats.holds_terminal_events && after.is_some() {
                     return Vec::new();
                 }
                 let Some(seen) = after.replace(terminal.happened.len()) else {
@@ -1249,6 +1253,16 @@ impl FakeOrca {
     /// 只扣下一個。
     pub fn hold_next_reply(&self, method: &'static str) {
         *self.shared.held_once.lock().unwrap() = Some(method);
+    }
+
+    /// 放出扣著的回覆,之後的照樣扣。
+    pub fn release_held_replies(&self) {
+        self.shared.released.send_replace(());
+    }
+
+    /// 快照之後的終端機變化(`Resized` 等)先不送給任何訂閱。
+    pub fn hold_terminal_events(&self) {
+        self.change_chats(|chats| chats.holds_terminal_events = true);
     }
 
     pub fn release_replies(&self) {

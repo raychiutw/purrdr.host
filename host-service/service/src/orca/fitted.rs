@@ -37,12 +37,12 @@ pub(super) struct Debt {
     unconfirmed: Option<Size>,
     /// 我們叫 Orca 停在 desktop 模式,還沒改回 auto。
     pinned: bool,
-    /// 最近一次回報;`None` 是不知道。重啟後由呼叫端重新看。
+    /// 這次執行裡要過幾次尺寸;還原做完時用來分辨途中有沒有新的手機。
     #[serde(skip)]
-    last: Option<Report>,
+    asks: u64,
 }
 
-/// 我們對終端機現在這個尺寸知道什麼。
+/// 剛看到的終端機尺寸是誰的。只用看一眼的結果決定,訂閱串流裡的回報可能是舊的。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Standing {
     /// 確認是我們排的:換回電腦尺寸(desktop),解除訂閱後改回 auto。
@@ -51,17 +51,8 @@ pub(super) enum Standing {
     Pinned,
     /// 確認是別人的(電腦收回控制、其他手機選了尺寸):什麼都不送,紀錄可以刪。
     Theirs,
-    /// 不知道:先唯讀看一眼再決定;看不到就留著紀錄,什麼都不送。
+    /// 看了也不知道(要的尺寸還沒確認):留著紀錄,什麼都不送。
     Unknown,
-}
-
-/// 串流最近的回報說的。
-pub(super) fn standing(debt: &Debt) -> Standing {
-    match debt.last {
-        // 沒看到,或要了新尺寸還沒看到結果:串流裡的可能是舊的。
-        Some(report) if debt.unconfirmed.is_none() => classify(debt, report),
-        _ => Standing::Unknown,
-    }
 }
 
 /// 這個回報是現況時,它是誰的。
@@ -89,15 +80,14 @@ impl Debt {
             self.sizes.push(size);
         }
         self.unconfirmed = Some(size);
-        self.last = None;
+        self.asks += 1;
     }
 
-    /// 串流斷了:之前的回報可能過時。
-    pub fn lost_sight(&mut self) {
-        self.last = None;
+    pub fn asks(&self) -> u64 {
+        self.asks
     }
 
-    /// 剛看到的終端機現況(不是串流裡可能過時的回報)。
+    /// 剛看到的終端機現況(串流裡的回報可能過時,不拿來決定)。
     pub fn looked(&mut self, report: Report) -> Standing {
         self.observe(report);
         // 現在是手機顯示:我們停的 desktop 已經不在了。
@@ -110,7 +100,6 @@ impl Debt {
             self.unconfirmed = None;
             self.pinned = false;
         }
-        self.last = Some(report);
     }
 
     /// Orca 沒有套用:那個尺寸不是我們排的。
@@ -124,7 +113,6 @@ impl Debt {
     pub fn pin(&mut self) {
         self.pinned = true;
         self.unconfirmed = None;
-        self.last = None;
     }
 
     pub fn unpin(&mut self) {
@@ -189,7 +177,7 @@ impl Fitted {
         let before = panes.get(pane_key).cloned();
         let mut debt = before.clone().unwrap_or_default();
         change(&mut debt);
-        let is_saved = before.is_some_and(|before| Debt { last: debt.last, ..before } == debt);
+        let is_saved = before.is_some_and(|before| Debt { asks: debt.asks, ..before } == debt);
         if debt.is_empty() {
             if panes.remove(pane_key).is_some() {
                 self.save(&panes);
@@ -298,7 +286,7 @@ mod tests {
 
     type Event = fn(&mut Debt);
 
-    const EVENTS: [(&str, Event); 9] = [
+    const EVENTS: [(&str, Event); 8] = [
         ("旋轉有套用", |debt| {
             debt.ask(ROTATED);
             debt.observe(phone(ROTATED));
@@ -318,30 +306,39 @@ mod tests {
             debt.ask(PHONE);
             debt.observe(phone(PHONE));
         }),
-        ("串流斷了", Debt::lost_sight),
         ("還原被拒", |debt| {
             debt.pin();
             debt.unpin();
         }),
     ];
 
+    /// 看一眼看到電腦尺寸、手機要過的尺寸、別的尺寸時,各是誰的。
+    fn seen(debt: &Debt) -> [Standing; 3] {
+        [COMPUTER, phone(PHONE), phone(OTHER)].map(|report| debt.clone().looked(report))
+    }
+
     #[test]
-    fn every_situation_after_every_event_says_what_leaving_knows() {
+    fn every_situation_after_every_event_says_what_a_look_means() {
         use Standing::{Ours, Pinned, Theirs, Unknown};
-        // 列是現況,欄依 `EVENTS`;倒數第二欄是串流斷了,最後一欄是還原被拒。
+        const T: [Standing; 3] = [Theirs, Ours, Theirs];
+        // 還沒看到要的尺寸:別的尺寸可能只是還沒套用。
+        const U: [Standing; 3] = [Theirs, Ours, Unknown];
+        const P: [Standing; 3] = [Pinned, Ours, Theirs];
+        const Q: [Standing; 3] = [Pinned, Ours, Unknown];
+        // 列是現況,欄依 `EVENTS`。
         let expected = [
-            [Ours, Unknown, Unknown, Ours, Unknown, Unknown, Ours, Unknown, Unknown],
-            [Ours, Unknown, Unknown, Theirs, Unknown, Unknown, Ours, Unknown, Unknown],
-            [Ours, Unknown, Unknown, Theirs, Unknown, Unknown, Ours, Unknown, Unknown],
-            [Ours, Unknown, Unknown, Pinned, Unknown, Unknown, Ours, Unknown, Unknown],
-            [Ours, Unknown, Unknown, Unknown, Unknown, Unknown, Ours, Unknown, Unknown],
-            [Ours, Unknown, Unknown, Unknown, Unknown, Unknown, Ours, Unknown, Unknown],
+            [T, T, U, T, U, U, T, T],
+            [T, T, U, T, U, U, T, T],
+            [T, T, U, T, U, U, T, T],
+            [T, P, Q, P, Q, Q, T, T],
+            [T, T, U, U, U, U, T, T],
+            [T, T, U, T, U, U, T, T],
         ];
         for ((situation, debt), row) in situations().into_iter().zip(expected) {
             for ((event, happen), expected) in EVENTS.into_iter().zip(row) {
                 let mut debt = debt.clone();
                 happen(&mut debt);
-                assert_eq!(standing(&debt), expected, "{situation} → {event}");
+                assert_eq!(seen(&debt), expected, "{situation} → {event}");
             }
         }
     }
