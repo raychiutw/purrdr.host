@@ -1741,6 +1741,16 @@ pub struct ConversationPage {
     pub metadata: Option<ConversationMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ConversationProgress>,
+    /// Agent 建議的下一句提示詞(raychiutw/purrdr.host#568;welcome.features 有 conversation_suggestion 的主機才會帶)。有 text 是換成這一句,物件裡沒有 text 是拿掉,整個欄位缺席是沒變。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<ConversationSuggestion>,
+}
+
+/// 建議提示詞目前的值。text 缺席表示沒有建議。機密遮蔽與訊息相同。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationSuggestion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// 對話目前的設定(最新值,由對話紀錄讀出)。model:Claude 取非 sidechain、非 <synthetic>、非 API 錯誤的 assistant 行與 /model 的輸出,Codex 取 turn_context,Pi/OMP 取 model_change 與 assistant,Antigravity 取 PLANNER_RESPONSE,Grok 取 _meta.modelId;effort:Claude 的行與 /effort 的輸出、Codex 的 turn_context、Pi/OMP 的 thinking_level_change;approval_policy 只有 Codex(turn_context.approval_policy)。

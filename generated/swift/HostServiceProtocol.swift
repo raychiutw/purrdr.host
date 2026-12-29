@@ -3759,14 +3759,17 @@ extension HostServiceProtocol {
         public var olderCursor: String?
         public var metadata: ConversationMetadata?
         public var progress: ConversationProgress?
+        /// Agent 建議的下一句提示詞(raychiutw/purrdr.host#568;welcome.features 有 conversation_suggestion 的主機才會帶)。有 text 是換成這一句,物件裡沒有 text 是拿掉,整個欄位缺席是沒變。
+        public var suggestion: ConversationSuggestion?
 
-        public init(reset: Bool, messages: [String], cursor: String? = nil, olderCursor: String? = nil, metadata: ConversationMetadata? = nil, progress: ConversationProgress? = nil) {
+        public init(reset: Bool, messages: [String], cursor: String? = nil, olderCursor: String? = nil, metadata: ConversationMetadata? = nil, progress: ConversationProgress? = nil, suggestion: ConversationSuggestion? = nil) {
             self.reset = reset
             self.messages = messages
             self.cursor = cursor
             self.olderCursor = olderCursor
             self.metadata = metadata
             self.progress = progress
+            self.suggestion = suggestion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -3776,6 +3779,22 @@ extension HostServiceProtocol {
             case olderCursor = "older_cursor"
             case metadata
             case progress
+            case suggestion
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 建議提示詞目前的值。text 缺席表示沒有建議。機密遮蔽與訊息相同。
+    public struct ConversationSuggestion: Codable, Sendable, Equatable {
+        public var text: String?
+
+        public init(text: String? = nil) {
+            self.text = text
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case text
         }
     }
 }

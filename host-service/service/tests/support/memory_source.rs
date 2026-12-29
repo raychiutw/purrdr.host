@@ -279,6 +279,7 @@ fn message(number: usize, role: &str, text: &str) -> String {
 
 fn page(reset: bool, messages: Vec<String>) -> ConversationPage {
     ConversationPage {
+        suggestion: None,
         reset,
         messages,
         cursor: None,

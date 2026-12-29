@@ -231,6 +231,7 @@ impl Page {
             row: None,
         });
         ConversationPage {
+            suggestion: None,
             reset,
             messages: shown(&self.rows).into_iter().map(|message| message.text).collect(),
             cursor: None,
@@ -533,6 +534,7 @@ impl Updates {
 
     fn context_page(&self, progress: ConversationProgress) -> ConversationPage {
         ConversationPage {
+            suggestion: None,
             reset: false,
             messages: Vec::new(),
             cursor: Some(Position::after(self.newest.as_ref(), &self.epoch).cursor()),
@@ -584,6 +586,7 @@ impl Updates {
             }
         }
         ConversationPage {
+            suggestion: None,
             reset: false,
             messages,
             cursor: Some(Position::after(self.newest.as_ref(), &self.epoch).cursor()),

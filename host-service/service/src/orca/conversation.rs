@@ -290,6 +290,7 @@ fn progress(context: &ContextReading) -> Option<ConversationProgress> {
 
 fn page_of(messages: &[Message], position: Option<&Position>) -> ConversationPage {
     ConversationPage {
+        suggestion: None,
         reset: false,
         messages: messages.iter().map(|message| message.text.clone()).collect(),
         cursor: position.map(Position::cursor),

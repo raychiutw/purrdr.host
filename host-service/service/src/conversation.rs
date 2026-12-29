@@ -774,6 +774,7 @@ fn snapshot_with(
         stream.sent = window.chunk.start + window.chunk.records[..line].iter().map(|record| record.length + 1).sum::<u64>();
     }
     let page = ConversationPage {
+        suggestion: None,
         reset: true,
         messages: window.messages,
         cursor: Some(stream.live_cursor()?),
@@ -824,6 +825,7 @@ fn resume(
         Advance::Page(page) => Ok((page, stream)),
         Advance::Idle => {
             let page = ConversationPage {
+                suggestion: None,
                 reset: false,
                 messages: Vec::new(),
                 cursor: Some(stream.live_cursor()?),
@@ -847,6 +849,7 @@ pub(crate) fn older(path: &Path, agent: AgentKind, cursor: &str, limit: usize, m
     let branch = cursor_branch(cursor);
     let window = read_window(path, agent, offset, limit, snapshot_max_bytes(max_bytes), branch.as_ref(), false)?;
     Ok(ConversationPage {
+        suggestion: None,
         reset: false,
         messages: window.messages,
         cursor: None,
@@ -901,6 +904,7 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
                 Err(failure) => return Advance::Failed(failure),
             };
             Advance::Page(ConversationPage {
+                suggestion: None,
                 reset: false,
                 messages,
                 cursor: Some(cursor),
@@ -922,6 +926,7 @@ pub(crate) fn settle(path: &Path, stream: &mut StreamState) -> Result<Option<Con
     }
     stream.sent = stream.cursor;
     Ok(Some(ConversationPage {
+        suggestion: None,
         reset: false,
         messages: message_texts(&released, &LineSources::contiguous(path, 0, &[])),
         cursor: Some(stream.live_cursor()?),
@@ -957,6 +962,7 @@ pub(crate) async fn forward_updates(stream_id: String, mut updates: BoxStream<'s
 
 fn ended_page() -> ConversationPage {
     ConversationPage {
+        suggestion: None,
         reset: false,
         messages: Vec::new(),
         cursor: None,
