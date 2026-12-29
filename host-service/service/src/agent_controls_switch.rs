@@ -25,7 +25,7 @@ use crate::agent_controls::{self, ControlSource, ControlState, ControlValue, Con
 use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
 use crate::claude_composer;
-use crate::connection::{error, guard_error, herdr_error};
+use crate::connection::{error, guard_error, herdr_error, telling_reach};
 use crate::conversation::{CommandOutput, parse_command_output};
 use crate::herdr_client::{HerdrClient, HerdrFailure, Reach};
 use crate::herdr_state::HerdrState;
@@ -816,13 +816,13 @@ impl<'a> LivePane<'a> {
             failure: None,
             transcript: None,
             sent_keys: false,
-            reach: Reach::nothing_sent(),
+            reach: Reach::Never,
         }
     }
 
     async fn send(&mut self, method: &'static str, params: serde_json::Value) -> bool {
         let sent = self.herdr.request(method, params).await;
-        self.reach.note(&sent);
+        self.reach = self.reach.after(&sent);
         match sent {
             Ok(_) => true,
             Err(failure) => {
@@ -940,7 +940,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
     }
     let before = match agent_controls::gather(herdr, state, environment, &request.request_id, &request.pane_id).await {
         Ok(gathered) => gathered,
-        Err(message) => return *message,
+        Err(message) => return telling_reach(*message, Reach::Never),
     };
     let report = match before.kind {
         None => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
@@ -969,7 +969,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
                 state.switch_observations().forget(&request.pane_id, control);
             }
             if let Some((method, failure)) = pane.failure {
-                return herdr_error(request.request_id, method, failure);
+                return telling_reach(herdr_error(request.request_id, method, failure), pane.reach);
             }
             if report.needs_diagnostic() {
                 note_unknown(

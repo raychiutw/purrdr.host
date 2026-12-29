@@ -178,7 +178,7 @@ fn identified(id: String) -> Result<String, Error> {
     if id.is_empty() { Err(Error::OutcomeUnknown) } else { Ok(id) }
 }
 
-/// 在 [`NewTab`] 啟動一個 Agent。同一次啟動可以放心再送,不會啟動兩次;主機總是回一樣的結果,所以說明原因的錯誤排除之後要用新的一次。
+/// 在 [`NewTab`] 啟動一個 Agent。同一次啟動可以放心再送,不會啟動兩次。說明原因的錯誤排除之後用新的一次:除了確定沒送到 herdr 的,主機總是回一樣的結果。
 #[derive(Debug, Clone)]
 pub struct AgentLaunch {
     pane: PaneId,
@@ -267,7 +267,9 @@ async fn try_start(host: &Host, launch: &AgentLaunch, retry: u32) -> Result<Laun
         .with(|used| (used.closing == Closing::No).then(|| used.launches.insert(key.clone())));
     let first_time = first_time.ok_or(Error::PaneGone)?;
     let result = send_start(host, launch, key.clone()).await;
-    if first_time && !matches!(result, Ok(_) | Err(Error::OutcomeUnknown)) {
+    if matches!(result, Ok(_) | Err(Error::OutcomeUnknown)) {
+        launch.usage.with(|used| used.launches.insert(key));
+    } else if first_time {
         launch.usage.with(|used| used.launches.remove(&key));
     }
     result

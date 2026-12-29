@@ -35,31 +35,31 @@ impl HerdrFailure {
         }
     }
 
-    /// 這個請求有沒有可能已經送到 herdr;herdr 以錯誤回應時不另外說。
-    pub(crate) fn may_have_reached(&self) -> Option<bool> {
+    pub(crate) fn reach(&self) -> Reach {
         match self {
-            HerdrFailure::Unreachable(_) => Some(false),
-            HerdrFailure::Unavailable(_) | HerdrFailure::UnexpectedResponse(_) => Some(true),
-            HerdrFailure::Herdr { .. } => None,
+            HerdrFailure::Unreachable(_) => Reach::Never,
+            HerdrFailure::Unavailable(_) | HerdrFailure::UnexpectedResponse(_) => Reach::Maybe,
+            HerdrFailure::Herdr { .. } => Reach::Refused,
         }
     }
 }
 
-/// 分好幾次送往 herdr 的一個改變,目前有沒有可能已經送到一部分;意思同 [`HerdrFailure::may_have_reached`]。
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Reach(pub(crate) Option<bool>);
+/// 會改變主機的請求有沒有可能已經送到 herdr。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// 確定沒有。
+    Never,
+    Maybe,
+    /// herdr 以錯誤回應,由錯誤碼說明。
+    Refused,
+}
 
 impl Reach {
-    pub(crate) fn nothing_sent() -> Self {
-        Reach(Some(false))
-    }
-
-    pub(crate) fn note<T>(&mut self, sent: &Result<T, HerdrFailure>) {
-        if self.0 != Some(true) {
-            self.0 = match sent {
-                Ok(_) => Some(true),
-                Err(failure) => failure.may_have_reached(),
-            };
+    /// 一個改變分好幾次送時,再送一次之後的情況。
+    pub(crate) fn after<T>(self, sent: &Result<T, HerdrFailure>) -> Self {
+        match (self, sent) {
+            (Reach::Maybe, _) | (_, Ok(_)) => Reach::Maybe,
+            (_, Err(failure)) => failure.reach(),
         }
     }
 }

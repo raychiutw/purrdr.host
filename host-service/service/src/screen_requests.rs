@@ -298,12 +298,12 @@ impl ScreenRequests {
     async fn deliver(&self, pane_id: &str, shown: &ScreenState, plan: &Plan) -> Result<(), AnswerError> {
         let before = read_visible(&self.state, pane_id).await.ok_or_else(|| AnswerError::Herdr {
             reason: "the pane could not be read".to_owned(),
-            may_have_reached: Some(false),
+            reach: Reach::Never,
         })?;
         if screen_prompt::signature_of(&before, shown.agent) != shown.signature {
             return Err(AnswerError::PaneChanged(format!("the screen of pane {pane_id} has changed")));
         }
-        let mut reach = Reach::nothing_sent();
+        let mut reach = Reach::Never;
         self.send(&mut reach, "pane.send_keys", json!({"pane_id": pane_id, "keys": plan.keys})).await?;
         if let Some(text) = &plan.text {
             self.send(&mut reach, "pane.send_text", json!({"pane_id": pane_id, "text": text})).await?;
@@ -322,10 +322,10 @@ impl ScreenRequests {
 
     async fn send(&self, reach: &mut Reach, method: &str, params: Value) -> Result<(), AnswerError> {
         let sent = self.state.client().request(method, params).await;
-        reach.note(&sent);
+        *reach = reach.after(&sent);
         sent.map(|_| ()).map_err(|failure| AnswerError::Herdr {
             reason: format!("herdr {method} failed: {failure:?}"),
-            may_have_reached: reach.0,
+            reach: *reach,
         })
     }
 }

@@ -18,7 +18,7 @@ use crate::connection::{agents_list_result, sendable_status};
 use crate::conversation::{self, ConversationSource};
 use crate::follow;
 use crate::herdr_cli::HerdrCli;
-use crate::herdr_client::{HerdrClient, HerdrFailure};
+use crate::herdr_client::{HerdrClient, HerdrFailure, Reach};
 use crate::herdr_prompt;
 use crate::herdr_socket::HerdrSocket;
 use crate::herdr_state::{HerdrState, StateEvent, TrackOptions};
@@ -131,9 +131,7 @@ impl HerdrSource {
         match agent_stop::stop_in_pane(&self.state, pane_id, AgentStopTarget::Turn).await {
             Ok(report) => report.into(),
             Err(StopFailure::NoAgent) => Err(ActFailure::Changed),
-            Err(StopFailure::Herdr {
-                may_have_reached: Some(false), ..
-            }) => Err(ActFailure::Unavailable),
+            Err(StopFailure::Herdr { reach: Reach::Never, .. }) => Err(ActFailure::Unavailable),
             Err(StopFailure::Herdr { .. }) => Ok(Outcome::Unproven),
         }
     }

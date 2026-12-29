@@ -55,7 +55,7 @@ use crate::files_transfer;
 use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
-use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
+use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription, Reach};
 use crate::herdr_prompt;
 use crate::herdr_snapshot::{HerdrPane, HerdrRect, HerdrSnapshot};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
@@ -176,7 +176,7 @@ fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessa
         AnswerError::Rejected(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
         AnswerError::Rejected(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
         AnswerError::PaneChanged(reason) => error(request_id, ErrorCode::PaneChanged, &reason),
-        AnswerError::Herdr { reason, may_have_reached } => telling_reach(error(request_id, ErrorCode::HerdrError, &reason), may_have_reached),
+        AnswerError::Herdr { reason, reach } => telling_reach(error(request_id, ErrorCode::HerdrError, &reason), reach),
     }
 }
 
@@ -3397,14 +3397,18 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
 
 /// 會改變主機的請求交給 herdr 時失敗;連同有沒有可能已經送到 herdr。
 pub(crate) fn change_error(request_id: String, method: &str, failure: HerdrFailure) -> ServerMessage {
-    let may_have_reached = failure.may_have_reached();
-    telling_reach(herdr_error(request_id, method, failure), may_have_reached)
+    let reach = failure.reach();
+    telling_reach(herdr_error(request_id, method, failure), reach)
 }
 
 /// 在錯誤註明這次的改變有沒有可能已經送到 herdr。
-pub(crate) fn telling_reach(mut reply: ServerMessage, may_have_reached: Option<bool>) -> ServerMessage {
+pub(crate) fn telling_reach(mut reply: ServerMessage, reach: Reach) -> ServerMessage {
     if let ServerMessage::ErrorMessage(error) = &mut reply {
-        error.may_have_reached_herdr = may_have_reached;
+        error.may_have_reached_herdr = match reach {
+            Reach::Never => Some(false),
+            Reach::Maybe => Some(true),
+            Reach::Refused => None,
+        };
     }
     reply
 }
@@ -3439,7 +3443,7 @@ fn answer_act_error(request_id: String, failure: ActFailure) -> ServerMessage {
 pub(crate) fn guard_error(request_id: String, failure: GuardFailure) -> ServerMessage {
     match failure {
         GuardFailure::Changed(message) => error(Some(request_id), ErrorCode::PaneChanged, &message),
-        GuardFailure::Herdr { method, failure } => telling_reach(herdr_error(request_id, method, failure), Some(false)),
+        GuardFailure::Herdr { method, failure } => telling_reach(herdr_error(request_id, method, failure), Reach::Never),
     }
 }
 

@@ -3,9 +3,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::agent_requests::{AgentRequests, AnswerFailure, Content};
-use crate::antigravity_flow::{self, Untyped};
+use crate::antigravity_flow::{self, Unfinished};
 use crate::antigravity_question;
 use crate::codex_requests;
+use crate::herdr_client::Reach;
 use crate::herdr_state::HerdrState;
 use crate::permission_request;
 use crate::protocol::{AgentRequestOutcome, PermissionAnswer, PermissionAnswerOutcome, QuestionActualAnswer, QuestionAnswer, QuestionOutcome};
@@ -57,7 +58,7 @@ pub(crate) enum AnswerError {
     /// herdr 讀不到畫面或拒絕送鍵。
     Herdr {
         reason: String,
-        may_have_reached: Option<bool>,
+        reach: Reach,
     },
 }
 
@@ -119,14 +120,14 @@ impl AgentAnswers {
             .map_err(AnswerError::Rejected)?;
         if let Some((plan, questions)) = typing {
             let typed = antigravity_flow::type_plan(self.state.client(), &self.state, &receipt.pane_id, &receipt.session_id, &plan, &questions).await;
-            if let Err(Untyped::NothingSent { method, failure }) = &typed {
+            if let Err(Unfinished::NothingSent { method, failure }) = &typed {
                 self.requests.abort_answer(&answer.agent_request_id);
                 return Err(AnswerError::Herdr {
                     reason: format!("herdr {method} failed: {failure:?}"),
-                    may_have_reached: Some(false),
+                    reach: Reach::Never,
                 });
             }
-            if let Err(Untyped::Stopped(stopped)) = typed {
+            if let Err(Unfinished::Stopped(stopped)) = typed {
                 self.requests.finish_answer(&answer.agent_request_id, AgentRequestOutcome::Unconfirmed);
                 return Ok(QuestionAnswered {
                     leftover_input: stopped.leftover_input.then_some(true),

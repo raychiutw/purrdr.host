@@ -2474,7 +2474,7 @@ pub struct PromptWait {
     pub timeout_ms: i64,
 }
 
-/// 主機服務已收到帶 idempotency_key 的 agent.prompt／agent.start(0.56.0 起,raychiutw/purrdr.host#133),結果稍後以同一個 request_id 另外回。收到它之後斷線，重送同一個識別碼不會再做一次。
+/// 主機服務已收到帶 idempotency_key 的 agent.prompt／agent.start(0.56.0 起,raychiutw/purrdr.host#133),結果稍後以同一個 request_id 另外回。收到它之後斷線，重送同一個識別碼不會再做一次;結果說 may_have_reached_herdr 是 false 時例外。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestAccepted {
     pub request_id: String,
@@ -5750,7 +5750,7 @@ pub struct ErrorMessage {
     /// code 是 herdr_unavailable 或 may_have_reached_herdr 是 false,且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_state: Option<HerdrReadiness>,
-    /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼回應(herdr_code),或與 herdr 無關的錯誤。
+    /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼拒絕了這個改變(herdr_code),或與 herdr 無關的錯誤。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub may_have_reached_herdr: Option<bool>,
     /// code 是 protocol_version_unsupported 時，主機服務支援的協定版本。

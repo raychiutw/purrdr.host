@@ -188,8 +188,8 @@ impl Connection {
         worktrees::git_project(&self.host, workspace).await
     }
 
-    /// 啟動 Agent 並等它就緒,可能要一分鐘。[`Error::OutcomeUnknown`] 是不知道啟動了沒有,再送同一次是安全的,拿到的是第一次的結果。
-    /// herdr 停止過的話,等 [`Connection::workspaces`] 讀得到而且 Pane 沒有 Agent,再以新的 [`AgentLaunch`] 啟動。
+    /// 啟動 Agent 並等它就緒,可能要一分鐘。[`Error::OutcomeUnknown`] 是不知道啟動了沒有,再送同一次是安全的,拿到的是第一次的結果。確定沒送到 herdr([`Error::HerdrStopped`] 等)時,herdr 恢復之後可以再送同一次。
+    /// 結果不明而 herdr 停止過的話,等 [`Connection::workspaces`] 讀得到而且 Pane 沒有 Agent,再以新的 [`AgentLaunch`] 啟動。
     pub async fn start_agent(&self, launch: &AgentLaunch) -> Result<Launched, Error> {
         new_chat::start_agent(&self.host, launch).await
     }
@@ -1007,8 +1007,7 @@ mod tests {
             answer
         };
         let (stopped, unknown) = (Error::HerdrStopped, Error::OutcomeUnknown);
-        // 建立等改變、送訊息、停止、回答各自的結果。
-        let cases = [
+        let results_of_close_send_stop_and_answer = [
             (says("herdr_unavailable", "not_running", Some(false)), [stopped; 4]),
             (says("herdr_error", "not_running", Some(false)), [stopped; 4]),
             (says("herdr_error", "not_installed", Some(false)), [Error::HerdrMissing; 4]),
@@ -1031,7 +1030,7 @@ mod tests {
             TabId::from("t".to_owned()),
             requests::request(serde_json::from_value(asks_to_run(None)).unwrap(), true).id,
         );
-        for (answer, expected) in cases {
+        for (answer, expected) in results_of_close_send_stop_and_answer {
             let message = OutgoingMessage::to(&chat, "一次").unwrap();
             let changes: [BoxFuture<'_, Option<Error>>; 4] = [
                 connection.close_tab(&tab).map(Result::err).boxed(),

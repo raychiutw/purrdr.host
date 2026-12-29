@@ -14,7 +14,7 @@ use crate::agent_kind::AgentKind;
 use crate::agent_requests::{AgentRequests, Content, DEFAULT_WAIT, Seed};
 use crate::antigravity_question::{self, Expectation, Input, Plan, QuestionBox, QuestionSteps};
 use crate::claude_hook::input_digest;
-use crate::herdr_client::{HerdrClient, HerdrFailure};
+use crate::herdr_client::{HerdrClient, HerdrFailure, Reach};
 use crate::herdr_state::HerdrState;
 use crate::pane_guard::{self, GuardFailure};
 use crate::protocol::{AgentRequestKind, AgentRequestOutcome, AgentStatus, Question, QuestionContent, QuestionOption};
@@ -185,19 +185,13 @@ pub(crate) struct Stopped {
 
 /// 沒有送完。
 #[derive(Debug)]
-pub(crate) enum Untyped {
-    /// 送鍵之前就讀不到 herdr。
+pub(crate) enum Unfinished {
+    /// 讀不到 herdr 或連不上,一個鍵都沒送到。
     NothingSent {
         method: &'static str,
         failure: HerdrFailure,
     },
     Stopped(Stopped),
-}
-
-impl From<Stopped> for Untyped {
-    fn from(stopped: Stopped) -> Self {
-        Untyped::Stopped(stopped)
-    }
 }
 
 /// 兩段送鍵:全程核對畫面，對不上就停手。成功回傳表示最後的確認鍵(或 Esc)已送出，之後以對話紀錄確認。
@@ -208,75 +202,126 @@ pub(crate) async fn type_plan(
     session_id: &str,
     plan: &Plan,
     questions: &[crate::question_request::AskedQuestion],
-) -> Result<(), Untyped> {
-    let no_residue = Stopped { leftover_input: false };
+) -> Result<(), Unfinished> {
     match pane_guard::check(state, pane_id, Some(session_id), None).await {
         Ok(()) => {}
-        Err(GuardFailure::Changed(_)) => return Err(no_residue.into()),
-        Err(GuardFailure::Herdr { method, failure }) => return Err(Untyped::NothingSent { method, failure }),
+        Err(GuardFailure::Changed(_)) => return Err(Unfinished::Stopped(Stopped { leftover_input: false })),
+        Err(GuardFailure::Herdr { method, failure }) => return Err(Unfinished::NothingSent { method, failure }),
     }
-    let total = questions.len();
-    match plan {
-        Plan::Skip => {
-            let on_a_question = |screen: &str| {
-                (1..=total).any(|index| {
-                    questions
-                        .iter()
-                        .any(|question| antigravity_question::find_box(screen, index, total, &question.question).is_some())
-                })
-            };
-            wait_for_screen(herdr, pane_id, on_a_question).await.ok_or(no_residue)?;
-            send(herdr, "pane.send_keys", json!({"pane_id": pane_id, "keys": ["esc"]}))
-                .await
-                .map_err(|()| Stopped { leftover_input: false }.into())
-        }
-        Plan::Answer(steps) => {
-            let mut unconfirmed_keys = false;
-            for (position, step) in steps.iter().enumerate() {
-                // 這一題的提問框已畫出來(代表前一題的鍵都落地了)，而且還沒被動過。
-                let starts_clean =
-                    |screen: &str| antigravity_question::find_box(screen, position + 1, total, &step.question).is_some_and(|found| is_untouched(&found, step));
-                if wait_for_screen(herdr, pane_id, starts_clean).await.is_none() {
-                    return Err(Stopped {
-                        leftover_input: unconfirmed_keys,
-                    }
-                    .into());
-                }
-                unconfirmed_keys = false;
-                for input in &step.selection {
-                    unconfirmed_keys = true;
-                    let (method, params) = match input {
-                        Input::Keys(keys) => ("pane.send_keys", json!({"pane_id": pane_id, "keys": keys})),
-                        Input::Text(text) => ("pane.send_text", json!({"pane_id": pane_id, "text": text})),
+    let mut typing = Typing {
+        herdr,
+        pane_id,
+        reach: Reach::Never,
+        failed: None,
+    };
+    typing.type_all(plan, questions).await.map_err(|stopped| match typing.failed {
+        Some((method, failure)) if typing.reach == Reach::Never => Unfinished::NothingSent { method, failure },
+        _ => Unfinished::Stopped(stopped),
+    })
+}
+
+/// 送到哪裡了。
+struct Typing<'a> {
+    herdr: &'a HerdrClient,
+    pane_id: &'a str,
+    reach: Reach,
+    /// 最近一次問 herdr 失敗的原因;成功之後是空的。
+    failed: Option<(&'static str, HerdrFailure)>,
+}
+
+impl Typing<'_> {
+    async fn type_all(&mut self, plan: &Plan, questions: &[crate::question_request::AskedQuestion]) -> Result<(), Stopped> {
+        let total = questions.len();
+        match plan {
+            Plan::Skip => {
+                let on_a_question = |screen: &str| {
+                    (1..=total).any(|index| {
+                        questions
+                            .iter()
+                            .any(|question| antigravity_question::find_box(screen, index, total, &question.question).is_some())
+                    })
+                };
+                self.wait_for_screen(on_a_question).await.ok_or(Stopped { leftover_input: false })?;
+                self.send("pane.send_keys", json!({"pane_id": self.pane_id, "keys": ["esc"]}))
+                    .await
+                    .map_err(|()| Stopped { leftover_input: false })
+            }
+            Plan::Answer(steps) => {
+                let mut unconfirmed_keys = false;
+                for (position, step) in steps.iter().enumerate() {
+                    // 這一題的提問框已畫出來(代表前一題的鍵都落地了)，而且還沒被動過。
+                    let starts_clean = |screen: &str| {
+                        antigravity_question::find_box(screen, position + 1, total, &step.question).is_some_and(|found| is_untouched(&found, step))
                     };
-                    if send(herdr, method, params).await.is_err() {
+                    if self.wait_for_screen(starts_clean).await.is_none() {
                         return Err(Stopped {
                             leftover_input: unconfirmed_keys,
+                        });
+                    }
+                    unconfirmed_keys = false;
+                    for input in &step.selection {
+                        unconfirmed_keys = true;
+                        let (method, params) = match input {
+                            Input::Keys(keys) => ("pane.send_keys", json!({"pane_id": self.pane_id, "keys": keys})),
+                            Input::Text(text) => ("pane.send_text", json!({"pane_id": self.pane_id, "text": text})),
+                        };
+                        if self.send(method, params).await.is_err() {
+                            return Err(Stopped {
+                                leftover_input: unconfirmed_keys,
+                            });
                         }
-                        .into());
                     }
-                }
-                if !step.confirm {
-                    continue;
-                }
-                let shows_selection = |screen: &str| {
-                    antigravity_question::find_box(screen, position + 1, total, &step.question).is_some_and(|found| matches_expectation(&found, &step.expect))
-                };
-                if wait_for_screen(herdr, pane_id, shows_selection).await.is_none() {
-                    return Err(Stopped {
-                        leftover_input: unconfirmed_keys,
+                    if !step.confirm {
+                        continue;
                     }
-                    .into());
-                }
-                if send(herdr, "pane.send_keys", json!({"pane_id": pane_id, "keys": ["enter"]})).await.is_err() {
-                    return Err(Stopped {
-                        leftover_input: unconfirmed_keys,
+                    let shows_selection = |screen: &str| {
+                        antigravity_question::find_box(screen, position + 1, total, &step.question)
+                            .is_some_and(|found| matches_expectation(&found, &step.expect))
+                    };
+                    if self.wait_for_screen(shows_selection).await.is_none() {
+                        return Err(Stopped {
+                            leftover_input: unconfirmed_keys,
+                        });
                     }
-                    .into());
+                    if self.send("pane.send_keys", json!({"pane_id": self.pane_id, "keys": ["enter"]})).await.is_err() {
+                        return Err(Stopped {
+                            leftover_input: unconfirmed_keys,
+                        });
+                    }
+                    unconfirmed_keys = false;
                 }
-                unconfirmed_keys = false;
+                Ok(())
             }
-            Ok(())
+        }
+    }
+
+    async fn send(&mut self, method: &'static str, params: Value) -> Result<(), ()> {
+        let sent = self.herdr.request(method, params).await;
+        self.reach = self.reach.after(&sent);
+        self.failed = sent.err().map(|failure| (method, failure));
+        if self.failed.is_none() { Ok(()) } else { Err(()) }
+    }
+
+    /// 輪詢可見畫面直到 `accept` 成立;上限內等不到回 `None`。
+    async fn wait_for_screen(&mut self, accept: impl Fn(&str) -> bool) -> Option<()> {
+        let method = "pane.read";
+        let deadline = tokio::time::Instant::now() + SCREEN_WAIT;
+        loop {
+            let read = self
+                .herdr
+                .request(method, json!({"pane_id": self.pane_id, "source": "visible", "format": "text"}))
+                .await;
+            if let Some(text) = read.as_ref().ok().and_then(|result| result["read"]["text"].as_str())
+                && accept(text)
+            {
+                self.failed = None;
+                return Some(());
+            }
+            self.failed = read.err().map(|failure| (method, failure));
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(SCREEN_POLL).await;
         }
     }
 }
@@ -326,28 +371,4 @@ fn matches_expectation(found: &QuestionBox, expect: &Expectation) -> bool {
         }
     }
     true
-}
-
-async fn send(herdr: &HerdrClient, method: &str, params: Value) -> Result<(), ()> {
-    herdr.request(method, params).await.map(|_| ()).map_err(|_| ())
-}
-
-/// 輪詢可見畫面直到 `accept` 成立;上限內等不到回 `None`。
-async fn wait_for_screen(herdr: &HerdrClient, pane_id: &str, accept: impl Fn(&str) -> bool) -> Option<()> {
-    let deadline = tokio::time::Instant::now() + SCREEN_WAIT;
-    loop {
-        let read = herdr
-            .request("pane.read", json!({"pane_id": pane_id, "source": "visible", "format": "text"}))
-            .await
-            .ok();
-        if let Some(text) = read.as_ref().and_then(|result| result["read"]["text"].as_str())
-            && accept(text)
-        {
-            return Some(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
-        tokio::time::sleep(SCREEN_POLL).await;
-    }
 }

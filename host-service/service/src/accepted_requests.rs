@@ -1,4 +1,4 @@
-//! 帶 idempotency_key 的 prompt 與啟動(raychiutw/purrdr.host#133):同一支裝置重送同一個識別碼不再做一次，回第一次的結果。
+//! 帶 idempotency_key 的 prompt 與啟動(raychiutw/purrdr.host#133):同一支裝置重送同一個識別碼不再做一次，回第一次的結果;第一次確定沒送到 herdr 時才重新執行。
 //!
 //! 識別碼與結果存在主機服務資料夾的 `accepted-requests.json`(不存 prompt 原文),重啟後仍有效;重啟前沒做完的回 request_interrupted。
 
