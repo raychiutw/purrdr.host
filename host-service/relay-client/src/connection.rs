@@ -1363,6 +1363,16 @@ mod tests {
             stream
         }
 
+        async fn has_an_empty_list_because_herdr_is(&mut self, state: &str) {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "agents.list");
+            self.reply(
+                json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [], "tabs": [], "panes": [], "agents": [],
+                              "herdr_state": state}),
+            )
+            .await;
+        }
+
         /// 有事件,列表變成這樣。
         async fn changes(&mut self, stream: &Value, chats: &[(&str, &str, &str)]) {
             self.reply(json!({"type": "events.event", "stream_id": stream, "event": "pane_agent_status_changed", "data": "{}"}))
@@ -1844,6 +1854,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_empty_list_of_a_host_that_cannot_reach_herdr_is_not_an_answer() {
         let (_relay, connection, mut host) = connected().await;
+        let created = half_created_tab(&connection, &mut host).await;
         for (state, expected) in [
             ("not_installed", Error::HerdrMissing),
             ("not_running", Error::HerdrStopped),
@@ -1851,13 +1862,11 @@ mod tests {
             ("from_a_newer_host", Error::HerdrFailed),
         ] {
             let listing = list(&connection);
-            let asked = host.request().await;
-            host.reply(
-                json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [], "tabs": [], "panes": [], "agents": [],
-                              "herdr_state": state}),
-            )
-            .await;
+            host.has_an_empty_list_because_herdr_is(state).await;
             assert_eq!(listing.await.unwrap(), Err(expected), "{state}");
+            let discarding = discard(&connection, &created);
+            host.has_an_empty_list_because_herdr_is(state).await;
+            assert_eq!(discarding.await.unwrap(), Err(expected), "{state}");
         }
     }
 

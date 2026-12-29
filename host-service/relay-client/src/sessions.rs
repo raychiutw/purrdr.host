@@ -35,6 +35,7 @@ pub struct PastSessions {
     /// 清單到了主機的上限,可能還有更舊的沒列出來。
     pub may_have_more: bool,
     /// 主機沒有排除正在執行的 session,清單裡可能有;以 [`PastSession::is_open_in`] 比對。
+    /// 比對不到不代表沒在執行:Orca 等其他來源的 Agent 不在 Workspace 列表裡。
     pub may_include_running: bool,
 }
 

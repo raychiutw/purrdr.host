@@ -35,7 +35,7 @@
 - 替 Tab 改名與關閉在 `tabs.rs`,都沒有識別碼,結果不明時由呼叫端重新讀取 `Connection::workspaces`。Tab 不在是 `TabGone`。改名(0.13.1)比關閉(0.15.0)早有,各有自己的 `Capability`。有幾個 Pane、Agent 是否在工作、是不是 Workspace 的最後一個 Tab,都從同一份列表看;關掉最後一個 Tab 會連 Workspace 一起關。
 - 新增 worktree 在 `worktrees.rs`,和建立 Workspace 一樣得到 `NewTab`。分支已經存在時,主機會切到那個分支,不算失敗。git 拒絕的原因是 `WorktreeRefused` 加 `WorktreeError::detail`:原文隨主機的語言而不同,只給使用者看,不解讀。
 - `Connection::git_project` 用 `git.status` 判斷,主機只收目前有 Agent 的工作資料夾。每個 Pane 的資料夾都問得到而且答案相同才回是或不是,否則是 `Unknown`。
-- 舊的 session 在 `sessions.rs`:`recent_sessions` 是整台主機(`Capability::AllSessions`),`sessions_in` 是指定資料夾(`Capability::FolderSessions`),Claude 與 Codex 各問一次再合併。主機不說清單有沒有截短,到了上限 50 筆就當成可能還有。整台主機的清單會排除正在執行的,主機讀不到 herdr 時不會;指定資料夾一律不排除,由 `may_include_running` 說明;`PastSession::is_open_in` 比對 Workspace 列表裡每個 Pane 的 Agent,不能用聊天列表,它一個 Tab 只有一個。摘要是對話內容,`Debug` 不印。
+- 舊的 session 在 `sessions.rs`:`recent_sessions` 是整台主機(`Capability::AllSessions`),`sessions_in` 是指定資料夾(`Capability::FolderSessions`),Claude 與 Codex 各問一次再合併。主機不說清單有沒有截短,到了上限 50 筆就當成可能還有。整台主機的清單會排除正在執行的,主機讀不到 herdr 或 Orca 等其他來源、或有 Agent 說不出自己的 session 時不保證;指定資料夾一律不排除,由 `may_include_running` 說明;`PastSession::is_open_in` 比對 Workspace 列表裡每個 Pane 的 Agent,不能用聊天列表,它一個 Tab 只有一個。摘要是對話內容,`Debug` 不印。
 - 接續以 `AgentLaunch::resume` 在 `NewTab` 啟動,建立與啟動的規則和開新聊天相同。Tab 要開在 session 原本的資料夾:主機只確認對話紀錄還在,不比對資料夾。
 - 瀏覽資料夾在 `folders.rs`,起點是打招呼時主機說的家目錄。上一層與子資料夾的路徑照主機的系統組(Windows 與其他不同),使用端不自己拼。
 - 模型與推理強度的選項在 `launch_options.rs`,只列主機給的。`AgentLaunch::with_options` 換了內容就換識別碼;主機沒有這項功能時不送,不會悄悄用預設值啟動。
