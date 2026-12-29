@@ -471,6 +471,7 @@ impl AgentSessions {
         ConnectionSessions {
             sessions: self.clone(),
             accepts_sources: Arc::default(),
+            reads_agent_messages: Arc::default(),
             references: Arc::default(),
         }
     }
@@ -481,6 +482,7 @@ impl AgentSessions {
 pub(crate) struct ConnectionSessions {
     sessions: AgentSessions,
     accepts_sources: Arc<AtomicBool>,
+    reads_agent_messages: Arc<AtomicBool>,
     references: Arc<Mutex<HashMap<String, Target>>>,
 }
 
@@ -516,6 +518,14 @@ impl ConnectionSessions {
 
     pub(crate) fn accepts_sources(&self) -> bool {
         self.accepts_sources.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn accept_agent_messages(&self, accepts: bool) {
+        self.reads_agent_messages.store(accepts, Ordering::Release);
+    }
+
+    pub(crate) fn reads_agent_messages(&self) -> bool {
+        self.reads_agent_messages.load(Ordering::Acquire)
     }
 
     pub(crate) fn herdr(&self) -> &HerdrSource {

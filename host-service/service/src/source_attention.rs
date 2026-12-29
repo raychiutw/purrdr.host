@@ -154,6 +154,7 @@ async fn last_reply(source: &dyn AgentSource, conversation: &str) -> Option<Stri
         at: ReadAt::Latest,
         limit: PREVIEW_MESSAGES,
         max_bytes: None,
+        agent_messages: true,
     };
     let reading = tokio::time::timeout(PREVIEW_TIMEOUT, source.read(conversation, request)).await.ok()?.ok()?;
     let preview = preview_of_page(&reading.page, String::new(), None);

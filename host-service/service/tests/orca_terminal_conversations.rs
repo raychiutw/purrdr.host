@@ -592,3 +592,21 @@ async fn a_terminal_without_a_count_in_its_transcript_shows_no_context() {
         Value::Null
     );
 }
+
+#[tokio::test]
+async fn a_silent_reply_in_a_terminal_chat_is_quiet_or_left_out() {
+    for (reads_agent_messages, expected) in [(true, vec![json!({"type": "quiet"})]), (false, Vec::new())] {
+        let orca = orca_with_a_named_terminal().await;
+        orca.say_in_terminal(ROOT, "assistant", "NO_REPLY");
+        let service = start_service_paired_with_orca(unique_socket(), &orca, None, None).await;
+        let mut client = TestClient::connect(&service).await;
+        let hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
+            "accepts_agent_sources": true, "accepts_herdr_state": true, "accepts_agent_messages": reads_agent_messages});
+        assert_eq!(client.request(hello).await["type"], "welcome");
+
+        let page = open(&mut client, None).await;
+
+        let parts: Vec<Value> = messages(&page).iter().map(|message| message["parts"][0].clone()).collect();
+        assert_eq!(parts, expected, "{page}");
+    }
+}

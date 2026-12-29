@@ -5,7 +5,7 @@ use futures_util::stream::{self, BoxStream, unfold};
 use serde_json::{Value, json};
 
 use super::calls::{CallFailure, OrcaCalls, Subscription};
-use super::messages::{Message, message_ids, messages};
+use super::messages::{Message, is_withheld, message_ids, messages};
 use super::options::{self, ContextReading};
 use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
@@ -56,17 +56,17 @@ impl Entry {
     }
 }
 
-fn entries(items: &[Value]) -> Vec<Entry> {
+fn entries(items: &[Value], agent_messages: bool) -> Vec<Entry> {
     let mut items: Vec<&Value> = items.iter().filter(|item| item["sequence"].is_u64()).collect();
     items.sort_by_key(|item| (item["sequence"].as_u64(), item["sequenceIndex"].as_u64()));
     let mut entries: Vec<Entry> = Vec::new();
     for item in items {
         let sequence = item["sequence"].as_u64().unwrap_or_default();
         match entries.last_mut() {
-            Some(entry) if entry.sequence == sequence => entry.messages.extend(messages(item)),
+            Some(entry) if entry.sequence == sequence => entry.messages.extend(messages(item, agent_messages)),
             _ => entries.push(Entry {
                 sequence,
-                messages: messages(item),
+                messages: messages(item, agent_messages),
             }),
         }
     }
@@ -196,7 +196,10 @@ impl Conversation {
     async fn backwards(&self, mut page: Value, bounds: Bounds) -> Result<Option<Slice>, SourceFailure> {
         let mut read = Backwards::new(bounds);
         loop {
-            for entry in entries(page["items"].as_array().map_or(&[], Vec::as_slice)).into_iter().rev() {
+            for entry in entries(page["items"].as_array().map_or(&[], Vec::as_slice), bounds.agent_messages)
+                .into_iter()
+                .rev()
+            {
                 let (messages, size) = (entry.messages.len(), entry.bytes());
                 if !read.take_if_it_fits(entry, messages, size) {
                     return Ok(Some(Slice::new(read, true)));
@@ -244,7 +247,11 @@ impl Conversation {
             }
         }
         let items: Vec<Value> = items.into_values().collect();
-        let messages = visible(&items, reached.floor);
+        // app 手上可能有這則回覆寫到一半的內容,增量收不回來。
+        if items.iter().any(|item| is_withheld(item, bounds.agent_messages)) {
+            return Ok(None);
+        }
+        let messages = visible(&items, reached.floor, bounds.agent_messages);
         if messages.iter().map(|message| message.text.len() as u64).sum::<u64>() > bounds.max_bytes {
             return Ok(None);
         }
@@ -267,8 +274,8 @@ fn page_items(wanted: usize) -> usize {
     (wanted * 2).clamp(LEAST_PAGE_ITEMS, PAGE_ITEMS)
 }
 
-fn visible(items: &[Value], floor: u64) -> Vec<Message> {
-    let shown = entries(items).into_iter().filter(|entry| entry.sequence >= floor);
+fn visible(items: &[Value], floor: u64, agent_messages: bool) -> Vec<Message> {
+    let shown = entries(items, agent_messages).into_iter().filter(|entry| entry.sequence >= floor);
     shown.flat_map(|entry| entry.messages).collect()
 }
 
@@ -345,7 +352,7 @@ impl Updates {
                 Err(CallFailure::NotSent | CallFailure::Disconnected | CallFailure::NoAnswer) => json!({ "type": "end" }),
             };
             let page = match event["type"].as_str() {
-                Some("batch") if !self.removes_a_message(&event["batch"]) => {
+                Some("batch") if !self.takes_back_a_message(&event["batch"]) => {
                     let context = self.follow_context(&event).await;
                     match (self.advance(&event["batch"]), context) {
                         (Some(mut page), context) => {
@@ -391,16 +398,20 @@ impl Updates {
         progress(&self.context).filter(|_| self.context.context() != before)
     }
 
-    fn removes_a_message(&self, batch: &Value) -> bool {
+    /// 送出過的訊息被移除,或改成不送的安靜回覆。
+    fn takes_back_a_message(&self, batch: &Value) -> bool {
         let mut removed = batch["removedItemIds"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let mut changed = batch["items"].as_array().into_iter().flatten();
         removed.any(|id| message_ids(id).iter().any(|id| self.sent.contains_key(id)))
+            || changed.any(|item| is_withheld(item, self.bounds.agent_messages) && item["itemId"].as_str().is_some_and(|id| self.sent.contains_key(id)))
     }
 
     fn advance(&mut self, batch: &Value) -> Option<ConversationPage> {
         if let Some((sequence, _)) = place(&batch["cursor"]) {
             self.position.sequence = sequence.max(self.position.sequence);
         }
-        let mut messages = visible(batch["items"].as_array().map_or(&[], Vec::as_slice), self.position.floor);
+        let items = batch["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut messages = visible(items, self.position.floor, self.bounds.agent_messages);
         messages.retain(|message| self.sent.get(&message.id) != Some(&message.text));
         if messages.is_empty() {
             return None;

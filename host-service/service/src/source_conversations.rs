@@ -63,7 +63,8 @@ impl SourceConversations {
     }
 
     /// 結果與之後的更新走同一個佇列,更新不會比結果早到;`Err` 是當場的拒絕。
-    pub(crate) fn open(&mut self, open: OpenConversation) -> Result<Arc<SourceStream>, Box<ServerMessage>> {
+    pub(crate) fn open(&mut self, mut open: OpenConversation) -> Result<Arc<SourceStream>, Box<ServerMessage>> {
+        open.read.agent_messages = self.sessions.reads_agent_messages();
         let conversation = match self.sessions.conversation(&open.reference) {
             Ok(conversation) => conversation,
             Err(failure) => return Err(Box::new(source_failure(open.request_id, failure))),
@@ -108,7 +109,8 @@ impl SourceConversations {
         Ok(opened)
     }
 
-    pub(crate) fn older(&mut self, request_id: String, reference: &str, read: ReadRequest) -> Option<ServerMessage> {
+    pub(crate) fn older(&mut self, request_id: String, reference: &str, mut read: ReadRequest) -> Option<ServerMessage> {
+        read.agent_messages = self.sessions.reads_agent_messages();
         let conversation = match self.sessions.conversation(reference) {
             Ok(conversation) => conversation,
             Err(failure) => return Some(source_failure(request_id, failure)),
@@ -148,6 +150,7 @@ impl SourceConversations {
                         at: ReadAt::Latest,
                         limit: PREVIEW_MESSAGES,
                         max_bytes: None,
+                        agent_messages: false,
                     };
                     let reading = conversation.read(latest).await.ok()?;
                     Some(conversation::preview_of_page(&reading.page, entry.key, entry.known_version.as_deref()))

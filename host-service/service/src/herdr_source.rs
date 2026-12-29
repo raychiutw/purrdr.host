@@ -245,7 +245,7 @@ impl AgentSource for HerdrSource {
 
 /// 讀一份對話紀錄;以路徑定址的 `conversation.open`／`older` 與 herdr 的來源共用。
 pub(crate) async fn read_transcript(path: PathBuf, agent: AgentKind, request: ReadRequest) -> Result<Reading, TranscriptFailure> {
-    let ReadRequest { at, limit, max_bytes } = request;
+    let ReadRequest { at, limit, max_bytes, .. } = request;
     let cursor = match at {
         ReadAt::Before(cursor) => {
             let page = blocking(move || conversation::older(&path, agent, &cursor, limit, max_bytes)).await?;

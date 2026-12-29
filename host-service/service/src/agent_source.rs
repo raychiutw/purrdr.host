@@ -247,6 +247,8 @@ pub struct ReadRequest {
     pub at: ReadAt,
     pub limit: usize,
     pub max_bytes: Option<u64>,
+    /// app 看得懂 `agentMessages` 與 `quiet` 片段(raychiutw/purrdr.host#567)。
+    pub agent_messages: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
