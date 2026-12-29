@@ -55,7 +55,7 @@
 - `Credentials::is_same_host` 只比同一種連線方式的憑證(HTTPS 都有指紋時比公鑰、否則比位址;中繼比主機指紋;主機重裝後指紋會變,是另一台)。不同連線方式是不是同一台,連上後比 `Connection::host_id`;它只用來認出同一台,不能用來信任主機。
 - 只有送訊息與啟動 Agent 會重送寫入:每則 `OutgoingMessage` 與每次 `AgentLaunch` 帶自己的識別碼,重送的內容完全相同。停止、回答與其他寫入送出後結果不明就是 `OutcomeUnknown`,由使用者決定。
 - 終端機的輸入、改變大小與捲動不等回應,只送給還開著的那個串流;主機不記得這條連線時丟掉,不送到重新開啟的終端機。關閉前先送完已經收下的輸入。
-- 核准內容是不是全部只由主機判斷,以 `Approval::completeness` 交給使用端:主機說的四種、這個版本不認得的(`Unrecognized`)、主機會判斷但這一筆沒說(`NotStated`)、主機不會判斷(`HostTooOld`)分開,只有 `Complete` 的 `is_complete` 是真。client 不從文字推測,也不因此擋回答;要不要讓使用者直接允許由使用端決定。畫面上的內容取自 `screen_details`,舊主機沒有時才讀 `tool_input_json`。案例與主機、手機共用 `protocol/approval-completeness-cases.json`。
+- 核准內容是不是全部只由主機判斷,以 `Approval::completeness` 交給使用端:主機說的四種、這個版本不認得的(`Unrecognized`)、主機會判斷但這一筆沒說(`NotStated`)、主機不會判斷(`HostTooOld`)分開,只有 `Complete` 的 `is_complete` 是真。client 不從文字推測,也不因此擋回答;要不要讓使用者直接允許由使用端決定。畫面上的內容取自 `screen_details`,沒有它時才讀 `tool_input_json`。案例與主機、手機共用 `protocol/approval-completeness-cases.json`。
 - 核准的選項與預覽、工具與模型的名稱、終端機結束的原因都用主機給的欄位,不解讀 Agent 的文字;主機沒給就是沒有。
 - 小工具不論怎麼結束都從主機移除自己(`device.revoke_self`,有期限;連線已經放棄時另開一條):送出撤銷之後被中繼或主機拒絕就是已移除,只有確認不了時才請使用者手動移除。Unix 的 SIGTERM 與 SIGHUP、Windows 的關閉視窗與關機也會移除,但 Windows 只給幾秒,時間不夠就會留在主機的清單上。
 - 小工具從隱藏讀取到結束都不回顯,結束時丟掉還沒讀的輸入,貼上的多行才不會流進 shell。

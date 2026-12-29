@@ -61,7 +61,7 @@ pub struct Approval {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Completeness {
-    /// 主機說是全部。寫檔與套用修改的預覽只有路徑、沒有改了什麼,主機仍說是全部。
+    /// 主機說是全部。寫檔與套用修改的預覽只有路徑、沒有改了什麼,主機仍說是全部;這種要提醒使用者先到電腦上確認。
     Complete,
     /// 太長被截短,或 Agent 在畫面上收合了一段。
     Truncated,
@@ -93,7 +93,7 @@ pub struct OnScreen {
     /// 一行一個。
     pub content: Vec<String>,
     pub note: Option<String>,
-    /// 還有內容在畫面外,這裡不是全部。
+    /// 還有內容在畫面外,這裡不是全部。不是的話也可能被截短或讀不到,是不是全部看 [`Approval::completeness`]。
     #[serde(rename = "details_offscreen")]
     pub is_cut: bool,
 }
