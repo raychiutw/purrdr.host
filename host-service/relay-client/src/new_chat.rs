@@ -12,7 +12,7 @@ use crate::chats::{self, TabId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
 use crate::send::new_key;
-use crate::workspaces::{self, PaneId, Workspace, WorkspaceId};
+use crate::workspaces::{self, PaneId, WorkspaceId};
 
 /// 等主機建立完的上限,比主機自己等 herdr 的時間長。
 const CREATE_TIMEOUT: Duration = Duration::from_secs(70);
@@ -82,7 +82,17 @@ struct Usage(Arc<Mutex<Used>>);
 #[derive(Debug, Default)]
 struct Used {
     launches: BTreeSet<String>,
-    closed: bool,
+    closing: Closing,
+    /// 第一次要關時看到的終端機;編號給了別人之後就不一樣。
+    terminal: Option<Option<String>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Closing {
+    #[default]
+    No,
+    Underway,
+    Done,
 }
 
 impl Usage {
@@ -213,10 +223,10 @@ pub(crate) async fn start_agent(host: &Host, launch: &AgentLaunch) -> Result<Lau
 
 async fn try_start(host: &Host, launch: &AgentLaunch, retry: u32) -> Result<Launched, Error> {
     let key = format!("{}-{retry}", launch.key);
-    if launch.usage.with(|used| used.closed) {
-        return Err(Error::PaneGone);
-    }
-    let first_time = launch.usage.with(|used| used.launches.insert(key.clone()));
+    let first_time = launch
+        .usage
+        .with(|used| (used.closing == Closing::No).then(|| used.launches.insert(key.clone())));
+    let first_time = first_time.ok_or(Error::PaneGone)?;
     let result = send_start(host, launch, key.clone()).await;
     if first_time && !matches!(result, Ok(_) | Err(Error::OutcomeUnknown)) {
         launch.usage.with(|used| used.launches.remove(&key));
@@ -275,42 +285,59 @@ pub enum Discarded {
 
 pub(crate) async fn discard(host: &Host, tab: &NewTab) -> Result<Discarded, Error> {
     host.may_write()?;
-    let (launched, closed) = tab.usage.with(|used| (!used.launches.is_empty(), used.closed));
-    if closed {
-        return Ok(Discarded::AlreadyGone);
+    let settled = tab.usage.with(|used| match used.closing {
+        Closing::Done => Some(Discarded::AlreadyGone),
+        _ if !used.launches.is_empty() => Some(Discarded::Kept),
+        _ => {
+            used.closing = Closing::Underway;
+            None
+        }
+    });
+    if let Some(settled) = settled {
+        return Ok(settled);
     }
-    if launched {
-        return Ok(Discarded::Kept);
-    }
+    let result = close_unused(host, tab).await;
+    tab.usage.with(|used| {
+        used.closing = match result {
+            Ok(Discarded::Closed | Discarded::AlreadyGone) => Closing::Done,
+            Ok(Discarded::Kept) | Err(_) => Closing::No,
+        }
+    });
+    result
+}
+
+async fn close_unused(host: &Host, created: &NewTab) -> Result<Discarded, Error> {
     let listed = workspaces::list(host).await?;
-    let Some(workspace) = listed.iter().find(|workspace| workspace.id == tab.workspace) else {
+    let Some(workspace) = listed.iter().find(|workspace| workspace.id == created.workspace) else {
         return Ok(Discarded::AlreadyGone);
     };
-    if tab.tab.as_ref().is_some_and(|id| workspace.tabs.iter().all(|tab| tab.id != *id)) {
-        return Ok(Discarded::AlreadyGone);
-    }
-    if !is_untouched(tab, workspace) {
+    let tab = match &created.tab {
+        Some(id) => match workspace.tabs.iter().find(|tab| tab.id == *id) {
+            Some(tab) if workspace.tabs.len() > 1 => tab,
+            Some(_) => return Ok(Discarded::Kept),
+            None => return Ok(Discarded::AlreadyGone),
+        },
+        None => match workspace.tabs.as_slice() {
+            [tab] => tab,
+            _ => return Ok(Discarded::Kept),
+        },
+    };
+    let [pane] = tab.panes.as_slice() else {
+        return Ok(Discarded::Kept);
+    };
+    if pane.id != created.pane || pane.agent.is_some() || pane.runs_command {
         return Ok(Discarded::Kept);
     }
-    match close(host, tab).await {
-        Ok(ServerMessage::TabCloseResult(_) | ServerMessage::WorkspaceCloseResult(_)) => {
-            tab.usage.with(|used| used.closed = true);
-            Ok(Discarded::Closed)
-        }
+    let seen = created.usage.with(|used| used.terminal.get_or_insert_with(|| pane.terminal.clone()).clone());
+    if seen != pane.terminal {
+        return Ok(Discarded::AlreadyGone);
+    }
+    match close(host, created).await {
+        Ok(ServerMessage::TabCloseResult(_) | ServerMessage::WorkspaceCloseResult(_)) => Ok(Discarded::Closed),
         Ok(_) => Err(Error::OutcomeUnknown),
         Err(Error::TabGone | Error::WorkspaceGone) => Ok(Discarded::AlreadyGone),
         Err(error) => Err(error),
     }
-}
-
-/// 還是剛建立時的樣子,而且關掉它不會連同原本就有的 Workspace 一起關。
-fn is_untouched(created: &NewTab, workspace: &Workspace) -> bool {
-    let tab = match &created.tab {
-        None if workspace.tabs.len() == 1 => workspace.tabs.first(),
-        Some(id) if workspace.tabs.len() > 1 => workspace.tabs.iter().find(|tab| tab.id == *id),
-        _ => None,
-    };
-    tab.is_some_and(|tab| matches!(tab.panes.as_slice(), [pane] if pane.id == created.pane && pane.agent.is_none()))
 }
 
 async fn close(host: &Host, created: &NewTab) -> Result<ServerMessage, Error> {

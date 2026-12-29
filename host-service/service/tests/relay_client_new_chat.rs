@@ -125,7 +125,6 @@ async fn the_agents_installed_on_the_host_are_listed(way: Way) {
     assert_eq!(listed, [("claude", "Claude Code"), ("agy", "Antigravity")]);
 }
 
-/// 錄製的 herdr 錯誤回應。
 fn refusal(code: &str) -> Value {
     json!({"id": "", "error": {"code": code, "message": "refused"}})
 }
@@ -200,7 +199,7 @@ async fn a_tab_that_was_not_created_says_why(way: Way) {
     for (reply, reason) in [
         (recorded("error.tab-create-workspace-not-found.ndjson"), Error::WorkspaceGone),
         (unsupported, Error::HerdrTooOld),
-        (refusal("something_new"), Error::HerdrFailed),
+        (refusal("something_new"), Error::HerdrRefused),
     ] {
         host.herdr.reply_once("tab.create", reply);
         assert_eq!(within(connection.create_tab(&existing(), None)).await.unwrap_err(), reason);
@@ -346,7 +345,7 @@ async fn an_agent_waits_for_the_shell_and_a_refused_start_says_why(way: Way) {
         ("error.agent-start-unknown-kind.ndjson", Error::AgentUnsupported),
         ("error.agent-start-pane-not-found.ndjson", Error::PaneGone),
         ("error.agent-start-pane-busy.ndjson", Error::PaneBusy),
-        ("error.agent-start-name-taken.ndjson", Error::PaneBusy),
+        ("error.agent-start-name-taken.ndjson", Error::AgentNameTaken),
     ] {
         host.herdr.set_reply("agent.start", recorded(reply));
         assert_eq!(start().await.unwrap_err(), reason, "{reply}");
@@ -368,6 +367,10 @@ async fn a_first_message_the_agent_is_not_ready_for_says_so(way: Way) {
     let sent = within(connection.send(&OutgoingMessage::first(&agent, "太早").unwrap())).await;
 
     assert_eq!(sent, Err(Error::AgentNotReady));
+
+    host.herdr.set_reply("agent.prompt", json!({"id": ""}));
+    let unanswered = within(connection.send(&OutgoingMessage::first(&agent, "沒有回答").unwrap())).await;
+    assert_eq!(unanswered, Err(Error::OutcomeUnknown));
 }
 
 /// 開到一半的 Tab `w1:t9` 與 Workspace `w5` 都在主機上,`agent` 是 Tab 裡 Agent 的狀態。
@@ -443,11 +446,14 @@ async fn a_tab_someone_else_uses_or_closed_is_left_alone(way: Way) {
         .set_reply("session.snapshot", snapshot(&[("w5", &[("w5:t1", "w5:p1", None), ("w5:t2", "w5:p2", None)])]));
     assert_eq!(within(connection.discard(&workspace)).await, Ok(Discarded::Kept));
     assert_eq!(within(connection.discard(&tab)).await, Ok(Discarded::AlreadyGone));
+
+    let another = new_tab(&connection).await;
+    host.herdr.set_reply("session.snapshot", half_created(None));
+    assert_eq!(within(connection.discard(&tab)).await, Ok(Discarded::AlreadyGone), "同一個編號已經是別的 Tab");
     assert_eq!(closes(&host.herdr), 0);
 
-    host.herdr.set_reply("session.snapshot", half_created(None));
     host.herdr.set_reply("tab.close", recorded("error.tab-close-not-found.ndjson"));
-    assert_eq!(within(connection.discard(&tab)).await, Ok(Discarded::AlreadyGone));
+    assert_eq!(within(connection.discard(&another)).await, Ok(Discarded::AlreadyGone));
 }
 
 async fn a_discard_that_did_not_happen_says_why(way: Way) {

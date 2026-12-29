@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use purrdr_protocol::{AgentPrompt, AgentStatus, ClientMessage, ErrorCode, PromptWait, ServerMessage};
+use purrdr_protocol::{AgentPrompt, AgentStatus, ClientMessage, PromptWait, ServerMessage};
 
 use crate::chats::Chat;
 use crate::error::Error;
@@ -97,10 +97,7 @@ pub(crate) async fn send(host: &Host, message: &OutgoingMessage) -> Result<Deliv
             })
         }
         ServerMessage::ErrorMessage(error) if matches!(error.herdr_code.as_deref(), Some("timeout" | "agent_prompt_stalled")) => Ok(Delivery::Sent),
-        ServerMessage::ErrorMessage(error) => match Error::of_host(&error) {
-            Error::HerdrFailed if error.code == ErrorCode::HerdrUnavailable => Err(Error::OutcomeUnknown),
-            error => Err(error),
-        },
+        ServerMessage::ErrorMessage(error) => Err(Error::of_change(&error)),
         _ => Err(Error::OutcomeUnknown),
     }
 }

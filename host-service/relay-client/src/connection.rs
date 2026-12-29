@@ -470,7 +470,7 @@ mod tests {
     use crate::connector::{BoxFuture, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
-    use crate::{ChatStatus, Client, ConnectionStatus, ConversationChange};
+    use crate::{AgentKind, ChatStatus, Client, ConnectionStatus, ConversationChange};
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
     const TOKEN: &str = "device-token-value";
@@ -729,6 +729,72 @@ mod tests {
             assert_eq!(host.request().await["type"], "agents.list", "{version}:前面的都沒送");
             assert!(timeout(Duration::from_secs(1), host.channel.receive()).await.is_err(), "{version}");
         }
+    }
+
+    fn half_created(asked: &Value, terminal: &str, shell_activity: &str) -> Value {
+        let tab = |tab: &str| json!({"tab_id": tab, "workspace_id": "w", "label": ""});
+        let pane = json!({"pane_id": "p9", "terminal_id": terminal, "workspace_id": "w", "tab_id": "t9", "focused": false,
+                          "agent_status": "unknown", "shell_activity": shell_activity});
+        json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [{"workspace_id": "w", "label": ""}],
+               "tabs": [tab("t1"), tab("t9")], "panes": [pane], "agents": []})
+    }
+
+    async fn half_created_tab(connection: &Arc<Connection>, host: &mut Host) -> NewTab {
+        let creating = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.create_tab(&WorkspaceId::from("w".to_owned()), None).await }
+        });
+        let asked = host.request().await;
+        host.reply(json!({"type": "tab.create.result", "request_id": asked["request_id"], "tab_id": "t9", "root_pane_id": "p9"}))
+            .await;
+        creating.await.unwrap().unwrap()
+    }
+
+    fn discard(connection: &Arc<Connection>, tab: &NewTab) -> JoinHandle<Result<Discarded, Error>> {
+        let (connection, tab) = (connection.clone(), tab.clone());
+        tokio::spawn(async move { connection.discard(&tab).await })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_that_runs_something_or_took_over_the_number_is_not_closed() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+
+        let discarding = discard(&connection, &tab);
+        let asked = host.request().await;
+        host.reply(half_created(&asked, "mine", "working")).await;
+        assert_eq!(discarding.await.unwrap(), Ok(Discarded::Kept));
+
+        let discarding = discard(&connection, &tab);
+        let asked = host.request().await;
+        host.reply(half_created(&asked, "mine", "idle")).await;
+        let closing = host.request().await;
+        assert_eq!(closing["type"], "tab.close");
+        host.reply(json!({"type": "error", "request_id": closing["request_id"], "code": "herdr_error", "message": ""}))
+            .await;
+        assert_eq!(discarding.await.unwrap(), Err(Error::OutcomeUnknown));
+
+        let discarding = discard(&connection, &tab);
+        let asked = host.request().await;
+        host.reply(half_created(&asked, "someone else's", "idle")).await;
+        assert_eq!(discarding.await.unwrap(), Ok(Discarded::AlreadyGone));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_is_not_started_in_a_tab_that_is_being_closed() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+        let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
+
+        let discarding = discard(&connection, &tab);
+        let asked = host.request().await;
+        assert_eq!(soon(connection.start_agent(&launch)).await.unwrap_err(), Error::PaneGone);
+        host.reply(half_created(&asked, "mine", "working")).await;
+        assert_eq!(discarding.await.unwrap(), Ok(Discarded::Kept));
+
+        let starting = tokio::spawn(async move { connection.start_agent(&launch).await });
+        assert_eq!(host.request().await["type"], "agent.start", "沒有關掉就還能啟動");
+        starting.abort();
     }
 
     #[tokio::test(start_paused = true)]

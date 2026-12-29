@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use purrdr_protocol::{Agent, AgentsListResult};
+use purrdr_protocol::{Agent, AgentsListResult, ShellActivity};
 
 use crate::capability::Capability;
 use crate::chats::{self, ChatStatus, TabId, printable};
@@ -67,6 +67,8 @@ pub struct Pane {
     pub agent: Option<PaneAgent>,
     /// 工作資料夾在主機上的完整路徑;主機不知道,或路徑含有不能直接顯示的字元時是空的。
     pub folder: Option<String>,
+    pub(crate) terminal: Option<String>,
+    pub(crate) runs_command: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +100,8 @@ fn workspaces(listed: AgentsListResult) -> Vec<Workspace> {
         panes.entry(pane.tab_id).or_default().push(Pane {
             id: PaneId(pane.pane_id),
             agent,
+            terminal: pane.terminal_id,
+            runs_command: pane.shell_activity == Some(ShellActivity::Working),
             folder: pane.cwd.filter(|folder| !folder.is_empty() && printable(folder) == *folder),
         });
     }

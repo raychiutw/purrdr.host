@@ -68,8 +68,10 @@ pub enum Error {
     HerdrMissing,
     /// 主機上的 herdr 沒有在執行。
     HerdrStopped,
-    /// 主機問不到 herdr,或 herdr 因為這裡不認得的原因拒絕。
+    /// 主機問不到 herdr,原因不明。
     HerdrFailed,
+    /// herdr 拒絕了,原因是這裡不認得的。
+    HerdrRefused,
     /// 主機上還沒有這個對話的內容,或主機讀不了它。
     ConversationUnavailable,
     /// 這台裝置配對成唯讀。
@@ -100,13 +102,15 @@ pub enum Error {
     AgentUnsupported,
     /// Pane 裡已經有 Agent 或別的程式在執行;什麼都沒做。
     PaneBusy,
+    /// 主機上已經有同名的 Agent;什麼都沒做。
+    AgentNameTaken,
     /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
     HerdrTooOld,
     /// 主機忙,或暫時做不到。
     HostBusy,
-    /// 會改變主機的請求送出了,但不知道主機做了沒有;不可直接重送。
+    /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
     OutcomeUnknown,
     /// 其他原因,連線沒有完成。
     ConnectionFailed,
@@ -150,9 +154,11 @@ impl Error {
             Some("pane_not_found" | "agent_pane_not_found") => Error::PaneGone,
             Some("workspace_group_close_required") => Error::WorktreesOpen,
             Some("unsupported_agent_kind") => Error::AgentUnsupported,
-            Some("agent_pane_busy" | "agent_name_taken") => Error::PaneBusy,
+            Some("agent_pane_busy") => Error::PaneBusy,
+            Some("agent_name_taken") => Error::AgentNameTaken,
             Some("agent_not_ready") => Error::AgentNotReady,
-            _ => Error::HerdrFailed,
+            Some(_) => Error::HerdrRefused,
+            None => Error::HerdrFailed,
         }
     }
 
@@ -238,7 +244,8 @@ impl std::fmt::Display for Error {
             }
             Error::HerdrMissing => "herdr is not installed on the host; install it there, then try again.",
             Error::HerdrStopped => "herdr is not running on the host; start it there and try again.",
-            Error::HerdrFailed => "herdr on the host did not answer or did not accept this; check on the host that herdr is running, then try again.",
+            Error::HerdrRefused => "herdr on the host refused this for a reason Purrdr does not know; look at the host, or update Purrdr here, then try again.",
+            Error::HerdrFailed => "Purrdr on the host could not get an answer from herdr; check on the host that herdr is running, then try again.",
             Error::ConversationUnavailable => "There is nothing to show for this chat yet, or the host cannot read its conversation.",
             Error::ReadOnly => "This device was paired as read-only; pair it again without `--read-only` to make changes.",
             Error::ChatChanged => "The chat on the host is not the one that was shown any more, so nothing was done; look at it again first.",
@@ -256,11 +263,12 @@ impl std::fmt::Display for Error {
             Error::PaneGone => "This pane is no longer on the host, so nothing was done.",
             Error::AgentUnsupported => "herdr on the host cannot start this agent, so nothing was done; choose another one, or update herdr there.",
             Error::PaneBusy => "Something is already running in this pane, so nothing was started; look at its terminal first.",
+            Error::AgentNameTaken => "herdr already has an agent with this name, so nothing was started; close that one, or start in a new tab.",
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
-                "The connection was lost before the host confirmed the change, so it may or may not have happened; check on the host before trying again."
+                "The host did not confirm the change, so it may or may not have happened; check on the host before trying again."
             }
             Error::ConnectionFailed => {
                 "Could not complete the connection to the host, and the cause is not known; check that the host is online and try again."

@@ -167,7 +167,7 @@ _Avoid_: 快速安裝／進階安裝、預設安裝
 _Avoid_: API 版本、協定版本(那是 hello 的 `protocol_version` 欄位)
 
 **功能契約**(Feature contract):
-新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。
+新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。早於這個做法、沒有功能名稱的訊息,連線套件看 `welcome.host_service_version` 判斷。
 _Avoid_: 能力協商、feature flag
 
 **主機檔案管理**(Host file management):
