@@ -234,6 +234,17 @@ impl Chats {
         terminal.transcript.clone().ok_or(TranscriptStreamEnd::Unreadable)
     }
 
+    pub fn key_of_chat(&self, session_id: &str) -> Option<String> {
+        self.rows.iter().find(|row| row.session_id == session_id).map(|row| row.key.clone())
+    }
+
+    pub fn key_of_terminal(&self, pane_key: &str) -> Option<String> {
+        self.terminals
+            .iter()
+            .find(|terminal| terminal.pane_key == pane_key)
+            .map(|terminal| terminal.session.key.clone())
+    }
+
     pub fn pane_key(&self, key: &str) -> Option<&str> {
         let terminal = self.terminals.iter().find(|terminal| terminal.session.key == key)?;
         Some(&terminal.pane_key)
@@ -398,7 +409,7 @@ fn short_key(kind: &str, id: &str) -> String {
     format!("{kind}:{}", hex(&Sha256::digest(id)[..16]))
 }
 
-fn text(row: &Value, field: &str) -> Option<String> {
+pub(super) fn text(row: &Value, field: &str) -> Option<String> {
     row[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned)
 }
 

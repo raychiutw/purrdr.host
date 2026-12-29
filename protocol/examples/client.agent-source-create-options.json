@@ -1,0 +1,8 @@
+{
+  "type": "agent_source.create_options",
+  "request_id": "o1",
+  "source": "orca",
+  "kind": "project",
+  "agent": "claude",
+  "workspace_id": "repo-1::/Users/demo/Projects/seed-list"
+}

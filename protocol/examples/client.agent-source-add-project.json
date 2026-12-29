@@ -1,0 +1,6 @@
+{
+  "type": "agent_source.add_project",
+  "request_id": "a1",
+  "source": "orca",
+  "path": "/Users/demo/Projects/app"
+}

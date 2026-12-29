@@ -28,8 +28,9 @@ const LAUNCH: [&str; 4] = [
     "agent.launch.surface.v1",
     "agent.launch.chat-options.v1",
 ];
-const CLIENT_CAPABILITIES: [&str; 6] = [
+const CLIENT_CAPABILITIES: [&str; 7] = [
     CHATS,
+    LAUNCH[0],
     CURRENT_REQUESTS,
     "agent-session.structured.claude.v1",
     "agent-session.structured.registered-agents.v1",

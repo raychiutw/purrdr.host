@@ -168,7 +168,7 @@ pub(super) fn refused<T>(reason: &str) -> Result<T, ActFailure> {
     Err(ActFailure::Refused(reason.to_owned()))
 }
 
-fn operation_id(key: &str, now: u64) -> String {
+pub(super) fn operation_id(key: &str, now: u64) -> String {
     let digest = hex(&Sha256::digest(key));
     format!("{:013}-{}", now - now % OPERATION_PERIOD_MS, &digest[..32])
 }

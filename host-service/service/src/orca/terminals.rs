@@ -19,7 +19,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const LISTED_TERMINALS: u32 = 10_000;
 const MAXIMUM_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 const GONE: [&str; 4] = ["terminal_handle_stale", "terminal_exited", "terminal_gone", "terminal_not_writable"];
-const UNDECIDED: [&str; 4] = ["runtime_error", "request_aborted", "timeout", ""];
+pub(super) const UNDECIDED: [&str; 4] = ["runtime_error", "request_aborted", "timeout", ""];
 const NOT_TAKEN: &str = "Orca did not take the input";
 
 type Feeds = HashMap<(String, TerminalAccess), (Arc<TerminalScreen>, mpsc::WeakSender<TerminalWrite>)>;

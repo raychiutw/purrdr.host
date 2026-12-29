@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::FutureExt;
@@ -12,8 +12,9 @@ use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
 use crate::protocol::{
-    AdeCannotCreate, AdeCreatableKind, AdeSetup, AdeState, AgentCapability, AgentControlsState, AgentSession, AgentStatus, AgentSwitchControl,
-    ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
+    AdeCannotCreate, AdeCreatableKind, AdeSetup, AdeState, AgentCapability, AgentControlsState, AgentSession, AgentSourceAgent, AgentSourceAgentChoices,
+    AgentSourceBot, AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat, AgentSourceProject,
+    AgentStatus, AgentSwitchControl, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
 };
 use crate::transcript::TranscriptFailure;
 
@@ -39,6 +40,10 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     }
 
     fn controls(&self) -> Option<&dyn AgentControlling> {
+        None
+    }
+
+    fn creating(&self) -> Option<&dyn AgentCreating> {
         None
     }
 
@@ -90,6 +95,54 @@ pub trait AgentControlling {
 
     /// 值是 `controls` 列出的其中一個。
     fn switch(&self, target: ActTarget, control: AgentSwitchControl, value: &str, key: &str) -> BoxFuture<'static, Result<SwitchEnd, ActFailure>>;
+}
+
+/// 在來源新增專案對話、Bot 與 Bot 群組。能新增哪些種類由 `presence` 回報;`Err` 只用在什麼都還沒送出的時候。
+pub trait AgentCreating: Sync {
+    fn projects(&self) -> BoxFuture<'static, Result<Vec<AgentSourceProject>, ActFailure>>;
+    fn options(&self, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> BoxFuture<'static, Result<CreateOptions, ActFailure>>;
+    /// `folder` 是核心查過在允許範圍內的資料夾。已經是專案時回原本的識別碼。
+    fn add_project(&self, folder: &Path) -> BoxFuture<'static, Result<AddEnd, ActFailure>>;
+    /// `key` 每次新增一個,同一次的每個步驟都用它。來源不一定認得重送的,所以核心同一個 `key` 只呼叫一次。
+    fn create(&self, new: NewInSource, key: &str) -> BoxFuture<'static, Result<CreateEnd, ActFailure>>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateOptions {
+    pub agents: Option<Vec<AgentSourceAgent>>,
+    pub default_agent: Option<String>,
+    pub choices: Option<AgentSourceAgentChoices>,
+    pub bots: Option<Vec<AgentSourceBot>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewInSource {
+    Chat(AgentSourceNewChat),
+    Bot(AgentSourceNewBot),
+    BotGroup(AgentSourceNewBotGroup),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddEnd {
+    Added { project: String },
+    Refused(AgentSourceCreateReason),
+    Unproven,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateEnd {
+    Created {
+        /// 新對話的 `SourceSession::key`;還沒列出來時是 `None`。
+        session: Option<String>,
+        workspace: Option<String>,
+        first_message: Option<AgentSourceFirstMessage>,
+    },
+    /// 新的工作區建好了,Agent 確定沒有啟動。
+    WorkspaceOnly { workspace: String, reason: AgentSourceCreateReason },
+    /// 什麼都沒建立。
+    Refused(AgentSourceCreateReason),
+    /// 送出了,但不知道結果;`workspace` 是確定建好的。
+    Unproven { workspace: Option<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

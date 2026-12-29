@@ -46,7 +46,7 @@
   - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
 - 在 bot 群組發言(`orca/groups.rs`,#499;以下都對真的 Orca 1.4.324 試過,除非另外註明):
   - 群組成員的對話(`bot-group-` 開頭)不能直接送訊息。主機用成員的 session 在 `bots.groups.list` 找出群組與討論串,經 `bots.groups.send` 發言;能力是 `post_to_group`,不是 `send`,舊版 app 不認得就不會提供輸入。
-  - 只呼叫 `bots.list`(成員的名字只有這裡有)、`bots.groups.list`、`bots.groups.send`,不碰會建立、修改、刪除 bot 或群組的方法。
+  - 只呼叫 `bots.list`(成員的名字只有這裡有)、`bots.groups.list`、`bots.groups.send`,發言不碰會建立、修改、刪除 bot 或群組的方法(新增在 `orca/creating.rs`)。
   - 沒有指名時,Orca 照群組的回覆設定決定誰回答,可能不是使用者正在看的 bot。主機在開頭加一行 `@名字 `(結尾多一個空格,讀回來時才分得出不是使用者打的),由這個成員回答;使用者自己打了成員的名字或 `@everyone` 就照打的送。指名的判斷(`orca/mentions.rs`)與 Orca 的 `bot-group-mentions.ts` 一致,期望值由 Orca 自己的程式算出,放在 `fixtures/orca-1.4.324/mentions.json`。
   - `messageId` 是由請求鍵算出的 UUID:同樣的識別碼加同樣的文字不會貼兩次,文字不同是 `groupMessageIdReused`。先前已經貼過一則,所以回 `Unproven`。
   - 錯誤碼一律是 `runtime_error`,原因在 `error.data.botFailure.code`。`group` 開頭的都在貼上去之前就擋下(讀原始碼);沒有原因的當成 `Unproven`。
@@ -96,6 +96,14 @@
   - Orca 回報的模型與推理強度是下一則訊息會用的值,沒有「這一輪正在用的」。回 `next_turn` 時該項帶切換前的值,之後的讀取就是新的值。
   - Orca 不回報一種 Agent 有哪些權限模式,`modes_of` 照 Orca 1.4.326 的對照表;`auto` 在 Claude 還要目前的模型有 `supportsAutoMode`,沒說就不列(Orca 自己也不給)。推理強度含 `chatEfforts`(Claude 的 `ultracode`);模型說 `effortsKnown: false` 是不知道,不是沒有。
   - 離開規劃時先換權限再離開。主機上 `purrdr bypass-permissions deny` 時不列也不收 `bypassPermissions`。
+- 新增專案對話、Bot 與 Bot 群組(#524,`source_creation.rs`、`orca/creating.rs`;讀 1.4.326 原始碼,只用假 Orca 驗過):
+  - `agent.launchReplay` 要 hello 時宣告 `agent.launch.v2`。`agent_session_operation_unknown` 是結果不明,其他有名稱的錯誤碼都是什麼都沒做。
+  - 新工作區不用 launch 的 `create-worktree`:Agent 沒啟動時它不說工作區有沒有建好。先 `worktree.create`(`clientMutationId`)再對它 launch。
+  - 專案的 setup 設定成「每次都問」時,沒帶 `setupDecision` 的 `worktree.create` 只回 `runtime_error`;所以先讀 `repo.hooks`,回 `setup_choice_required`,不替使用者決定要不要執行。
+  - `bots.create` 與 `bots.groups.create` 的 `clientWriteId` 只供 `clientWrite.answer` 查結果,重送會再做一次;不重做靠主機自己的 `accepted_requests`。
+  - `runtime_error` 分不出有沒有做,一律當成不明。
+  - `worktree.list` 不帶 `limit` 只回 200 個。`agentSession.modelCatalog` 帶 `waitForListing` 時最多等約一分半。
+  - `agent_source.projects` 的專案是 Orca 的 repo;`bots.create` 的 `projectId` 是 Orca 的 project,用 `project.list` 對應。只列這台主機上的,SSH 與別台主機的不列。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

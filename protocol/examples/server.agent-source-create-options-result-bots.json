@@ -1,0 +1,11 @@
+{
+  "type": "agent_source.create_options.result",
+  "request_id": "o2",
+  "bots": [
+    {
+      "id": "bot-1",
+      "name": "小幫手",
+      "agent": "claude"
+    }
+  ]
+}

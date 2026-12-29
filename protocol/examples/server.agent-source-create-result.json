@@ -1,0 +1,8 @@
+{
+  "type": "agent_source.create.result",
+  "request_id": "c1",
+  "outcome": "created",
+  "conversation": "orca:chat-1",
+  "workspace_id": "repo-1::/Users/demo/Projects/fix-login",
+  "first_message": "delivered"
+}

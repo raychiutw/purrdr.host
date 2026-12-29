@@ -1,0 +1,12 @@
+{
+  "type": "agent_source.create",
+  "request_id": "c2",
+  "source": "orca",
+  "idempotency_key": "3f1d",
+  "bot": {
+    "name": "小幫手",
+    "project_id": "repo-1",
+    "agent": "claude",
+    "permission_mode": "plan"
+  }
+}

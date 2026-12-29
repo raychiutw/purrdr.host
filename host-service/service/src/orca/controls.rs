@@ -16,7 +16,7 @@ const CHECKS: usize = 5;
 const CHECK_INTERVAL: Duration = Duration::from_millis(200);
 const PLAN: &str = "plan";
 /// 只有它的模型清單會說支不支援 `auto`,沒說的 Orca 也不給選。
-const CLAUDE: &str = "claude";
+pub(super) const CLAUDE: &str = "claude";
 
 /// 協定的權限模式與 Orca 的;照面板的順序。
 const MODES: [(&str, &str); 4] = [
@@ -96,6 +96,15 @@ pub(super) fn shown(options: &Value, agent: Option<&str>, running: Option<&str>)
         ultracode: Some(unsupported()),
         model_options: (options["modelsKnown"] != false).then(|| models.iter().filter_map(|row| model_option(row)).collect()),
     }
+}
+
+pub(super) fn offered_modes(agent: &str) -> impl Iterator<Item = &'static str> {
+    let modes = modes_of(agent);
+    MODES.iter().filter(|(_, theirs)| modes.contains(theirs)).map(|(ours, _)| *ours)
+}
+
+pub(super) fn orca_mode(ours: &str) -> Option<&'static str> {
+    MODES.iter().find(|(known, _)| *known == ours).map(|(_, theirs)| *theirs)
 }
 
 fn offered_efforts(row: &Value) -> Vec<String> {

@@ -1,0 +1,13 @@
+{
+  "type": "agent_source.create",
+  "request_id": "c3",
+  "source": "orca",
+  "idempotency_key": "3f1e",
+  "bot_group": {
+    "name": "審查",
+    "bot_ids": [
+      "bot-1",
+      "bot-2"
+    ]
+  }
+}

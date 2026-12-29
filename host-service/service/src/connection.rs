@@ -89,6 +89,7 @@ use crate::session_history;
 use crate::session_title;
 use crate::shell_activity::ShellActivity;
 use crate::source_controls::SourceControls;
+use crate::source_creation::SourceCreation;
 use crate::source_terminal::SourceTerminal;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueue, SubscriptionQueues};
@@ -175,6 +176,7 @@ const FEATURE_AGENT_SOURCES: &str = "agent_sources";
 const FEATURE_AGENT_TERMINAL_FIT: &str = "agent_terminal_fit";
 const FEATURE_AGENT_SOURCE_USAGE: &str = "agent_source_usage";
 const FEATURE_AGENT_SOURCE_CONTROLS: &str = "agent_source_controls";
+const FEATURE_AGENT_SOURCE_CREATE: &str = "agent_source_create";
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
@@ -1181,6 +1183,42 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 ades: self.agent_sessions.ades().await,
             }),
+            ClientMessage::AgentSourceProjects(request) => {
+                let request_id = request.request_id.clone();
+                creation_reply(
+                    request_id,
+                    self.source_creation().projects(request).await,
+                    ServerMessage::AgentSourceProjectsResult,
+                )
+            }
+            ClientMessage::AgentSourceCreateOptions(request) => {
+                let request_id = request.request_id.clone();
+                creation_reply(
+                    request_id,
+                    self.source_creation().options(request).await,
+                    ServerMessage::AgentSourceCreateOptionsResult,
+                )
+            }
+            ClientMessage::AgentSourceAddProject(request) => {
+                let request_id = request.request_id.clone();
+                creation_reply(
+                    request_id,
+                    self.source_creation().add_project(request).await,
+                    ServerMessage::AgentSourceAddProjectResult,
+                )
+            }
+            ClientMessage::AgentSourceCreate(request) => {
+                let request_id = request.request_id.clone();
+                let key = request_key(&device.device_id, Some(&request.idempotency_key));
+                match (crate::source_creation::requested(&request), key) {
+                    (Some(new), Some(key)) => {
+                        let created = self.source_creation().create(request, new, &key).await;
+                        creation_reply(request_id, created, ServerMessage::AgentSourceCreateResult)
+                    }
+                    (None, _) => error(Some(request_id), ErrorCode::InvalidMessage, "give exactly one of project, bot and bot_group"),
+                    (_, None) => error(Some(request_id), ErrorCode::InternalError, "cannot create a request key"),
+                }
+            }
             ClientMessage::AgentsList(request) => self.agents_list(request.request_id).await,
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
@@ -2248,6 +2286,14 @@ impl SharedHandlers {
         }
     }
 
+    fn source_creation(&self) -> SourceCreation<'_> {
+        SourceCreation {
+            sessions: &self.agent_sessions,
+            home: self.transcript_environment.home.as_deref(),
+            state_directory: &self.files.state_directory,
+        }
+    }
+
     fn source_controls(&self) -> SourceControls<'_> {
         SourceControls {
             sessions: &self.agent_sessions,
@@ -3184,6 +3230,7 @@ impl SharedHandlers {
             features.push(FEATURE_AGENT_TERMINAL_FIT.to_owned());
             features.push(FEATURE_AGENT_SOURCE_USAGE.to_owned());
             features.push(FEATURE_AGENT_SOURCE_CONTROLS.to_owned());
+            features.push(FEATURE_AGENT_SOURCE_CREATE.to_owned());
         }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));
@@ -3454,6 +3501,11 @@ pub(crate) fn telling_reach(mut reply: ServerMessage, reach: Reach) -> ServerMes
         };
     }
     reply
+}
+
+/// 新增失敗一律是什麼都還沒送出。
+fn creation_reply<T>(request_id: String, result: Result<T, ActFailure>, reply: impl FnOnce(T) -> ServerMessage) -> ServerMessage {
+    result.map_or_else(|failure| telling_reach(act_error(Some(request_id), failure), Reach::Never), reply)
 }
 
 fn action_outcome(outcome: Outcome) -> AgentActionOutcome {

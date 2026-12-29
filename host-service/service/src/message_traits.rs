@@ -233,7 +233,17 @@ impl<'a> MessageTraits<'a> {
             | M::QueueReorder(_)
             | M::HerdrSetup(_)
             | M::HerdrSetupStatus(_)
-            | M::AdeStatus(_) => (Required, Handled, Every, Concurrent(Light, PaneTurn::None, Runs)),
+            | M::AdeStatus(_)
+            | M::AgentSourceProjects(_)
+            | M::AgentSourceCreateOptions(_)
+            | M::AgentSourceAddProject(_) => (Required, Handled, Every, Concurrent(Light, PaneTurn::None, Runs)),
+            M::AgentSourceCreate(request) => {
+                let retry = Once {
+                    request_id: &request.request_id,
+                    idempotency_key: Some(&request.idempotency_key),
+                };
+                (Required, Handled, Every, Concurrent(Light, PaneTurn::None, retry))
+            }
         };
         MessageTraits {
             is_write: message.is_write(),
@@ -400,7 +410,11 @@ impl<'a> PaneScope<'a> {
             | M::HostServiceSetChannel(_)
             | M::HerdrSetup(_)
             | M::HerdrSetupStatus(_)
-            | M::AdeStatus(_) => PaneScope::None,
+            | M::AdeStatus(_)
+            | M::AgentSourceProjects(_)
+            | M::AgentSourceCreateOptions(_)
+            | M::AgentSourceAddProject(_)
+            | M::AgentSourceCreate(_) => PaneScope::None,
         }
     }
 }

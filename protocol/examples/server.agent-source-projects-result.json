@@ -1,0 +1,20 @@
+{
+  "type": "agent_source.projects.result",
+  "request_id": "p1",
+  "projects": [
+    {
+      "id": "repo-1",
+      "name": "seed-list",
+      "path": "/Users/demo/Projects/seed-list",
+      "can_add_workspace": true,
+      "workspaces": [
+        {
+          "id": "repo-1::/Users/demo/Projects/seed-list",
+          "name": "main",
+          "path": "/Users/demo/Projects/seed-list",
+          "branch": "main"
+        }
+      ]
+    }
+  ]
+}

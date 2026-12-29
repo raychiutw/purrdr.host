@@ -1,0 +1,38 @@
+{
+  "type": "agent_source.create_options.result",
+  "request_id": "o1",
+  "agents": [
+    {
+      "agent": "claude",
+      "opens": [
+        "chat",
+        "terminal"
+      ]
+    }
+  ],
+  "default_agent": "claude",
+  "choices": {
+    "models": [
+      {
+        "value": "opus",
+        "display": "Opus 5.5",
+        "is_default": true,
+        "default_effort": "high",
+        "effort_options": [
+          "low",
+          "high"
+        ],
+        "chat_effort_options": [
+          "ultracode"
+        ],
+        "unavailable_permission_modes": [
+          "auto"
+        ]
+      }
+    ],
+    "permission_modes": [
+      "normal",
+      "plan"
+    ]
+  }
+}

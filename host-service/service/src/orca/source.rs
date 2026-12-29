@@ -18,6 +18,7 @@ use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
 use super::chats::{AwaitingAnswer, Chats, is_naming_only, is_terminal};
 use super::controls;
 use super::conversation::Conversation;
+use super::creating;
 use super::groups;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
@@ -28,11 +29,12 @@ use super::terminals::Terminals;
 use super::usage;
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{
-    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentControlling, AgentSource, AgentUsage, Outcome, ReadRequest, Reading, RequestEnd,
-    SessionUsage, SourceChange, SourceFailure, SourcePresence, SourceRequest, SourceSession, SwitchEnd, Unavailable,
+    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AddEnd, AgentControlling, AgentCreating, AgentSource, AgentUsage, CreateEnd,
+    CreateOptions, NewInSource, Outcome, ReadRequest, Reading, RequestEnd, SessionUsage, SourceChange, SourceFailure, SourcePresence, SourceRequest,
+    SourceSession, SwitchEnd, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalTurn, Viewport};
-use crate::protocol::{AgentCapability, AgentControlsState, AgentStatus, AgentSwitchControl, TranscriptStreamEnd};
+use crate::protocol::{AdeCreatableKind, AgentCapability, AgentControlsState, AgentSourceProject, AgentStatus, AgentSwitchControl, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
 use crate::transcript::TranscriptFailure;
@@ -624,6 +626,10 @@ impl AgentSource for OrcaSource {
         Some(self)
     }
 
+    fn creating(&self) -> Option<&dyn AgentCreating> {
+        Some(self)
+    }
+
     fn usage(&self) -> Option<&dyn AgentUsage> {
         Some(self)
     }
@@ -653,6 +659,41 @@ impl AgentControlling for OrcaSource {
         async move {
             let (calls, _, id) = source.chat(&target)?;
             controls::switch(&calls, &id, control, &value, &key, || source.running_permission_mode(&id)).await
+        }
+        .boxed()
+    }
+}
+
+impl OrcaSource {
+    fn connected(&self) -> Result<(OrcaCalls, OrcaFeatures), ActFailure> {
+        match &self.state().current {
+            Some(Current::Listed { calls, features, .. }) => Ok((calls.clone(), *features)),
+            _ => Err(ActFailure::Unavailable),
+        }
+    }
+}
+
+impl AgentCreating for OrcaSource {
+    fn projects(&self) -> BoxFuture<'static, Result<Vec<AgentSourceProject>, ActFailure>> {
+        let connected = self.connected();
+        async move { creating::projects(&connected?.0).await }.boxed()
+    }
+
+    fn options(&self, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> BoxFuture<'static, Result<CreateOptions, ActFailure>> {
+        let connected = self.connected();
+        async move { creating::options(&connected?.0, kind, agent, workspace).await }.boxed()
+    }
+
+    fn add_project(&self, folder: &Path) -> BoxFuture<'static, Result<AddEnd, ActFailure>> {
+        let (connected, folder) = (self.connected(), folder.to_owned());
+        async move { creating::add_project(&connected?.0, &folder).await }.boxed()
+    }
+
+    fn create(&self, new: NewInSource, key: &str) -> BoxFuture<'static, Result<CreateEnd, ActFailure>> {
+        let (connected, key) = (self.connected(), key.to_owned());
+        async move {
+            let (calls, features) = connected?;
+            creating::create(&calls, features, new, &key).await
         }
         .boxed()
     }

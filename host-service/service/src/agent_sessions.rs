@@ -15,8 +15,8 @@ use crate::agent_kind::AgentKind;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SessionUsage, SourceChange, SourceFailure,
-    SourceSession, SwitchEnd, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentCreating, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SessionUsage, SourceChange,
+    SourceFailure, SourceSession, SwitchEnd, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, TerminalTurn, Viewport};
 use crate::connection::sendable_status;
@@ -637,6 +637,12 @@ impl ConnectionSessions {
     pub(crate) fn usage(&self, pane_id: &str) -> Option<BoxFuture<'static, Result<SessionUsage, SourceFailure>>> {
         let (source, target) = self.sessions.current(pane_id, None).ok()?;
         Some(self.sessions.others[source].source.usage()?.usage(target))
+    }
+
+    /// 能在裡面新增的來源;`id` 不是任何一個來源,或 app 沒有要求看其他來源時是 `Unsupported`。
+    pub(crate) fn creating(&self, id: &str) -> Result<&dyn AgentCreating, ActFailure> {
+        let known = self.sessions.others.iter().find(|other| self.accepts_sources() && other.source.id() == id);
+        known.and_then(|other| other.source.creating()).ok_or(ActFailure::Unsupported)
     }
 
     pub(crate) fn may_see(&self, pane_id: &str) -> bool {

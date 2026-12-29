@@ -158,6 +158,7 @@ mod slash_list;
 mod source_attention;
 mod source_controls;
 mod source_conversations;
+mod source_creation;
 mod source_requests;
 mod source_terminal;
 mod source_updates;
