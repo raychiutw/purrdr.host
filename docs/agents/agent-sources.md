@@ -57,9 +57,10 @@
   - Orca 交給成員的使用者訊息包著一段英文說明與群組紀錄,`own_words` 只留使用者打的那一段,並去掉主機加的那一行指名。格式不符就送全文。
 - 終端機 Agent(`orca/terminals.rs`,#452)的規則:
   - 以 `paneKey`(`tabId:leafId`,兩段都可能是 UUID)識別。它超過推播後台的長度上限,對外的 key 是 `terminal:` 加上由 `paneKey` 算出的固定短值;`paneKey` 只留在 adapter 內,接上時從目前的清單對回。handle 會失效,每次接上都用 `terminal.list` 重找,不存起來。
-  - 尺寸(#521,讀 1.4.326 原始碼):只有 `Control` 在 `terminal.subscribe` 帶 `viewport` 與 `intent: "user"`(解除電腦先前收回的控制),之後用 `terminal.updateViewport`,不帶 `claim`(電腦收回控制後不套用);`terminal.send` 不帶 `viewport`。格數夾在 Orca 收的 20–1024 欄、8–500 列。
-  - Orca 的 `mobileAutoRestoreFitMs` 預設 `null`:手機全部離開或斷線後**不會自己還原**,要到電腦上按還原。所以主機放開前送 `terminal.setDisplayMode desktop`(Orca 用自己記的桌面尺寸還原),解除訂閱後再送 `auto`(還在訂閱時送會立刻又排成手機尺寸;停在 `desktop` 則下一支手機排不了)。不改使用者的 Orca 設定。
-  - 排成手機尺寸的 `paneKey` 記在 `--state-dir` 的 `orca-fitted-terminals.json`,還原成功才拿掉;連上 Orca 時補還原沒有人在看的那些。
+  - 尺寸(#521,讀 1.4.326 原始碼):只有 `Control` 在 `terminal.subscribe` 帶 `viewport`;`intent: "user"`(解除電腦先前收回的控制)只在使用者自己打開或按接管時帶,之後用 `terminal.updateViewport`,不帶 `claim`(電腦收回控制後不套用);`terminal.send` 不帶 `viewport`。格數夾在 Orca 收的 20–1024 欄、8–500 列。
+  - Orca 的 `mobileAutoRestoreFitMs` 預設 `null`:手機全部離開或斷線後**不會自己還原**,要到電腦上按還原。所以主機放開前送 `terminal.setDisplayMode desktop`(Orca 用自己記的桌面尺寸還原),解除訂閱後再送 `auto`(還在訂閱時送會立刻又排成手機尺寸;停在 `desktop` 則下一支手機排不了)。這一段只在 `Terminals::execute` 做。不改使用者的 Orca 設定。
+  - 欠的還原(`orca/fitted.rs`)依 `paneKey` 記在 `--state-dir` 的 `orca-fitted-terminals.json`:要過的格數、還沒在回報看到的格數、是否由我們停在 `desktop`。該做什麼只由 `settle` 看紀錄與 Orca 回報(snapshot 與 `Resized` 的 `displayMode`、`cols`、`rows`)決定:回報 `desktop` 且不是我們停的、或尺寸不是我們要過的,什麼都不送。紀錄在還原做完、終端機結束或上述情況才刪。
+  - handle 換了(訂閱回結束或 `terminal_handle_stale`)時依 `paneKey` 重找;`terminal.list` 回 `truncated` 時找不到不算結束。沒有訂閱的補還原先以唯讀訂閱看一眼目前尺寸再決定;做不成重試一次,之後等下次連上。
   - 結束的終端機:`agent.list` 仍列出但不帶 `terminalHandle`,不宣告 `terminal`、`send`、`stop`、`answer`;`terminal.list` 的 `connected: false` 直接回 `NotFound`,不訂閱(Orca 要等 10 秒才回)。
   - 捲動編碼在 `agent_terminal`(來源共用):滑鼠回報開著送滾輪(SGR 或舊式),只在 alternate screen 送方向鍵(`alternate_scroll`),鍵盤的 Page Up/Down 送按鍵,其他不送。
   - 可輸入用 `client.type: "mobile"`,唯讀用 `"desktop"` 而且不可以呼叫 `terminal.send`:手機類型的訂閱就有輸入資格。
