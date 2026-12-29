@@ -67,6 +67,11 @@
    "may_contain_secret": true
   },
   {
+   "name": "直接:單星號拆開的名稱",
+   "text": "pass*word*=hunter2",
+   "may_contain_secret": true
+  },
+  {
    "name": "偽裝:全形等號",
    "text": "password＝hunter2",
    "may_contain_secret": true

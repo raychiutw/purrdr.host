@@ -36,15 +36,20 @@ const OPAQUE_LENGTH: usize = 32;
 
 /// 來源文字 → 推播摘要;沒有可用文字、或疑似含機密時 `None`(呼叫端退回固定文字)。
 pub(crate) fn summarize(source: &str) -> Option<String> {
-    if looks_secret(source) {
+    if may_contain_secret(source) {
         return None;
     }
     let plain = plain_line(source);
-    // 去掉標記之後再看一次:標記拆開的樣式(如 `pass**word**=`)合起來才成形。
-    if plain.is_empty() || looks_secret(&plain) {
+    if plain.is_empty() {
         return None;
     }
     Some(truncated(&plain, MAX_CHARACTERS))
+}
+
+/// 來源文字疑似含機密。推播與 `conversation.previews` 用同一個判斷。
+pub(crate) fn may_contain_secret(source: &str) -> bool {
+    // 去掉標記之後再看一次:標記拆開的樣式(如 `pass**word**=`)合起來才成形。
+    looks_secret(source) || looks_secret(&plain_line(source))
 }
 
 /// 去除 Markdown 標記、壓成單行。

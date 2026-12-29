@@ -192,7 +192,7 @@ impl Error {
         }
     }
 
-    /// 對會改變主機的請求回了這個錯誤時,herdr 仍可能做了。
+    /// 對會改變主機的請求回了這個錯誤時,herdr 仍可能做了。herdr 已停止或沒安裝在這裡算沒做,送訊息照這個顯示原因;`Host::try_change` 另外把它們也當成可能做了。
     pub(crate) fn leaves_doubt(answer: &ErrorMessage) -> bool {
         match answer.code {
             ErrorCode::HerdrUnavailable => !matches!(answer.herdr_state, Some(HerdrReadiness::NotInstalled | HerdrReadiness::NotRunning)),

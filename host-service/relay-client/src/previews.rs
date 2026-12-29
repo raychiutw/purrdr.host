@@ -59,9 +59,13 @@ struct Reading {
 
 impl Previews {
     /// 主機可能不記得這條連線了:路徑要重新定位,每一個都再讀一次。已經知道的最後一句留著。
+    /// 主機可能剛更新過,之前沒有判斷機密的不帶版本,整句重讀才拿得到判斷。
     pub(crate) fn start_over(&mut self) {
         for known in self.known.values_mut() {
             known.path = None;
+            if known.message.as_ref().is_some_and(|message| message.may_contain_secret.is_none()) {
+                known.version = None;
+            }
         }
         self.reading = None;
         self.due = self.known.keys().cloned().collect();

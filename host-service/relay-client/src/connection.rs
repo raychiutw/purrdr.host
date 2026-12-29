@@ -1534,21 +1534,31 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn after_the_host_forgot_the_session_the_last_messages_stay_and_are_located_again() {
-        let (mut relay, connection, mut host) = connected().await;
-        let mut updates = connection.watch_chats();
-        host.shows(&[("a", "idle", "s1")]).await;
-        next_messages(&mut updates).await;
-        let (_, asked) = host.locates().await;
-        host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v1", "一")]).await;
-        assert_eq!(next_messages(&mut updates).await, some(&["一"]));
+        for (judged, known) in [(Some(false), Some("v1")), (Some(true), Some("v1")), (None, None)] {
+            let (mut relay, connection, mut host) = connected().await;
+            let mut updates = connection.watch_chats();
+            host.shows(&[("a", "idle", "s1")]).await;
+            next_messages(&mut updates).await;
+            let (_, asked) = host.locates().await;
+            let mut answer = preview(&asked["entries"][0]["key"], "v1", "一");
+            if let Some(judged) = judged {
+                answer["may_contain_secret"] = json!(judged);
+            }
+            host.previews(&asked, &[answer]).await;
+            assert_eq!(next_messages(&mut updates).await, some(&["一"]));
 
-        host.relay_closes(None).await;
-        let mut host = relay.answer().await;
-        host.starts_over().await;
-        host.shows(&[("a", "done", "s1")]).await;
-        assert_eq!(next_messages(&mut updates).await, some(&["一"]));
-        let (located, asked) = host.locates().await;
-        assert_eq!((located, entries(&asked)), (vec!["s1".to_owned()], vec![("/s1", Some("v1"))]));
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.starts_over().await;
+            host.shows(&[("a", "done", "s1")]).await;
+            assert_eq!(next_messages(&mut updates).await, some(&["一"]));
+            let (located, asked) = host.locates().await;
+            assert_eq!(
+                (located, entries(&asked)),
+                (vec!["s1".to_owned()], vec![("/s1", known)]),
+                "沒有判斷過的整句重讀,主機更新之後才拿得到判斷"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

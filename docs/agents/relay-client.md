@@ -29,7 +29,7 @@
 - 公開介面只有型別化的操作,不露出協定訊息、訂閱編號或游標;`Connection` 上一個操作一個模組。主機沒有的功能回 `HostTooOld`,唯讀裝置的寫入回 `ReadOnly`,兩者都不送出。
 - 主機有沒有一項功能只看 `Capability`(`capability.rs`):有功能名稱的用 `Sign::Feature`,沒有功能名稱的舊訊息用 `Sign::Since`(第一個含有那則訊息的正式版;beta 比同版號的正式版舊,看不懂的版本當成沒有)。
 - 新的操作用 `host.rs` 的 `Host::read` 與 `Host::change` 送(列表共用 `chats::list`):先看唯讀與 `Capability`,主機的錯誤轉成 `Error`。要連同主機的說明用 `try_change`;主機自己就要花一段時間的讀取用 `read_within`。要分辨這裡沒有對應的錯誤碼時才直接用 `Host::request`(`git_project`),仍先 `require`。`rejected` 是功能有、主機仍回 `invalid_message` 時的原因,呼叫端要能從它知道改哪裡。
-- 新操作的失敗原因在 `Error::reason` 對應,由 `read`、`change` 與第一則訊息使用;較早的操作(列表、送訊息給聊天、停止、回答、終端機)用較粗的 `of_host`,使用端已經照它顯示,不改。會改變主機的請求先看 `leaves_doubt`:herdr 逾時、斷線或回應看不懂都是 `OutcomeUnknown`。使用者能採取不同行動的原因各有一種;herdr 給了這裡不認得的錯誤碼是 `HerdrRefused`,沒有回答是 `HerdrFailed`。主機在失敗之後才查 herdr 還在不在,協定的欄位分不出「沒送到 herdr」與「herdr 收到後才停」(只有給人看的 `message` 不同,不解讀),所以 `change` 遇到 `herdr_unavailable` 一律是 `OutcomeUnknown`;原因由重新讀取取得,herdr 還停著時 `Connection::workspaces` 回 `HerdrStopped`。送訊息、停止與回答維持原本的原因。
+- 新操作的失敗原因在 `Error::reason` 對應,由 `read`、`change` 與第一則訊息使用;較早的操作(列表、送訊息給聊天、停止、回答、終端機)用較粗的 `of_host`,使用端已經照它顯示,不改。會改變主機的請求先看 `leaves_doubt`:herdr 逾時、斷線或回應看不懂都是 `OutcomeUnknown`。使用者能採取不同行動的原因各有一種;herdr 給了這裡不認得的錯誤碼是 `HerdrRefused`,沒有回答是 `HerdrFailed`。主機在失敗之後才查 herdr 還在不在,協定的欄位分不出「沒送到 herdr」與「herdr 收到後才停」(只有給人看的 `message` 不同,不解讀),所以 `change` 遇到 `herdr_unavailable` 一律是 `OutcomeUnknown`;原因由重新讀取取得,herdr 還停著時 `Connection::workspaces` 回 `HerdrStopped`,已經重新啟動就看列表的現況。herdr 本來就沒開時啟動 Agent 也算結果不明,那個 `NewTab` 之後用 `discard` 會留著(`Kept`)。送訊息、停止與回答維持原本的原因。
 - 開新聊天在 `new_chat.rs`,列表在 `workspaces.rs`。建立 Workspace 與 Tab 沒有識別碼,結果不明就回 `OutcomeUnknown`,由呼叫端重新讀取 `Connection::workspaces`;主機沒給編號也算不明,不猜。
 - `NewTab` 只能由建立得到,`Connection::discard` 只收它。關之前重新讀取列表,還是剛建立時的樣子才關;Agent 啟動了或結果不明、多了 Pane 或 Agent、shell 正在執行指令、關掉會連同原本就有的 Workspace 一起關的都留著。關掉或已經不在的不再送,結果不明後再關要比對終端機識別碼,編號可能已經給了別的 Tab。送出關閉之後,除非主機明確說沒關、之前也沒有不明的關閉,那個 Tab 不能再啟動 Agent。建立的回應沒有終端機識別碼,所以第一次關之前編號就換了主人的看不出來。
 - 替 Tab 改名與關閉在 `tabs.rs`,都沒有識別碼,結果不明時由呼叫端重新讀取 `Connection::workspaces`。Tab 不在是 `TabGone`。改名(0.13.1)比關閉(0.15.0)早有,各有自己的 `Capability`。有幾個 Pane、Agent 是否在工作、是不是 Workspace 的最後一個 Tab,都從同一份列表看;關掉最後一個 Tab 會連 Workspace 一起關。
@@ -48,7 +48,7 @@
 - 持續更新的內容(聊天列表、Workspace 與版面、對話、核准與提問)走 `host.rs` 的 `Follow`:第一次與每次重新同步都給全部,之後給增減;讀不到時說一次原因並繼續試。接得回時主機留著訂閱,不必重新同步。
 - 連線現在怎麼樣走 `Connection::status`(`status.rs`):連著、重連中與原因、結束與原因。第一次連不上由使用 client 的程式自己重試;連上之後斷線由 client 重連。
 - 聊天的最後一句(`previews.rs`)跟列表分開讀:先給列表,再把要讀的合併成一個請求;只讀新出現、狀態變了或換了對話的,工作中的每 30 秒再讀一次,剛停下來的補讀一次。帶上次的版本,路徑每條連線重新定位;讀不到不影響列表。最後一句是對話內容,`Debug` 不印。
-- 最後一句像不像機密只由主機判斷(`push_preview::may_contain_secret`,和推播同一個函式,案例在 `protocol/push-preview-cases.json`),以 `LastMessage::may_contain_secret` 原樣交給使用端。這裡不另外判斷:`text` 已經清掉格式控制字元,看不出偽裝。空的是主機太舊,使用端自己檢查。
+- 最後一句像不像機密只由主機判斷(`push_preview::may_contain_secret`,和推播同一個函式,案例在 `protocol/push-preview-cases.json`),以 `LastMessage::may_contain_secret` 原樣交給使用端。這裡不另外判斷:`text` 已經清掉格式控制字元,看不出偽裝。空的是主機太舊,使用端自己檢查;重新連上後會整句重讀,主機更新過就拿得到。
 - 要記住一筆聊天(釘選、選取)用 `Chat::tab`:一筆聊天就是一個 Tab,Agent 重開、換對話或換 Pane 都不變。`ChatId` 是 Agent 現在的 Pane,只用來對它做事。Tab 關掉後 herdr 可能把編號給別的 Tab。
 - Agent 的顯示名稱(`agent_names.rs`)與 app 的 `AgentNames` 一致;認不得的顯示主機給的名稱。
 - `Credentials::address` 是 HTTPS 憑證加入時實際連上的位址,可以顯示;其他連線方式沒有。
