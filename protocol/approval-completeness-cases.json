@@ -39,7 +39,7 @@
     "completeness": "complete",
     "screen_details": {
      "question": "Would you like to run the following command?",
-     "summary": "Environment: local Reason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?",
+     "summary": "Environment: local\nReason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?",
      "content": "$ touch purrdr-approval-test.txt"
     }
    },
@@ -221,7 +221,7 @@
    "expected": {
     "completeness": "complete"
    },
-   "basis": "套用修改列出全部檔案"
+   "basis": "明訂的例外(不是漏掉):修改檔案的請求預覽只有檔案路徑,仍標 complete;app 對這類請求一律提醒先到電腦上確認(raychiutw/purrdr.ios#1702)"
   },
   {
    "name": "codex-patch-over-limit",
@@ -638,6 +638,95 @@
     "completeness": "missing"
    },
    "basis": "自己編的輸入,不是真實錄製。來源的指令工具沒有參數"
+  },
+  {
+   "name": "screen-codex-edit-with-only-a-reason",
+   "source": "screen",
+   "agent": "codex",
+   "screen": "• Fixing the cache.\n\n  Would you like to make the following edits?\n\n  Reason: apply the fix so the cache key is\n  normalised\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Would you like to make the following edits?",
+     "content": "Reason: apply the fix so the cache key is\nnormalised"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。非指令核准只有 Reason,沒有差異或檔案"
+  },
+  {
+   "name": "screen-codex-edit-with-files",
+   "source": "screen",
+   "agent": "codex",
+   "screen": "• Fixing the cache.\n\n  Would you like to make the following edits?\n\n  Reason: apply the fix\n\n  src/cache.ts (+1 -1)\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Would you like to make the following edits?",
+     "content": "Reason: apply the fix\n\nsrc/cache.ts (+1 -1)"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。看得到要改的檔案"
+  },
+  {
+   "name": "screen-trust-without-a-path",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Accessing workspace:\n\n weather-app\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n",
+   "expected": {
+    "completeness": "missing",
+    "screen_details": {
+     "question": "Trust this folder?"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。抓不到要信任的絕對路徑"
+  },
+  {
+   "name": "screen-command-that-mentions-lines-is-not-collapsed",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   echo \"wait 5 lines...\"\n   printf \"… +3 lines\" > note\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "complete",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "echo \"wait 5 lines...\"\nprintf \"… +3 lines\" > note"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。整行就是收合標示才算收合"
+  },
+  {
+   "name": "screen-collapse-marker-behind-a-border",
+   "source": "screen",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   echo 1\n   ⎿  … +3 lines (ctrl+o to expand)\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "completeness": "truncated",
+    "screen_details": {
+     "question": "Do you want to proceed?",
+     "content": "echo 1\n⎿  … +3 lines (ctrl+o to expand)"
+    }
+   },
+   "basis": "自己編的畫面,不是真實錄製。框線後整行是收合標示"
+  },
+  {
+   "name": "claude-write-shows-only-the-path",
+   "source": "claude_hook",
+   "tool_name": "Write",
+   "tool_input_json": "{\"file_path\":\"/a\",\"content\":\"x\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "明訂的例外(不是漏掉):修改檔案的請求預覽只有檔案路徑,仍標 complete;app 對這類請求一律提醒先到電腦上確認(raychiutw/purrdr.ios#1702)"
+  },
+  {
+   "name": "claude-edit-shows-only-the-path",
+   "source": "claude_hook",
+   "tool_name": "Edit",
+   "tool_input_json": "{\"file_path\":\"/a\",\"old_string\":\"x\",\"new_string\":\"y\"}",
+   "expected": {
+    "completeness": "complete"
+   },
+   "basis": "明訂的例外(不是漏掉):修改檔案的請求預覽只有檔案路徑,仍標 complete;app 對這類請求一律提醒先到電腦上確認(raychiutw/purrdr.ios#1702)"
   }
  ]
 }

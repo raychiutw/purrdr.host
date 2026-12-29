@@ -522,7 +522,12 @@ impl Prompt {
         let read = |details: &Details| !details.unconfirmed && (details.summary.is_some() || !details.content.is_empty());
         approval_completeness::judge(Findings {
             offscreen: self.details_offscreen,
-            missing: is_permission && self.kind != Kind::Trust && !self.details.as_ref().is_some_and(read),
+            missing: is_permission
+                && match self.kind {
+                    // 信任資料夾的問題就是全部內容,除非抓不到資料夾。
+                    Kind::Trust => self.details.as_ref().is_some_and(|details| details.unconfirmed),
+                    _ => !self.details.as_ref().is_some_and(read),
+                },
             truncated: self.collapsed,
         })
     }
@@ -651,12 +656,12 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
     let mut question = question_lines(menu.first_line, &lines, answer_box.then_some(&mut position));
     let mut details = None;
     let mut offscreen = false;
+    let question_start = question.as_ref().map_or(menu.first_line, |question| question.1);
     let is_approval = !answer_box && !classify_all(&menu.options).is_empty();
     if let Some((asked, found)) = (is_codex && is_approval).then(|| codex_details(menu.first_line, &lines)).flatten() {
-        question = Some((asked, question.map_or(menu.first_line, |question| question.1)));
+        question = Some((asked, question_start));
         details = Some(found);
     } else {
-        let question_start = question.as_ref().map_or(menu.first_line, |question| question.1);
         match locate_details(question_start, &lines) {
             DetailsLocation::Block(range) => {
                 let asked = question.as_ref().map_or("", |question| question.0.as_str());
@@ -668,7 +673,8 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
     }
     let question = question.map(|question| question.0);
     let details = details.filter(|details: &Details| !details.is_empty());
-    let collapsed = is_collapsed(question.as_deref(), details.as_ref(), agent);
+    // 題目那幾行是併成一句的,收合標示要看原本的行。
+    let collapsed = is_collapsed(&lines[question_start..menu.first_line], details.as_ref(), agent);
     Some(Prompt {
         kind: Kind::Menu,
         question,
@@ -682,14 +688,15 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
 
 /// Agent 自己收合內容的標示(真實錄製:agy 的「...」「⋯ (28 lines hidden)」「… 52 more lines (f for full diff)」,
 /// Claude、Codex 的「… +N lines」)。底部的「f full diff」「ctrl+g edit/expand command」是固定提示,不算。
-fn is_collapsed(question: Option<&str>, details: Option<&Details>, agent: Option<AgentKind>) -> bool {
+fn is_collapsed(asked: &[String], details: Option<&Details>, agent: Option<AgentKind>) -> bool {
     let empty = Details::default();
     let details = details.unwrap_or(&empty);
-    let texts = [question, details.title.as_deref(), details.summary.as_deref(), details.note.as_deref()];
+    let texts = [details.title.as_deref(), details.summary.as_deref(), details.note.as_deref()];
     let counted = texts
         .into_iter()
         .flatten()
         .chain(details.content.iter().map(String::as_str))
+        .chain(asked.iter().map(String::as_str))
         .flat_map(str::lines)
         .any(hides_counted_lines);
     // agy 把太長的指令直接切掉,只在結尾留「...」。
@@ -697,20 +704,48 @@ fn is_collapsed(question: Option<&str>, details: Option<&Details>, agent: Option
     counted || cut
 }
 
+/// 整行(去掉縮排與框線後)就是收合標示,例如「… +12 lines (ctrl+o to expand)」「⋯ (28 lines hidden)」
+/// 「… 52 more lines (f for full diff)」「@@ 14 lines hidden @@」。指令或檔案內容裡提到行數的句子不算。
 fn hides_counted_lines(line: &str) -> bool {
-    if !(line.contains(['…', '⋯']) || line.contains("...") || line.contains("@@") || line.contains("lines hidden")) {
+    let text = line.trim_start_matches(|first: char| first.is_whitespace() || "│┃|⎿".contains(first));
+    let mut marked = false;
+    let mut rest = text;
+    // 開頭:`@@`、括號、省略號、加號,順序與空白不拘。
+    loop {
+        let next = rest.trim_start();
+        if let Some(after) = ["…", "⋯", "...", "@@"].iter().find_map(|mark| next.strip_prefix(mark)) {
+            marked = true;
+            rest = after;
+        } else if let Some(after) = next.strip_prefix(['(', '[', '+']) {
+            rest = after;
+        } else {
+            rest = next;
+            break;
+        }
+    }
+    let digits = rest.len() - rest.trim_start_matches(|digit: char| digit.is_ascii_digit()).len();
+    if digits == 0 {
         return false;
     }
-    let words: Vec<&str> = line.split_whitespace().collect();
-    let is_number = |word: &&str| word.trim_start_matches(['(', '[', '+', '…', '⋯']).parse::<u64>().is_ok();
-    words.iter().enumerate().any(|(index, word)| {
-        word.starts_with("line")
-            && match index.checked_sub(1).map(|previous| words[previous]) {
-                Some("more") => index >= 2 && is_number(&words[index - 2]),
-                Some(_) => is_number(&words[index - 1]),
-                None => false,
-            }
-    })
+    rest = rest[digits..].trim_start();
+    for word in ["more ", "earlier "] {
+        if let Some(after) = rest.strip_prefix(word) {
+            marked = true;
+            rest = after;
+        }
+    }
+    let Some(mut rest) = rest.strip_prefix("lines").or_else(|| rest.strip_prefix("line")) else {
+        return false;
+    };
+    for word in [" hidden", " truncated"] {
+        if let Some(after) = rest.strip_prefix(word) {
+            marked = true;
+            rest = after;
+        }
+    }
+    // 結尾:收尾的括號或 `@@`、括號裡或 `ctrl` 開頭的按鍵提示。
+    let rest = rest.trim_start();
+    marked && (rest.is_empty() || rest.starts_with(['(', ')', ']']) || rest.starts_with("@@") || rest.starts_with("ctrl"))
 }
 
 pub(crate) fn has_input_row(screen: &str) -> bool {
@@ -1143,7 +1178,7 @@ fn codex_details(first_option: usize, lines: &[String]) -> Option<(String, Detai
     let (summary, content) = match command {
         Some(start) => {
             let prose: Vec<&str> = region[..start].iter().filter(|line| !is_blank(line)).map(|line| trimmed(line)).collect();
-            ((!prose.is_empty()).then(|| prose.join(" ")), dedent(&region[start..]))
+            ((!prose.is_empty()).then(|| prose.join("\n")), dedent(&region[start..]))
         }
         None => (None, dedent(region)),
     };
@@ -1152,9 +1187,17 @@ fn codex_details(first_option: usize, lines: &[String]) -> Option<(String, Detai
         summary,
         content,
         note: None,
-        unconfirmed: is_command && command.is_none(),
+        unconfirmed: if is_command { command.is_none() } else { is_only_prose(region) },
     };
     Some((title, details))
+}
+
+/// 每一段(以空行分開,折行算同一段)都是理由或環境說明:沒有差異、檔案或權限內容,看不到要核准什麼。
+fn is_only_prose(region: &[String]) -> bool {
+    region
+        .split(|line| is_blank(line))
+        .filter_map(|paragraph| paragraph.first())
+        .all(|first| ["Reason:", "Environment:"].iter().any(|label| trimmed(first).starts_with(label)))
 }
 
 // MARK: 資料夾信任
@@ -1248,7 +1291,8 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
             (!name.is_empty()).then(|| name.to_owned())
         })
         .unwrap_or_else(|| "Claude Code".to_owned());
-    let question = if is_absolute_path(&folder) || folder.starts_with('~') {
+    let has_folder = is_absolute_path(&folder) || folder.starts_with('~');
+    let question = if has_folder {
         format!("Trust {folder}? {agent} will be able to read, edit, and run files there.")
     } else {
         "Trust this folder?".to_owned()
@@ -1256,7 +1300,11 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
     Some(Prompt {
         kind: Kind::Trust,
         question: Some(question),
-        details: None,
+        // 抓不到資料夾就不知道要信任什麼。
+        details: (!has_folder).then(|| Details {
+            unconfirmed: true,
+            ..Details::default()
+        }),
         details_offscreen: false,
         collapsed: false,
         options,

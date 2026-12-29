@@ -461,10 +461,10 @@
    "tool_input_json": "{\"command\":\"sleep 1\",\"run_in_background\":true}",
    "expected": {
     "state": "found",
-    "kind": "raw",
-    "text": "{\"command\":\"sleep 1\",\"run_in_background\":true}"
+    "kind": "command",
+    "text": "sleep 1"
    },
-   "basis": "#520:會影響執行的參數沒顯示"
+   "basis": "#520:run_in_background 只影響執行方式、很常見,不用顯示原文"
   },
   {
    "name": "bash-sandbox-disabled",
@@ -543,6 +543,28 @@
     "text": "{\"path\":\"/a\",\"changes\":7}"
    },
    "basis": "#520:套用修改的形狀看不懂時顯示整包原文"
+  },
+  {
+   "name": "command-bypassing-the-sandbox",
+   "tool_name": "run_command",
+   "tool_input_json": "{\"CommandLine\":\"ls\",\"BypassSandbox\":true}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"CommandLine\":\"ls\",\"BypassSandbox\":true}"
+   },
+   "basis": "#520:放寬權限的參數要看得到"
+  },
+  {
+   "name": "command-with-additional-permissions",
+   "tool_name": "Bash",
+   "tool_input_json": "{\"command\":\"ls\",\"run_in_background\":true,\"additionalPermissions\":{\"network\":{\"enabled\":true}}}",
+   "expected": {
+    "state": "found",
+    "kind": "raw",
+    "text": "{\"command\":\"ls\",\"run_in_background\":true,\"additionalPermissions\":{\"network\":{\"enabled\":true}}}"
+   },
+   "basis": "#520:放寬權限的參數要看得到"
   }
  ]
 }

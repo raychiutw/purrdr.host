@@ -15,7 +15,7 @@ fn cases() -> Vec<Value> {
 #[test]
 fn every_shared_case_yields_the_expected_completeness() {
     let cases = cases();
-    assert_eq!(cases.len(), 52, "案例數量變了:新增或刪除案例要同步這個數字");
+    assert_eq!(cases.len(), 59, "案例數量變了:新增或刪除案例要同步這個數字");
     let failures: Vec<String> = cases
         .iter()
         .filter_map(|case| {

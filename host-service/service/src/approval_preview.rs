@@ -42,8 +42,16 @@ const COMMAND_TOOLS: [&str; 3] = ["Bash", "PowerShell", "run_command"];
 /// 寫檔工具:只顯示路徑(app 會另外提醒內容沒有顯示)。
 const FILE_EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
-/// 指令工具裡不影響執行內容的參數:說明與逾時。工作目錄另外放在 `working_directory`。
-const HARMLESS_COMMAND_FIELDS: [&str; 6] = ["description", "toolSummary", "toolAction", "timeout", "timeout_ms", "WaitMsBeforeAsync"];
+/// 指令工具裡不影響執行內容的參數:說明、逾時,與只影響執行方式的 `run_in_background`。放寬權限的參數不在這裡。工作目錄另外放在 `working_directory`。
+const HARMLESS_COMMAND_FIELDS: [&str; 7] = [
+    "description",
+    "toolSummary",
+    "toolAction",
+    "timeout",
+    "timeout_ms",
+    "WaitMsBeforeAsync",
+    "run_in_background",
+];
 
 /// 指令欄位(Claude 的 `command`、Antigravity 的 `CommandLine`):常見欄位表裡種類是指令的那幾項,只有這一份。
 fn command_fields() -> impl Iterator<Item = &'static str> {

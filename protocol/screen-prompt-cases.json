@@ -1633,7 +1633,7 @@
     "tool_name": "Screen",
     "input": {
      "question": "Would you like to run the following command?",
-     "summary": "Environment: local Reason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?",
+     "summary": "Environment: local\nReason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?",
      "content": [
       "$ touch purrdr-approval-test.txt"
      ]
