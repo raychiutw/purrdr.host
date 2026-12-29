@@ -96,6 +96,10 @@ struct Journal {
     submissions: Vec<Value>,
     /// (序號, 值):回合中即時送出的 context 用量。
     context_frame: Option<(u64, Value)>,
+    /// 建議提示詞現在的值;不寫進 journal,也不改變序號。
+    suggestion: Value,
+    /// Orca 結束過幾次這個對話的訂閱。
+    ended: usize,
 }
 
 impl Journal {
@@ -733,6 +737,9 @@ enum Subscribed {
     Chat {
         session: String,
         after: u64,
+        /// 要求了建議的訂閱上次收到的值;`None` 是還沒收到。
+        suggestion: Option<Option<Value>>,
+        ended: usize,
     },
     Transcript {
         params: Value,
@@ -815,10 +822,26 @@ impl Subscribed {
                 }
                 events
             }
-            Subscribed::Chat { session, after } => {
+            Subscribed::Chat {
+                session,
+                after,
+                suggestion,
+                ended,
+            } => {
                 let journal = &chats.journals[session.as_str()];
+                if std::mem::replace(ended, journal.ended) != journal.ended {
+                    *after = u64::MAX;
+                    *suggestion = None;
+                    return vec![Sent::Event(json!({ "type": "end" }))];
+                }
+                let told = suggestion.as_mut().filter(|told| told.as_ref() != Some(&journal.suggestion));
+                let suggested = told.map(|told| {
+                    *told = Some(journal.suggestion.clone());
+                    json!({ "type": "batch", "sessionId": session, "fence": 1, "promptSuggestion": journal.suggestion,
+                        "batch": { "cursor": journal.cursor(*after), "items": [], "removedItemIds": [], "submissions": [] } })
+                });
                 if journal.sequence <= *after {
-                    return Vec::new();
+                    return suggested.into_iter().map(Sent::Event).collect();
                 }
                 let page = journal.forwards(*after, u64::from(u32::MAX));
                 let context = journal.context_frame.as_ref().filter(|(at, _)| *at > *after).map(|(_, usage)| usage.clone());
@@ -828,7 +851,7 @@ impl Subscribed {
                 if let Some(context) = context {
                     batch["contextUsage"] = context;
                 }
-                vec![batch]
+                suggested.into_iter().chain([batch]).collect()
             }
         };
         events.into_iter().map(Sent::Event).collect()
@@ -942,6 +965,22 @@ impl FakeOrca {
             journal.sequence += 1;
             journal.context_frame = Some((journal.sequence, usage));
         });
+    }
+
+    /// 像沒有這項能力的舊版 Orca。
+    pub fn forget(&self, capability: &str) {
+        self.set_status(|status| status["capabilities"].as_array_mut().unwrap().retain(|known| known != capability));
+    }
+
+    /// Orca 結束這個對話現有的訂閱,對話還在。
+    pub fn end_chat_subscriptions(&self, session: &str) {
+        self.change_chats(|chats| chats.journals.get_mut(session).unwrap().ended += 1);
+    }
+
+    /// Agent 建議的下一句換成這一句;`None` 是拿掉。
+    pub fn suggest(&self, session: &str, text: Option<&str>) {
+        let suggestion = text.map_or(Value::Null, |text| json!({ "id": format!("suggestion of {text}"), "text": text }));
+        self.change_chats(|chats| chats.journals.get_mut(session).unwrap().suggestion = suggestion);
     }
 
     pub fn revoke(&self) {
@@ -1500,6 +1539,7 @@ const ACTIONS: [&str; 5] = [
 ];
 const GROUP_POST: &str = "bots.groups.send";
 const STRUCTURED: &str = "agent-session.structured.v1";
+pub const SUGGESTIONS: &str = "agent-session.prompt-suggestions.v1";
 
 fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptions: &mut HashMap<String, Subscribed>) -> Result<Value, &'static str> {
     let method = request["method"].as_str().unwrap();
@@ -1591,6 +1631,10 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             Ok(journal.history(params))
         }
         "agentSession.subscribe" => {
+            let known = &shared.status.lock().unwrap()["capabilities"];
+            if !params["capabilities"].is_null() && !known.as_array().unwrap().contains(&json!(SUGGESTIONS)) {
+                return Err("invalid_argument");
+            }
             let session = params["sessionId"].as_str().unwrap().to_owned();
             let journal = chats.journals.get(&session).ok_or("session_not_found")?;
             let history = journal.history(&json!({ "direction": "after", "cursor": params["cursor"], "limit": 200 }));
@@ -1600,6 +1644,8 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
                 Subscribed::Chat {
                     session: session.clone(),
                     after: journal.sequence,
+                    suggestion: (params["capabilities"]["promptSuggestions"] == 1).then_some(None),
+                    ended: journal.ended,
                 },
             );
             if history["ok"] == false {
@@ -1897,7 +1943,7 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
             continue;
         }
         socket.send(Message::text(channel.seal(&reply.to_string()))).await.ok()?;
-        if matches!(method, "terminal.subscribe" | "agentSession.subscribeStatus") {
+        if matches!(method, "terminal.subscribe" | "agentSession.subscribeStatus" | "agentSession.subscribe") {
             chats_changed.mark_changed();
         }
         if behavior == Behavior::GoesSilent {

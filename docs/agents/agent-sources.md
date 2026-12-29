@@ -90,6 +90,17 @@
   - 週期種類依長度:不到一天 `five_hour`、6–8 天 `week`、28–31 天 `month`,其他長度不回報;由短到長排序(herdr 的讀法同一條規則)。用量推播不帶週期種類,`month` 跨過門檻照樣通知。
   - Orca 管理的帳號一律不沿用本機讀法(email 相同也一樣)。Codex 終端機在 Orca 有管理帳號時分不出用哪一個,回報沒有。
   - Orca 回報的用量不發用量推播。
+- Agent 訊息與安靜回覆(#567,`orca/agent_mail.rs`;讀 1.4.326 原始碼):
+  - 是不是 Agent 寄的只看 journal 的 `from`,不看文字;使用者打的假信封仍是使用者的話。啟動、交辦與追加交代(`agent-start`、`agent-handoff`)是 `sent`。
+  - 主旨與內文依 `orchestration.messages[].content` 的範圍取,以 UTF-16 計。範圍缺漏或對不上就拿掉信封、任務代碼與指示行(`ORCA_INSTRUCTIONS`),新版 Orca 多了指示要補進去。
+  - 信太長時 Orca 只送「有幾封信、用什麼指令看」,沒有信封也沒有範圍:只送寄件者名稱,內文是空的。
+  - 安靜回覆只認整則就是 `NO_REPLY`。沒有帶 `accepts_agent_messages` 的 app 不送它;寫到一半的可能已經送出,寫完時要整頁重來,接回的連線也一樣(`may_hold`)。
+  - 送哪一種由 `ReadRequest::agent_messages` 決定;通知一律讀看得懂的那種,最後是安靜回覆就不帶內容。
+  - 終端機 Agent 的對話沒有寄件者欄位,Agent 寄的訊息仍顯示成使用者的話。
+- 建議提示詞(#568;讀 1.4.326 原始碼,只用假 Orca 驗過):
+  - 有 `agent-session.prompt-suggestions.v1` 才在 `agentSession.subscribe` 帶 `capabilities.promptSuggestions: 1`;較舊的 Orca 遇到不認得的參數會整個拒絕。
+  - 建議不在 journal 裡,只在沒有項目的 `batch` 帶 `promptSuggestion`(`null` 是拿掉)。每次訂閱後 Orca 都會重述現在的值,所以打開與重新開始的頁一律先帶空的 `suggestion`,不把舊的留給 app。
+  - 有人訂閱時 Orca 才讓 Agent 產生建議;主機只在 app 開著對話時訂閱。Claude 啟動時沒有人在讀的話,Orca 會拿掉產生建議的啟動選項;之後才從 app 打開的,要等 Agent 重新啟動才有建議(`claude-structured-acquisition-launch.ts`)。
 - 模型、推理強度與權限模式(#523):
   - 來源以 `AgentControlling` 回報與切換;回 `None` 的對話(終端機裡的 Agent)由核心(`source_controls.rs`)照 herdr 同一套程序讀畫面、送鍵,先以只看畫面的連接做,要打字才接上能打字的。核心拿著 `AgentTerminals::turn` 的順位才送鍵,和回答、送訊息、停止不會交錯。
   - Orca 原生聊天(`orca/controls.rs`):`agentSession.setOption` 只記下選擇。模型與推理強度要 `current.confirmed` 有那一項、權限模式要 `runningPermissionMode` 變成目標才算 `switched`,否則是 `next_turn`;不看 Agent 種類。

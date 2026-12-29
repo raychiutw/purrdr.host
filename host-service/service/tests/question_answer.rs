@@ -347,6 +347,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "pane_screen_agents_status",
             "uploads",
             "agent_messages",
+            "conversation_suggestion",
             "tool_display_name",
             "model_display",
             "title_is_default",

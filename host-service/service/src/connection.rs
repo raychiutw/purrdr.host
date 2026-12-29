@@ -170,6 +170,7 @@ const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 const FEATURE_PANE_SCREEN_AGENTS_STATUS: &str = "pane_screen_agents_status";
 const FEATURE_UPLOADS: &str = "uploads";
 const FEATURE_AGENT_MESSAGES: &str = "agent_messages";
+const FEATURE_CONVERSATION_SUGGESTION: &str = "conversation_suggestion";
 const FEATURE_TOOL_DISPLAY_NAME: &str = "tool_display_name";
 const FEATURE_MODEL_DISPLAY: &str = "model_display";
 const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
@@ -3326,6 +3327,7 @@ impl SharedHandlers {
             // conversation.* 的使用者訊息多帶 uploads(圖片與檔案清單,#349);看不懂回 unknown。
             FEATURE_UPLOADS.to_owned(),
             FEATURE_AGENT_MESSAGES.to_owned(),
+            FEATURE_CONVERSATION_SUGGESTION.to_owned(),
             // conversation.* 的 toolCall 片段多帶 displayName(#349)。
             FEATURE_TOOL_DISPLAY_NAME.to_owned(),
             // 有模型 id 的地方一律帶顯示名稱(#349)。

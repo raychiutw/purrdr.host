@@ -67,6 +67,7 @@ pub struct OrcaFeatures {
     pub groups: bool,
     pub launches: bool,
     pub creates_bots: bool,
+    pub suggests: bool,
 }
 
 impl OrcaFeatures {
@@ -81,6 +82,7 @@ impl OrcaFeatures {
             groups: has("bots.groups.v1"),
             launches: LAUNCH.into_iter().all(has),
             creates_bots: has("bots.create.v1"),
+            suggests: has("agent-session.prompt-suggestions.v1"),
         }
     }
 }

@@ -102,6 +102,7 @@ fn connected(features: &OrcaFeatures) -> String {
         (features.groups, "posting to bot groups"),
         (features.launches, "starting agents in projects"),
         (features.creates_bots, "creating bots"),
+        (features.suggests, "suggested prompts"),
     ]
     .into_iter()
     .filter_map(|(available, name)| (!available).then_some(name))

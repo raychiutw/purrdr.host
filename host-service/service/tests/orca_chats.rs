@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::support;
-use crate::support::fake_orca::{FakeOrca, recorded_chat};
+use crate::support::fake_orca::{FakeOrca, SUGGESTIONS, recorded_chat};
 use crate::support::{FakeHerdr, HANG_LIMIT, TestClient, TestHostService, recorded, start_service_paired_with_orca, unique_socket};
 
 static NEXT_STREAM: AtomicUsize = AtomicUsize::new(0);
@@ -847,4 +847,92 @@ async fn resuming_after_a_half_written_marker_starts_over() {
     let page = open(&mut again, 10, Some(&cursor)).await;
 
     assert_eq!((page["reset"].as_bool(), texts(&page)), (Some(true), vec!["有事嗎".to_owned()]), "{page}");
+}
+
+/// 下一個帶建議的更新;沒有新訊息。
+async fn suggested(client: &mut TestClient) -> Value {
+    let page = update(client).await;
+    assert_eq!((page["reset"].as_bool(), texts(&page)), (Some(false), Vec::new()), "{page}");
+    page["suggestion"].clone()
+}
+
+#[tokio::test]
+async fn a_suggestion_appears_changes_and_goes_away_without_any_message() {
+    let orca = orca_with_a_chat().await;
+    orca.say("session-a", "assistant", "做好了");
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    let page = open(&mut client, 10, None).await;
+    assert_eq!(page["suggestion"], json!({}), "打開時先清掉 app 手上的");
+
+    orca.suggest("session-a", Some("幫我跑測試"));
+    assert_eq!(suggested(&mut client).await, json!({"text": "幫我跑測試"}));
+    let secret = format!("用 ghp_{} 登入", "a".repeat(36));
+    orca.suggest("session-a", Some(&secret));
+    assert_eq!(suggested(&mut client).await, json!({"text": "用 [REDACTED] 登入"}));
+    orca.suggest("session-a", None);
+    assert_eq!(suggested(&mut client).await, json!({}));
+
+    orca.say("session-a", "user", "先不用");
+    let page = update(&mut client).await;
+    assert_eq!((texts(&page), page.get("suggestion")), (vec!["先不用".to_owned()], None), "沒有變就不帶");
+}
+
+#[tokio::test]
+async fn opening_again_and_starting_over_leave_no_old_suggestion() {
+    let orca = orca_with_a_chat().await;
+    orca.say("session-a", "user", "一");
+    orca.say("session-a", "assistant", "二");
+    orca.suggest("session-a", Some("幫我跑測試"));
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    open(&mut client, 10, None).await;
+    assert_eq!(suggested(&mut client).await, json!({"text": "幫我跑測試"}));
+
+    orca.remove_item("session-a", "orca:session-a-2");
+    let page = update(&mut client).await;
+    assert_eq!((page["reset"].as_bool(), &page["suggestion"]), (Some(true), &json!({})), "{page}");
+    assert_eq!(suggested(&mut client).await, json!({"text": "幫我跑測試"}), "還有效的再送一次");
+    let cursor = page["cursor"].clone();
+
+    orca.suggest("session-a", None);
+    let mut again = app(&service).await;
+    let page = open(&mut again, 10, Some(&cursor)).await;
+    assert_eq!((page["reset"].as_bool(), &page["suggestion"]), (Some(false), &json!({})), "{page}");
+    let older = older(&mut again, &page["cursor"], 10).await;
+    assert_eq!(older.get("suggestion"), None, "較早的訊息不影響現在的建議");
+}
+
+#[tokio::test]
+async fn a_suggestion_is_followed_after_orca_ends_the_subscription() {
+    let orca = orca_with_a_chat().await;
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    open(&mut client, 10, None).await;
+    orca.suggest("session-a", Some("幫我跑測試"));
+    assert_eq!(suggested(&mut client).await, json!({"text": "幫我跑測試"}));
+
+    orca.end_chat_subscriptions("session-a");
+    orca.say("session-a", "assistant", "做好了");
+    let page = update(&mut client).await;
+    assert_eq!((texts(&page), page.get("suggestion")), (vec!["做好了".to_owned()], None), "沒有變就不帶");
+
+    orca.end_chat_subscriptions("session-a");
+    orca.suggest("session-a", None);
+    assert_eq!(suggested(&mut client).await, json!({}));
+}
+
+#[tokio::test]
+async fn an_orca_without_suggestions_is_not_asked_for_them() {
+    let orca = orca_with_a_chat().await;
+    orca.forget(SUGGESTIONS);
+    orca.suggest("session-a", Some("幫我跑測試"));
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    let page = open(&mut client, 10, None).await;
+    assert_eq!(page.get("suggestion"), None);
+
+    orca.say("session-a", "assistant", "做好了");
+    let page = update(&mut client).await;
+    assert_eq!((texts(&page), page.get("suggestion")), (vec!["做好了".to_owned()], None));
 }

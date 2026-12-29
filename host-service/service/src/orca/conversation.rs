@@ -10,7 +10,8 @@ use super::options::{self, ContextReading};
 use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
 use crate::conversation::MAX_PAGE_MESSAGES;
-use crate::protocol::{ConversationPage, ConversationProgress, TranscriptStreamEnd};
+use crate::message_text::redact;
+use crate::protocol::{ConversationPage, ConversationProgress, ConversationSuggestion, TranscriptStreamEnd};
 
 const PAGE_ITEMS: usize = 200;
 const LEAST_PAGE_ITEMS: usize = 20;
@@ -83,6 +84,7 @@ struct Snapshot {
 pub(super) struct Conversation {
     calls: OrcaCalls,
     session_id: String,
+    suggests: bool,
 }
 
 impl Conversation {
@@ -94,10 +96,11 @@ impl Conversation {
         &self.calls
     }
 
-    pub fn new(calls: OrcaCalls, session_id: &str) -> Self {
+    pub fn new(calls: OrcaCalls, session_id: &str, suggests: bool) -> Self {
         Conversation {
             calls,
             session_id: session_id.to_owned(),
+            suggests,
         }
     }
 
@@ -137,8 +140,10 @@ impl Conversation {
         };
         let context = self.context().await;
         snapshot.page.progress = progress(&context);
+        snapshot.page.suggestion = self.cleared_suggestion();
         let updates = Updates {
             context,
+            suggestion: None,
             sent: snapshot.messages.into_iter().map(|message| (message.id, message.text)).collect(),
             position: snapshot.position,
             resumed_from,
@@ -148,6 +153,11 @@ impl Conversation {
         };
         let updates = unfold(Some(updates), |updates| async move { updates?.next().await });
         Ok((snapshot.page, updates.boxed()))
+    }
+
+    /// 拿掉 app 手上的建議;現在的值訂閱後由 Orca 重述。
+    fn cleared_suggestion(&self) -> Option<ConversationSuggestion> {
+        self.suggests.then_some(ConversationSuggestion { text: None })
     }
 
     async fn context(&self) -> ContextReading {
@@ -269,7 +279,10 @@ impl Conversation {
     }
 
     fn subscribe(&self, position: &Position) -> Subscription {
-        let params = json!({ "sessionId": self.session_id, "cursor": position.for_orca() });
+        let mut params = json!({ "sessionId": self.session_id, "cursor": position.for_orca() });
+        if self.suggests {
+            params["capabilities"] = json!({ "promptSuggestions": 1 });
+        }
         self.calls.subscribe("agentSession.subscribe", params, |id| {
             Some(("agentSession.unsubscribe", json!({ "sessionId": self.session_id, "subscriptionId": id })))
         })
@@ -347,6 +360,8 @@ struct Updates {
     subscription: Option<Subscription>,
     sent: HashMap<String, String>,
     context: ContextReading,
+    /// app 手上的建議提示詞。
+    suggestion: Option<String>,
 }
 
 impl Updates {
@@ -363,17 +378,13 @@ impl Updates {
             let page = match event["type"].as_str() {
                 Some("batch") if !self.takes_back_a_message(&event["batch"]) => {
                     let context = self.follow_context(&event).await;
-                    match (self.advance(&event["batch"]), context) {
-                        (Some(mut page), context) => {
-                            page.progress = context;
-                            Some(page)
-                        }
-                        (None, Some(context)) => Some(ConversationPage {
-                            progress: Some(context),
-                            ..page_of(&[], Some(&self.position))
-                        }),
-                        (None, None) => None,
-                    }
+                    let suggestion = self.follow_suggestion(&event);
+                    let page = self.advance(&event["batch"]);
+                    (page.is_some() || context.is_some() || suggestion.is_some()).then(|| ConversationPage {
+                        progress: context,
+                        suggestion,
+                        ..page.unwrap_or_else(|| page_of(&[], Some(&self.position)))
+                    })
                 }
                 Some("batch" | "snapshot" | "reset") => match self.start_over().await {
                     Ok(page) => Some(page),
@@ -405,6 +416,16 @@ impl Updates {
             self.context.merge(usage);
         }
         progress(&self.context).filter(|_| self.context.context() != before)
+    }
+
+    /// 這個事件換掉或拿掉了建議才有值。
+    fn follow_suggestion(&mut self, event: &Value) -> Option<ConversationSuggestion> {
+        let text = event.get("promptSuggestion")?["text"].as_str().map(redact);
+        if text == self.suggestion {
+            return None;
+        }
+        self.suggestion.clone_from(&text);
+        Some(ConversationSuggestion { text })
     }
 
     /// 送出過的訊息被移除,或改成不送的安靜回覆。
@@ -446,6 +467,8 @@ impl Updates {
         self.context = self.conversation.context().await;
         let mut page = snapshot.page;
         page.progress = progress(&self.context);
+        page.suggestion = self.conversation.cleared_suggestion();
+        self.suggestion = None;
         Ok(page)
     }
 }

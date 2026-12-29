@@ -34,6 +34,8 @@ enum State {
         launches: bool,
         #[serde(default)]
         creates_bots: bool,
+        #[serde(default)]
+        suggests: bool,
     },
     NotRunning,
     PairingRejected,
@@ -54,6 +56,7 @@ pub(crate) fn write(state_directory: &Path, pairing: &Pairing, state: OrcaState,
             groups: features.groups,
             launches: features.launches,
             creates_bots: features.creates_bots,
+            suggests: features.suggests,
         },
         OrcaState::Failed(ConnectFailure::NotRunning) => State::NotRunning,
         OrcaState::Failed(ConnectFailure::PairingRejected) => State::PairingRejected,
@@ -90,6 +93,7 @@ pub fn read(state_directory: &Path, pairing: &Pairing, now: SystemTime) -> Optio
             groups,
             launches,
             creates_bots,
+            suggests,
         } => OrcaState::Connected(OrcaFeatures {
             chats,
             sends,
@@ -99,6 +103,7 @@ pub fn read(state_directory: &Path, pairing: &Pairing, now: SystemTime) -> Optio
             groups,
             launches,
             creates_bots,
+            suggests,
         }),
         State::NotRunning => OrcaState::Failed(ConnectFailure::NotRunning),
         State::PairingRejected => OrcaState::Failed(ConnectFailure::PairingRejected),

@@ -483,7 +483,7 @@ impl OrcaSource {
                                 context_poll: self.control.context_poll(),
                             })
                         } else {
-                            Found::Chat(Conversation::new(calls.clone(), id))
+                            Found::Chat(Conversation::new(calls.clone(), id, features.suggests))
                         };
                         (session.key.clone(), found)
                     })
