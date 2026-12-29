@@ -4804,7 +4804,7 @@ pub struct PermissionContent {
     pub screen_details: Option<ApprovalScreenDetails>,
 }
 
-/// 核准內容的完整程度(raychiutw/purrdr.host#520)。complete:看得到全部(信任資料夾的問題、沒有任何參數的工具也算;內容剛好以「…」結尾但沒有被截短的也算);truncated:preview.text 超過 2,000 字被截短;offscreen:畫面來源的細節有一部分捲到終端機畫面外;missing:主機讀不到要核准什麼(畫面上只有問題,或來源沒帶任何工具輸入)。同時符合多種時只回最需要提醒的一種,優先順序 offscreen > missing > truncated > complete。app 遇到未知的值當作不完整。
+/// 核准內容的完整程度(raychiutw/purrdr.host#520)。只要有任何一行沒讓使用者看到,或無法確定全部看到,就不是 complete。complete:看得到全部(信任資料夾的問題、不認得的工具沒有任何參數也算;內容剛好以「…」結尾但沒有被截短的也算;寫檔與套用修改只列路徑,由 app 另外提醒);truncated:preview.text 超過 2,000 字被截短,或畫面上有 Agent 收合內容的標示(「… +N lines」「⋯ (N lines hidden)」「… N more lines」,Antigravity 太長的指令結尾的「...」);offscreen:畫面來源的細節有一部分捲到終端機畫面外;missing:主機讀不到要核准什麼,或無法確定讀到了開頭與每一行(畫面上只有問題或標題、找不到提示的開頭;指令工具沒有指令,寫檔與套用修改沒有任何參數;來源沒帶任何工具輸入)。同時符合多種時只回最需要提醒的一種,優先順序 offscreen > missing > truncated > complete。app 遇到未知的值當作不完整。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ApprovalCompleteness {
     #[serde(rename = "complete")]

@@ -348,6 +348,10 @@ fn seed(method: &str, params: &Value, target: &Target, file_changes: &HashMap<St
             input.insert("command".to_owned(), json!(params["command"].as_str()?));
             copy(params, &mut input, "cwd", "cwd");
             copy(params, &mut input, "reason", "description");
+            // 這次指令另外要的權限:不是指令的一部分,但會影響它能做什麼,跟指令一起顯示。
+            if !params["additionalPermissions"].is_null() {
+                input.insert("additionalPermissions".to_owned(), params["additionalPermissions"].clone());
+            }
             ("Bash", Value::Object(input))
         }
         FILE_APPROVAL => {
