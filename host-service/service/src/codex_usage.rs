@@ -130,6 +130,10 @@ fn account_from(result: &Value) -> Option<UsageAccount> {
     Some(UsageAccount {
         email: Some(email),
         workspace: text("workspaceName"),
+        id: result["workspaceRouting"]["chatgptAccountId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -169,12 +173,14 @@ async fn result_for(lines: &mut Lines<BufReader<ChildStdout>>, id: i64) -> Resul
     Err(Ended)
 }
 
-/// 週期依長度分:一天內是 5 小時的那個,更長的都算每週;沒說長度時看它放在哪一格。
-pub(crate) fn period_kind(minutes: Option<f64>, slot: PlanUsagePeriodKind) -> PlanUsagePeriodKind {
+/// 週期依長度分:不到一天是 5 小時的那個,約 7 天是每週;其他長度(例如 30 天)協定沒有對應的種類,不回報;
+/// 沒說長度時看它放在哪一格。
+pub(crate) fn period_kind(minutes: Option<f64>, slot: PlanUsagePeriodKind) -> Option<PlanUsagePeriodKind> {
     match minutes {
-        Some(minutes) if minutes < DAY_MINUTES => PlanUsagePeriodKind::FiveHour,
-        Some(_) => PlanUsagePeriodKind::Week,
-        None => slot,
+        Some(minutes) if minutes < DAY_MINUTES => Some(PlanUsagePeriodKind::FiveHour),
+        Some(minutes) if (6.0 * DAY_MINUTES..=8.0 * DAY_MINUTES).contains(&minutes) => Some(PlanUsagePeriodKind::Week),
+        Some(_) => None,
+        None => Some(slot),
     }
 }
 
@@ -187,7 +193,9 @@ fn periods(result: &Value) -> Option<Vec<PlanUsagePeriod>> {
             continue;
         };
         let period = &snapshot[key];
-        let kind = period_kind(period["windowDurationMins"].as_f64(), slot);
+        let Some(kind) = period_kind(period["windowDurationMins"].as_f64(), slot) else {
+            continue;
+        };
         if periods.iter().any(|existing| existing.kind == kind) {
             continue;
         }

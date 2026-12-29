@@ -604,10 +604,30 @@ impl OrcaHarness {
     }
 }
 
+/// 本機 Claude Code 登入的帳號記在家目錄的 `.claude.json`。
+fn home_signed_in_to(organization: Option<&str>) -> TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let account = json!({"emailAddress": EMAIL, "organizationUuid": organization});
+    std::fs::write(home.path().join(".claude.json"), json!({ "oauthAccount": account }).to_string()).unwrap();
+    home
+}
+
+/// Orca 端系統登入的帳號。
+fn orca_system_default(organization: Option<&str>) -> Value {
+    json!({ "claude": { "activeAccountId": null, "accounts": [], "systemDefaultEmail": EMAIL,
+        "systemDefaultOrganizationUuid": organization } })
+}
+
 async fn chat_usage(reported: Value) -> (Value, bool) {
+    chat_usage_between(reported, Some("org-1"), Some("org-1"), "local").await
+}
+
+async fn chat_usage_between(reported: Value, host: Option<&str>, orca_side: Option<&str>, host_id: &str) -> (Value, bool) {
     let orca = orca_with_a_chat("claude").await;
+    orca.change_row("chat-a", json!({ "hostId": host_id }));
     orca.answers("agentSession.accountUsage", reported);
-    let harness = OrcaHarness::start(&orca, tempfile::tempdir().unwrap()).await;
+    orca.answers("accounts.list", orca_system_default(orca_side));
+    let harness = OrcaHarness::start(&orca, home_signed_in_to(host)).await;
     let reply = App::connect(&harness.service, CHAT).await.usage("claude", CHAT).await;
     (reply, harness.host_read_usage())
 }
@@ -616,6 +636,56 @@ async fn an_orca_chat_on_the_host_account_uses_the_host_reading() {
     let (reply, _) = chat_usage(account_usage(json!({"kind": "system", "email": "Ray@Example.com"}))).await;
     assert_eq!(reply["periods"], expected_periods(), "{reply}");
     assert_eq!(reply["account_email"], EMAIL, "{reply}");
+}
+
+async fn an_orca_chat_on_the_same_email_in_another_organization_uses_what_orca_reports() {
+    let reported = account_usage(json!({"kind": "system", "email": EMAIL}));
+    let (reply, _) = chat_usage_between(reported, Some("org-1"), Some("org-2"), "local").await;
+    assert_eq!(reply["periods"], reported_periods(7.0, 8.0), "{reply}");
+}
+
+async fn an_orca_chat_with_an_unknown_organization_uses_what_orca_reports() {
+    for (host, orca_side) in [(None, Some("org-1")), (Some("org-1"), None)] {
+        let reported = account_usage(json!({"kind": "system", "email": EMAIL}));
+        let (reply, _) = chat_usage_between(reported, host, orca_side, "local").await;
+        assert_eq!(reply["periods"], reported_periods(7.0, 8.0), "{host:?} {orca_side:?} {reply}");
+    }
+}
+
+async fn a_chat_running_on_another_computer_never_takes_the_host_reading() {
+    let reported = account_usage(json!({"kind": "system", "email": EMAIL}));
+    let (reply, read_host) = chat_usage_between(reported, Some("org-1"), Some("org-1"), "ssh:box").await;
+    assert_eq!(reply["periods"], reported_periods(7.0, 8.0), "{reply}");
+    assert!(!read_host);
+}
+
+async fn an_account_that_shows_up_later_is_used_by_the_next_request() {
+    let orca = orca_with_a_chat("claude").await;
+    orca.answers("agentSession.accountUsage", account_usage(json!({"kind": "system", "email": EMAIL})));
+    orca.answers("accounts.list", orca_system_default(None));
+    let harness = OrcaHarness::start(&orca, home_signed_in_to(Some("org-1"))).await;
+    let mut app = App::connect(&harness.service, CHAT).await;
+    let before = app.usage("claude", CHAT).await;
+    orca.answers("accounts.list", orca_system_default(Some("org-1")));
+
+    let after = app.usage("claude", CHAT).await;
+
+    assert_eq!(before["periods"], reported_periods(7.0, 8.0), "{before}");
+    assert_eq!(after["periods"], expected_periods(), "{after}");
+}
+
+async fn a_usage_that_could_not_be_determined_is_not_remembered() {
+    let orca = orca_with_a_chat("claude").await;
+    orca.answers("agentSession.accountUsage", json!({"status": "failed"}));
+    let harness = OrcaHarness::start(&orca, tempfile::tempdir().unwrap()).await;
+    let mut app = App::connect(&harness.service, CHAT).await;
+    let before = app.usage("claude", CHAT).await;
+    orca.answers("agentSession.accountUsage", account_usage(json!({"kind": "managed", "email": EMAIL})));
+
+    let after = app.usage("claude", CHAT).await;
+
+    assert_eq!(before["periods"], json!([]), "{before}");
+    assert_eq!(after["periods"], reported_periods(7.0, 8.0), "{after}");
 }
 
 async fn an_orca_chat_on_another_login_uses_what_orca_reports() {
@@ -820,6 +890,21 @@ fn tests() -> Vec<TestCase> {
         }),
         ("an_orca_chat_on_another_login_uses_what_orca_reports", || {
             Box::pin(an_orca_chat_on_another_login_uses_what_orca_reports())
+        }),
+        ("an_orca_chat_on_the_same_email_in_another_organization_uses_what_orca_reports", || {
+            Box::pin(an_orca_chat_on_the_same_email_in_another_organization_uses_what_orca_reports())
+        }),
+        ("an_orca_chat_with_an_unknown_organization_uses_what_orca_reports", || {
+            Box::pin(an_orca_chat_with_an_unknown_organization_uses_what_orca_reports())
+        }),
+        ("a_chat_running_on_another_computer_never_takes_the_host_reading", || {
+            Box::pin(a_chat_running_on_another_computer_never_takes_the_host_reading())
+        }),
+        ("an_account_that_shows_up_later_is_used_by_the_next_request", || {
+            Box::pin(an_account_that_shows_up_later_is_used_by_the_next_request())
+        }),
+        ("a_usage_that_could_not_be_determined_is_not_remembered", || {
+            Box::pin(a_usage_that_could_not_be_determined_is_not_remembered())
         }),
         ("an_orca_managed_account_never_takes_the_host_reading_even_with_the_same_email", || {
             Box::pin(an_orca_managed_account_never_takes_the_host_reading_even_with_the_same_email())

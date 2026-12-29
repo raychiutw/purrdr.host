@@ -10480,7 +10480,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 週期種類：週期長度不到一天是 five_hour,否則是 week(Codex 沒回長度時，primary 是 five_hour、secondary 是 week)。
+    /// 週期種類：週期長度不到一天是 five_hour,約 7 天是 week,其他長度(例如 Codex 的 30 天)沒有對應種類、不回報(Codex 沒回長度時，primary 是 five_hour、secondary 是 week)。
     public enum PlanUsagePeriodKind: String, Codable, Sendable, CaseIterable {
         case fiveHour = "five_hour"
         case week

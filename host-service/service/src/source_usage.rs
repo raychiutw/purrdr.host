@@ -38,38 +38,22 @@ impl SourceUsage {
         pane_id: &str,
         refresh: bool,
     ) -> Result<Option<ServedUsage>, UsageFailure> {
-        let Some(usage) = self.of_session(sessions, agent, pane_id, refresh).await else {
+        let Some(entry) = self.entry(sessions, agent, pane_id) else {
             return Ok(None);
         };
-        let SessionUsage { host_login, reported } = usage;
-        let reported = reported.map(served);
-        match host_login {
-            Some(HostLogin::Folder(folder)) if is_same_folder(host.folder(agent).as_deref(), &folder) => host.of_host(agent, refresh).await.map(Some),
-            Some(HostLogin::Email(email)) => match host.of_host(agent, refresh).await {
-                Ok(read) if has_email(&read, &email) => Ok(Some(read)),
-                _ => Ok(reported),
-            },
-            _ => Ok(reported),
-        }
-    }
-
-    async fn of_session(&self, sessions: &ConnectionSessions, agent: AgentKind, pane_id: &str, refresh: bool) -> Option<SessionUsage> {
-        let session = sessions.listed(pane_id).ok()?;
-        if session.agent.as_deref().and_then(AgentKind::from_source) != Some(agent) {
-            return None;
-        }
-        let entry = {
-            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            if entries.len() >= REMEMBERED {
-                entries.clear();
-            }
-            entries.entry((pane_id.to_owned(), session.conversation.clone())).or_default().clone()
-        };
         let mut entry = entry.lock().await;
-        if refresh || entry.asked.is_none_or(|asked| asked.elapsed() >= MINIMUM_INTERVAL) {
-            let asked = sessions.usage(pane_id)?;
+        let ask = refresh || entry.asked.is_none_or(|asked| asked.elapsed() >= MINIMUM_INTERVAL);
+        let mut answered = false;
+        if ask {
+            let Some(asked) = sessions.usage(pane_id) else {
+                return Ok(None);
+            };
+            entry.asked = None;
             match tokio::time::timeout(SOURCE_TIMEOUT, asked).await {
-                Ok(Ok(usage)) => entry.usage = usage,
+                Ok(Ok(usage)) => {
+                    entry.usage = usage;
+                    answered = true;
+                }
                 // 問不到時保留同一段對話上次的值。
                 Ok(Err(_)) | Err(_) => {
                     if let Some(reported) = &mut entry.usage.reported {
@@ -77,9 +61,39 @@ impl SourceUsage {
                     }
                 }
             }
+        }
+        let served = resolve(host, agent, entry.usage.clone(), refresh).await;
+        // 判斷得出來的才記住;帳號或對話紀錄之後才出現時,下一次請求就要讀得到。
+        if answered && !entry.usage.may_change && matches!(served, Ok(Some(_))) {
             entry.asked = Some(Instant::now());
         }
-        Some(entry.usage.clone())
+        served
+    }
+
+    fn entry(&self, sessions: &ConnectionSessions, agent: AgentKind, pane_id: &str) -> Option<Arc<tokio::sync::Mutex<Entry>>> {
+        let session = sessions.listed(pane_id).ok()?;
+        if session.agent.as_deref().and_then(AgentKind::from_source) != Some(agent) {
+            return None;
+        }
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.len() >= REMEMBERED {
+            entries.clear();
+        }
+        Some(entries.entry((pane_id.to_owned(), session.conversation.clone())).or_default().clone())
+    }
+}
+
+/// 確定是本機同一個登入才用本機讀法,否則用來源回報的值。
+async fn resolve(host: &PlanUsage, agent: AgentKind, usage: SessionUsage, refresh: bool) -> Result<Option<ServedUsage>, UsageFailure> {
+    let SessionUsage { host_login, reported, .. } = usage;
+    let reported = reported.map(served);
+    match host_login {
+        Some(HostLogin::Folder(folder)) if is_same_folder(host.folder(agent).as_deref(), &folder) => host.of_host(agent, refresh).await.map(Some),
+        Some(HostLogin::Account { email, id }) => match host.of_host(agent, refresh).await {
+            Ok(read) if is_account(&read, &email, &id) => Ok(Some(read)),
+            _ => Ok(reported),
+        },
+        _ => Ok(reported),
     }
 }
 
@@ -91,17 +105,18 @@ fn served(reported: ReportedUsage) -> ServedUsage {
             account: Some(UsageAccount {
                 email: reported.email,
                 workspace: reported.workspace,
+                id: None,
             }),
         },
         stale: reported.stale,
     }
 }
 
-fn has_email(read: &ServedUsage, email: &str) -> bool {
-    let account = read.snapshot.account.as_ref();
-    account
-        .and_then(|account| account.email.as_deref())
-        .is_some_and(|own| own.eq_ignore_ascii_case(email))
+fn is_account(read: &ServedUsage, email: &str, id: &str) -> bool {
+    read.snapshot
+        .account
+        .as_ref()
+        .is_some_and(|account| account.email.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(email)) && account.id.as_deref() == Some(id))
 }
 
 fn is_same_folder(host: Option<&Path>, other: &Path) -> bool {

@@ -25,7 +25,6 @@ use crate::transcript::TranscriptFailure;
 const PAGE_ROWS: usize = 100;
 const LEAST_PAGE_ROWS: usize = 20;
 const FOLLOWED_ROWS: usize = 200;
-const CONTEXT_EVERY: Duration = Duration::from_secs(2);
 const TABS_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE: &str = "purrdr-probe";
 const NOT_OFFERED: [&str; 2] = ["method_not_found", "forbidden"];
@@ -246,6 +245,7 @@ pub(super) struct TerminalConversation {
     pub access: TranscriptAccess,
     pub key: String,
     pub id: String,
+    pub context_poll: Duration,
 }
 
 enum Lost {
@@ -468,7 +468,7 @@ impl Updates {
             };
             let event = tokio::select! {
                 event = subscription.next() => event,
-                () = tokio::time::sleep(CONTEXT_EVERY) => {
+                () = tokio::time::sleep(self.conversation.context_poll) => {
                     // 有些用量行不是訊息(Codex 的 token_count),Orca 不會為它送事件。
                     if let Some(progress) = self.changed_context().await {
                         return Ok(self.context_page(progress));
@@ -504,9 +504,6 @@ impl Updates {
             };
             if let Some(mut page) = page {
                 page.progress = self.changed_context().await;
-                if page.reset && page.progress.is_none() {
-                    page.progress = progress(self.context.clone());
-                }
                 return Ok(page);
             }
         }
@@ -594,6 +591,7 @@ impl Updates {
     }
 
     async fn start_over(&mut self, located: &mut Located) -> Result<ConversationPage, SourceFailure> {
+        self.context = None;
         self.measured = None;
         self.subscription = None;
         let page = self.conversation.backwards(located, None, self.bounds).await?;

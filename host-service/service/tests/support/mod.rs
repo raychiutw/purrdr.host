@@ -1370,6 +1370,7 @@ pub async fn start_service_paired_with_orca(
             backoff_start: Duration::from_millis(20),
             backoff_max: Duration::from_millis(80),
             poll: Duration::from_millis(20),
+            context_poll: Duration::from_millis(10),
             ..OrcaOptions::default()
         },
         ..test_config(herdr_socket, state_root.path().to_owned())

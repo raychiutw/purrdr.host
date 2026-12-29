@@ -67,7 +67,7 @@ use crate::pane_guard::{self, GuardFailure};
 use crate::pane_lock::{self, PaneLocks};
 use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
-use crate::plan_usage::{self, PlanUsage};
+use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
     AdeStatusResult, Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget,
     AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult,
@@ -1137,6 +1137,11 @@ impl SharedHandlers {
         Ok(message)
     }
 
+    /// Claude 與 Codex 的方案用量;`Ok(None)` 是沒有用量可回報。
+    async fn usage_of_pane(&self, agent: AgentKind, pane_id: Option<&str>, refresh: Option<bool>) -> Result<Option<ServedUsage>, UsageFailure> {
+        self.plan_usage.of_pane(&self.agent_sessions, agent, pane_id, refresh == Some(true)).await
+    }
+
     /// Claude 方案用量:位置只由家目錄與 `CLAUDE_CONFIG_DIR` 決定，app 不能指定路徑。
     fn claude_usage(&self) -> ClaudeUsage {
         ClaudeUsage::new(self.transcript_environment.home.clone())
@@ -1268,19 +1273,19 @@ impl SharedHandlers {
                 push_reply(request.request_id, outcome, PushState::unpaired_result)
             }
             ClientMessage::UsageCodex(request) => {
-                let (pane, refresh) = (request.pane_id.as_deref(), request.refresh == Some(true));
-                match self.plan_usage.of_pane(&self.agent_sessions, AgentKind::Codex, pane, refresh).await {
-                    Ok(Some(served)) => plan_usage::codex_reply(request.request_id, Ok(served)),
-                    Ok(None) => plan_usage::codex_none(request.request_id),
-                    Err(failure) => plan_usage::codex_reply(request.request_id, Err(failure)),
+                let pane = request.pane_id.as_deref();
+                let outcome = self.usage_of_pane(AgentKind::Codex, pane, request.refresh).await;
+                match outcome.transpose() {
+                    Some(outcome) => plan_usage::codex_reply(request.request_id, outcome),
+                    None => plan_usage::codex_none(request.request_id),
                 }
             }
             ClientMessage::UsageClaude(request) => {
-                let (pane, refresh) = (request.pane_id.as_deref(), request.refresh == Some(true));
-                match self.plan_usage.of_pane(&self.agent_sessions, AgentKind::Claude, pane, refresh).await {
-                    Ok(Some(served)) => plan_usage::claude_reply(request.request_id, Ok(served)),
-                    Ok(None) => plan_usage::claude_none(request.request_id),
-                    Err(failure) => plan_usage::claude_reply(request.request_id, Err(failure)),
+                let pane = request.pane_id.as_deref();
+                let outcome = self.usage_of_pane(AgentKind::Claude, pane, request.refresh).await;
+                match outcome.transpose() {
+                    Some(outcome) => plan_usage::claude_reply(request.request_id, outcome),
+                    None => plan_usage::claude_none(request.request_id),
                 }
             }
             message @ (ClientMessage::UsageSessionContext(_)

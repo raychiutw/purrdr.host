@@ -27,8 +27,8 @@ async fn accounts(calls: &OrcaCalls) -> Result<Value, SourceFailure> {
     Ok(ask(calls, "accounts.list", json!({ "refreshUsage": false })).await?.unwrap_or_default())
 }
 
-/// 原生聊天:Orca 直接說這個聊天用哪個帳號。
-pub(super) async fn of_chat(calls: &OrcaCalls, session_id: &str, agent: AgentKind) -> Result<SessionUsage, SourceFailure> {
+/// 原生聊天:Orca 直接說這個聊天用哪個帳號。跑在別台電腦(`is_here` 是假)的聊天與本機的登入無關。
+pub(super) async fn of_chat(calls: &OrcaCalls, session_id: &str, agent: AgentKind, is_here: bool) -> Result<SessionUsage, SourceFailure> {
     let Some(reply) = ask(calls, "agentSession.accountUsage", json!({ "sessionId": session_id })).await? else {
         return Ok(SessionUsage::default());
     };
@@ -38,23 +38,47 @@ pub(super) async fn of_chat(calls: &OrcaCalls, session_id: &str, agent: AgentKin
         _ => return Ok(SessionUsage::default()),
     }
     let account = &reply["account"];
-    let mut email = text(&account["email"]);
-    let host_login = match account["kind"].as_str() {
-        Some("system") => {
-            // Codex 的 `system` 帳號不帶 email。
-            if email.is_none() && agent == AgentKind::Codex {
-                let default = &accounts(calls).await?["codex"]["systemDefault"];
-                email = text(&default["email"]).filter(|_| default["authKind"] == "oauth");
-            }
-            email.clone().map(HostLogin::Email)
+    let email = text(&account["email"]);
+    let kind = account["kind"].as_str();
+    let (email, host_login, may_change) = match kind {
+        Some("system") if is_here => {
+            let (email, host_login) = system_login(calls, agent, email).await?;
+            let may_change = host_login.is_none();
+            (email, host_login, may_change)
         }
-        Some("managed" | "shared") => None,
+        Some("system" | "managed" | "shared") => (email, None, false),
         _ => return Ok(SessionUsage::default()),
     };
     Ok(SessionUsage {
         host_login,
         reported: reported(&reply["rateLimits"], email, None),
+        may_change,
     })
+}
+
+/// 這台電腦系統登入的帳號。同一個 email 可能分屬個人與團隊,要連組織(Claude)或工作區帳號(Codex)的識別一起拿到才算。
+async fn system_login(calls: &OrcaCalls, agent: AgentKind, email: Option<String>) -> Result<(Option<String>, Option<HostLogin>), SourceFailure> {
+    let listed = accounts(calls).await?;
+    let (default_email, id) = match agent {
+        AgentKind::Claude => {
+            let claude = &listed["claude"];
+            (text(&claude["systemDefaultEmail"]), text(&claude["systemDefaultOrganizationUuid"]))
+        }
+        AgentKind::Codex => {
+            let default = &listed["codex"]["systemDefault"];
+            let is_oauth = default["authKind"] == "oauth";
+            (text(&default["email"]).filter(|_| is_oauth), text(&default["providerAccountId"]))
+        }
+        AgentKind::Antigravity | AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => (None, None),
+    };
+    // Codex 的 `system` 帳號不帶 email。
+    let email = email.or_else(|| default_email.clone().filter(|_| agent == AgentKind::Codex));
+    let is_same = email
+        .as_ref()
+        .zip(default_email.as_ref())
+        .is_some_and(|(own, default)| own.eq_ignore_ascii_case(default));
+    let host_login = email.clone().zip(id).filter(|_| is_same).map(|(email, id)| HostLogin::Account { email, id });
+    Ok((email, host_login))
 }
 
 /// 終端機裡的 Claude:由對話紀錄的位置看它用哪個設定資料夾。
@@ -82,6 +106,7 @@ pub(super) async fn of_claude_terminal(calls: &OrcaCalls, transcript: &Path) -> 
     Ok(SessionUsage {
         host_login: Some(HostLogin::Folder(folder)),
         reported,
+        may_change: false,
     })
 }
 
@@ -95,6 +120,7 @@ pub(super) async fn of_codex_terminal(calls: &OrcaCalls, transcript: &Path) -> R
     Ok(SessionUsage {
         host_login: is_unmanaged.then_some(HostLogin::Folder(folder)),
         reported: None,
+        may_change: false,
     })
 }
 
@@ -123,8 +149,8 @@ fn reported(limits: &Value, email: Option<String>, workspace: Option<String>) ->
             let window = &limits[key];
             let used = window["usedPercent"].as_f64().filter(|used| used.is_finite())?;
             Some(PlanUsagePeriod {
-                // Codex 的月方案也放在 `session`。
-                kind: period_kind(window["windowMinutes"].as_f64(), slot),
+                // Codex 的月方案也放在 `session`,協定沒有對應的種類,不回報。
+                kind: period_kind(window["windowMinutes"].as_f64(), slot)?,
                 used_percentage: used.clamp(0.0, 100.0),
                 resets_at: time(&window["resetsAt"]),
             })

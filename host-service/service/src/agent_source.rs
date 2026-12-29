@@ -57,11 +57,14 @@ pub struct SessionUsage {
     pub host_login: Option<HostLogin>,
     /// 來源回報的這個帳號的方案用量。
     pub reported: Option<ReportedUsage>,
+    /// 暫時判斷不出是哪個登入;核心不記住這次的結果。
+    pub may_change: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostLogin {
-    Email(String),
+    /// email 加組織(Claude)或工作區帳號(Codex)的識別;同一個 email 可能有個人與團隊。
+    Account { email: String, id: String },
     /// Agent 的設定資料夾(`CLAUDE_CONFIG_DIR`、`CODEX_HOME`)。
     Folder(PathBuf),
 }

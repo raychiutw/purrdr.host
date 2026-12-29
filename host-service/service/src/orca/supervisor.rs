@@ -20,6 +20,8 @@ pub struct OrcaOptions {
     pub stable_after: Duration,
     pub refused_retry: Duration,
     pub poll: Duration,
+    /// 開著的終端機對話多久看一次對話紀錄的 context。
+    pub context_poll: Duration,
     pub connect_timeout: Duration,
     pub ping_interval: Duration,
     pub silence_timeout: Duration,
@@ -35,6 +37,7 @@ impl Default for OrcaOptions {
             stable_after: Duration::from_secs(10),
             refused_retry: Duration::from_secs(5 * 60),
             poll: Duration::from_secs(5),
+            context_poll: Duration::from_secs(2),
             connect_timeout: Duration::from_secs(15),
             ping_interval: Duration::from_secs(15),
             silence_timeout: Duration::from_secs(45),
@@ -72,9 +75,14 @@ pub(super) struct OrcaConnection {
 pub struct OrcaControl {
     connection: Arc<watch::Sender<OrcaConnection>>,
     installation: OrcaInstallation,
+    context_poll: Duration,
 }
 
 impl OrcaControl {
+    pub(super) fn context_poll(&self) -> Duration {
+        self.context_poll
+    }
+
     pub fn state(&self) -> OrcaState {
         self.connection.borrow().state
     }
@@ -126,6 +134,7 @@ pub fn spawn(state_directory: &Path, options: OrcaOptions, log: ServiceLog) -> (
             .0,
         ),
         installation: options.installation.clone(),
+        context_poll: options.context_poll,
     };
     let supervisor = Supervisor {
         control: control.clone(),

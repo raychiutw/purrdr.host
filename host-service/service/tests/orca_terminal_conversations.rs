@@ -541,6 +541,50 @@ async fn an_open_terminal_conversation_follows_the_count_written_after_it_was_op
     assert_eq!(page["progress"]["context"], json!({"tokens": 9_000, "limit": 272_000}), "{page}");
 }
 
+/// 開著時讀到 5,000,接著對話紀錄變成 `rewritten`、Orca 回報倒帶:回傳開啟與重來的兩頁。
+async fn context_across_a_restart(rewritten: &str) -> (Value, Value) {
+    let orca = orca_with_a_named_terminal().await;
+    orca.change_row(ROOT, json!({"agent": "codex"}));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.jsonl");
+    std::fs::write(&path, codex_count(5_000, 272_000)).unwrap();
+    orca.change_agent_status(
+        PANE_KEY,
+        json!({"agentType": "codex", "providerSession": {"key": "session_id", "id": format!("provider-{ROOT}"), "transcriptPath": path}}),
+    );
+    for id in ["1", "2"] {
+        orca.write_transcript(
+            ROOT,
+            json!({"id": id, "role": "user", "blocks": [{"type": "text", "text": id}], "timestamp": 1_767_225_600_000_u64}),
+        );
+    }
+    let (_service, mut client) = app(&orca).await;
+    let opened = open(&mut client, None).await;
+    std::fs::write(&path, rewritten).unwrap();
+
+    orca.rewind_transcript(ROOT, 1);
+    (opened, update(&mut client).await)
+}
+
+#[tokio::test]
+async fn a_restarted_terminal_conversation_forgets_the_old_context() {
+    let (opened, restarted) = context_across_a_restart("{\"type\":\"session_meta\",\"payload\":{}}\n").await;
+
+    assert_eq!(opened["progress"]["context"], json!({"tokens": 5_000, "limit": 272_000}), "{opened}");
+    assert_eq!(
+        (restarted["reset"].as_bool(), &restarted["progress"]),
+        (Some(true), &Value::Null),
+        "{restarted}"
+    );
+}
+
+#[tokio::test]
+async fn a_restarted_terminal_conversation_still_shows_a_count_that_did_not_change() {
+    let (_, restarted) = context_across_a_restart(&codex_count(5_000, 272_000)).await;
+
+    assert_eq!(restarted["progress"]["context"], json!({"tokens": 5_000, "limit": 272_000}), "{restarted}");
+}
+
 #[tokio::test]
 async fn a_terminal_without_a_count_in_its_transcript_shows_no_context() {
     assert_eq!(

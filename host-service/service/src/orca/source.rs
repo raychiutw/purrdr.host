@@ -436,6 +436,7 @@ impl OrcaSource {
                                 access: transcripts.clone(),
                                 key: session.key.clone(),
                                 id: id.to_owned(),
+                                context_poll: self.control.context_poll(),
                             })
                         } else {
                             Found::Chat(Conversation::new(calls.clone(), id))
@@ -601,7 +602,7 @@ impl AgentUsage for OrcaSource {
                 return Ok(SessionUsage::default());
             };
             match conversation?.1 {
-                Found::Chat(chat) => usage::of_chat(chat.calls(), chat.session_id(), agent).await,
+                Found::Chat(chat) => usage::of_chat(chat.calls(), chat.session_id(), agent, session.runs_here).await,
                 Found::Terminal(terminal) => {
                     let Some(path) = terminal.transcript_path().await?.filter(|_| session.runs_here) else {
                         return Ok(SessionUsage::default());
