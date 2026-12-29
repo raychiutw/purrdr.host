@@ -144,6 +144,20 @@ pub enum Error {
     UsageUnavailable,
     /// 主機上的設定檔或主機自己的紀錄壞了,主機不敢用它。
     HostSettingsBroken,
+    /// 附件沒有傳完,或主機存不下來;什麼都沒有送給 Agent,可以重新上傳。
+    UploadFailed,
+    /// 檔案超過 [`FILE_LIMIT`](crate::FILE_LIMIT)。
+    FileTooLarge,
+    /// 主機上沒有這個檔案。
+    FileNotFound,
+    /// 主機不讓裝置讀這個檔案。
+    FileNotAllowed,
+    /// 主機讀不了這個檔案,通常是沒有權限。
+    FileUnreadable,
+    /// 路徑是資料夾或裝置,不是檔案。
+    NotAFile,
+    /// 查詢之後檔案被改過;重新查詢再讀。
+    FileChanged,
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
@@ -198,6 +212,8 @@ impl Error {
             (ErrorCode::LaunchOptionsUnsupported, _) => Error::OptionsUnavailable,
             (ErrorCode::ValueNotOffered | ErrorCode::BypassPermissionsDisabled, _) => Error::OptionNotOffered,
             (ErrorCode::AgentActionUnsupported, _) => Error::ActionUnsupported,
+            (ErrorCode::UploadTooLarge, _) => Error::FileTooLarge,
+            (ErrorCode::FileChanged, _) => Error::FileChanged,
             (ErrorCode::NotGitRepository, _) => Error::NotGitProject,
             (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
             (ErrorCode::ClaudeCliNotFound | ErrorCode::CodexNotFound, _) => Error::AgentNotInstalled,
@@ -359,6 +375,15 @@ impl std::fmt::Display for Error {
             Error::UsageNotEnabled => "The integration for this agent is off on the host, so there is no usage to show; turn it on, then use the agent once.",
             Error::UsageUnavailable => "The host could not read the plan usage of this agent; try again later.",
             Error::HostSettingsBroken => "A settings file on the host is damaged or was changed at the same time, so Purrdr left it alone; check it on the host, then try again.",
+            Error::UploadFailed => "The file was not uploaded, so nothing was sent to the agent; try again.",
+            Error::FileTooLarge => "This file is larger than 25 MB, which is the most Purrdr can transfer; copy it another way.",
+            Error::FileNotFound => "This file is no longer on the host.",
+            Error::FileNotAllowed => {
+                "The host only shows files in the folders agents are working in, and temporary or uploaded files that an open conversation mentions, but never files that may hold secrets; open the conversation again, then try again."
+            }
+            Error::FileUnreadable => "The host cannot read this file; check its permissions there.",
+            Error::NotAFile => "This path is a folder or something else that cannot be read as a file.",
+            Error::FileChanged => "This file changed while it was being read; open it again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The host did not confirm the change, so it may or may not have happened; check on the host before trying again."

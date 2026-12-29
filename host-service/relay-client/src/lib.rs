@@ -3,6 +3,7 @@
 
 mod ades;
 mod agent_names;
+mod attachments;
 mod capability;
 mod changes;
 mod chats;
@@ -14,6 +15,7 @@ mod credentials;
 mod delegated;
 mod direct;
 mod error;
+mod files;
 mod folders;
 mod grants;
 mod greeting;
@@ -59,6 +61,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 pub use ades::{Ade, AdeState};
+pub use attachments::Attachment;
 pub use capability::Capability;
 pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
@@ -68,6 +71,7 @@ pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use credentials::{ConnectionMethod, Credentials};
 pub use delegated::{Delegated, DelegatedState, delegated};
 pub use error::Error;
+pub use files::{FILE_LIMIT, HostFile};
 pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
 pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};

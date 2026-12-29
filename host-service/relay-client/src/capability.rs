@@ -76,6 +76,10 @@ pub enum Capability {
     SlashCommands,
     /// 同上,herdr 以外的工具裡的聊天。
     OtherSlashCommands,
+    /// 上傳要附在訊息裡的檔案。
+    Attachments,
+    /// 讀取對話提到的主機檔案。
+    Files,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -123,6 +127,8 @@ impl Capability {
             Capability::Renames => Sign::Feature("git_renames"),
             Capability::SlashCommands => Sign::Feature("slash_list_agents"),
             Capability::OtherSlashCommands => Sign::Feature("slash_list_sources"),
+            Capability::Attachments => Sign::Since(0, 6, 1),
+            Capability::Files => Sign::Since(0, 4, 0),
         }
     }
 }

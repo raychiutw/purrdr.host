@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use purrdr_protocol::{AgentPrompt, AgentStatus, ClientMessage, PromptWait, ServerMessage};
 
+use crate::attachments::Attachment;
 use crate::chats::Chat;
 use crate::error::Error;
 use crate::host::Host;
@@ -61,6 +62,18 @@ impl OutgoingMessage {
             key: new_key()?,
             is_first: true,
         })
+    }
+
+    /// 附上已經上傳的檔案,照順序接在文字後面;文字可以是空的。每次呼叫都是新的一則。
+    pub fn with(mut self, attachments: &[Attachment]) -> Result<Self, Error> {
+        for attachment in attachments {
+            if !self.text.is_empty() {
+                self.text.push('\n');
+            }
+            self.text.push_str(&attachment.path);
+        }
+        self.key = new_key()?;
+        Ok(self)
     }
 }
 

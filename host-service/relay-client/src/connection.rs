@@ -13,12 +13,14 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::ades::{self, Ade};
+use crate::attachments::{self, Attachment};
 use crate::capability::{Capability, Greeting};
 use crate::changes::{self, Changes, Diffs, FileDiff};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
 use crate::error::Error;
+use crate::files::{self, HostFile};
 use crate::folders::{self, FolderListing};
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
@@ -305,6 +307,24 @@ impl Connection {
     /// 不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn force_stop(&self, chat: &Chat) -> Result<ForceStopOutcome, Error> {
         stop::force_stop(&self.host, chat).await
+    }
+
+    /// 上傳一個附件,放進 [`OutgoingMessage::with`] 送出;還沒有送給 Agent。`extension` 是不含點的副檔名,Agent 據此判斷種類,不合格的不用。
+    /// 每傳完一塊以已經傳了幾 bytes 呼叫 `progress`。超過 [`FILE_LIMIT`](crate::FILE_LIMIT) 的一開始就是 [`Error::FileTooLarge`],什麼都不傳。
+    /// 中斷了就要從頭再傳,不自動重試。可以取消:放掉就不再傳。
+    pub async fn upload(&self, content: &[u8], extension: Option<&str>, progress: impl FnMut(u64)) -> Result<Attachment, Error> {
+        attachments::upload(&self.host, content, extension, progress).await
+    }
+
+    /// 查詢主機上的一個檔案能不能讀,`path` 是主機上的完整路徑。只能讀 Agent 工作資料夾裡的,與這條連線開過的對話裡提到的暫存檔和上傳的檔案。
+    /// 直接連線斷掉重連後,主機不記得開過哪些對話:後一種要先重新開啟對話,不然是 [`Error::FileNotAllowed`]。
+    pub async fn find_file(&self, path: &str) -> Result<HostFile, Error> {
+        files::find(&self.host, path).await
+    }
+
+    /// 讀取查詢到的檔案的內容,每讀完一塊以已經讀了幾 bytes 呼叫 `progress`。查詢之後檔案被改過就是 [`Error::FileChanged`],不會拼出兩個版本。可以取消。
+    pub async fn read_file(&self, file: &HostFile, progress: impl FnMut(u64)) -> Result<Vec<u8>, Error> {
+        files::read(&self.host, file, progress).await
     }
 
     /// 聊天可用的 slash 指令與 skill,每次都重新讀;Agent 內建的指令不在裡面。`None` 是主機不知道這種 Agent 有哪些。
@@ -1305,6 +1325,41 @@ mod tests {
         assert_eq!(usage.limits.len(), 1, "不認得的週期不猜");
         assert_eq!((usage.limits[0].period, usage.limits[0].used_percentage), (crate::UsagePeriod::Month, 2.5));
         assert_eq!(usage.account, None, "沒有 email 認不出是誰的方案");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn files_are_not_transferred_with_a_host_that_cannot_and_a_file_too_large_is_known_before_anything_is_sent() {
+        let (_relay, connection, mut host) = connected_to("0.3.0").await;
+        assert_eq!(connection.upload(b"x", None, |_| ()).await, Err(Error::HostTooOld));
+        assert_eq!(connection.find_file("/a").await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected().await;
+        let large = vec![0; crate::FILE_LIMIT as usize + 1];
+        assert_eq!(connection.upload(&large, None, |_| ()).await, Err(Error::FileTooLarge));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn why_a_file_cannot_be_read_is_told_apart() {
+        let (_relay, connection, mut host) = connected().await;
+        for (status, expected) in [
+            ("missing", Error::FileNotFound),
+            ("not_regular_file", Error::NotAFile),
+            ("unreadable", Error::FileUnreadable),
+            ("denied", Error::FileNotAllowed),
+            ("too_large", Error::FileTooLarge),
+            ("later", Error::FileUnreadable),
+        ] {
+            let answering = async {
+                let asked = host.request().await;
+                assert_eq!((&asked["type"], &asked["path"]), (&json!("file.stat"), &json!("/a")));
+                host.reply(json!({"type": "file.stat.result", "request_id": asked["request_id"], "status": status, "size": 1}))
+                    .await;
+            };
+            let (found, ()) = tokio::join!(connection.find_file("/a"), answering);
+            assert_eq!(found, Err(expected), "{status}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
