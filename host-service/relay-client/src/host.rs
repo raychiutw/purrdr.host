@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use purrdr_protocol::{ClientMessage, ErrorCode, ServerMessage};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -21,6 +21,8 @@ const PUSHES: usize = 256;
 const UPDATES: usize = 16;
 /// 還沒送出、不等回應的訊息最多幾則。
 pub(crate) const TELLS: usize = 256;
+/// 主機一條連線最多同時收幾個放進資料夾的上傳。
+pub(crate) const FOLDER_UPLOADS: usize = 8;
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_LIMIT: Duration = Duration::from_secs(30);
 
@@ -109,6 +111,8 @@ pub(crate) struct Host {
     /// 收到過主機的東西幾次,包括 ping。
     pub(crate) heard: Arc<AtomicU64>,
     pub(crate) greeting: Greeting,
+    /// 同時上傳到資料夾的名額;主機一條連線最多收 [`FOLDER_UPLOADS`] 個。
+    pub(crate) uploads: Arc<Semaphore>,
 }
 
 impl Host {

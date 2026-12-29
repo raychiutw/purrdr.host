@@ -31,6 +31,7 @@ mod https;
 mod https_pairing;
 mod launch_options;
 mod layouts;
+mod local_files;
 mod message;
 mod new_chat;
 mod new_devices;
@@ -58,6 +59,7 @@ mod terminal;
 mod text_files;
 mod this_computer;
 mod tool_output;
+mod transfers;
 mod usage;
 mod workflows;
 mod workspaces;
@@ -116,6 +118,9 @@ pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd,
 pub use text_files::{TEXT_LIMIT, TextFile, TextSave, TextVersion};
 pub use this_computer::{HostInstallation, ThisComputer};
 pub use tool_output::OutputPage;
+pub use transfers::{
+    DIRECT_TRANSFER_LIMIT, RELAY_CONFIRMATION, RELAY_TRANSFER_LIMIT, RelayQuota, RenamedInside, SkipReason, Skipped, TransferProgress, Transferred,
+};
 pub use usage::{ContextUsage, ModelGroup, PlanAccount, PlanUsage, UsageLimit, UsagePeriod};
 pub use workflows::{Workflow, WorkflowAgent, WorkflowAgentState, WorkflowPhase, WorkflowProgress, WorkflowUpdates};
 pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};

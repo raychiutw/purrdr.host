@@ -1,6 +1,7 @@
 //! 核准之後的連線:以憑證連上主機,送請求、收回應;斷線時自動接回或重新建立。
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -8,7 +9,7 @@ use std::time::Duration;
 
 use purrdr_protocol::{ClientMessage, DeviceRevokeSelf, ServerMessage, ShellDetach};
 use serde::Deserialize;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -27,7 +28,7 @@ use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, Item
 use crate::files::{self, HostFile};
 use crate::folders::{self, FolderListing};
 use crate::herdr_setup::{self, HerdrSetup};
-use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
+use crate::host::{Effect, FOLDER_UPLOADS, Host, Request, Subscription, TELLS, Tell};
 use crate::host_service::{self, HostServiceStatus, HostServiceUpdate, UpdateChannel};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
 use crate::message::{OutputId, WorkflowId};
@@ -48,6 +49,7 @@ use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
 use crate::text_files::{self, TextFile, TextSave, TextVersion};
 use crate::tool_output::{self, OutputPage};
+use crate::transfers::{self, RelayQuota, TransferProgress, Transferred};
 use crate::usage::{self, ContextUsage, PlanUsage};
 use crate::workflows::WorkflowUpdates;
 use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
@@ -96,6 +98,7 @@ impl Connection {
             trouble: Trouble::default(),
             heard: Arc::default(),
             greeting: Greeting::default(),
+            uploads: Arc::new(Semaphore::new(FOLDER_UPLOADS)),
         };
         host.greeting.update(&mut link);
         let trouble = host.trouble.clone();
@@ -550,6 +553,31 @@ impl Connection {
     /// 最多等十分鐘,不自動重送:[`Error::OutcomeUnknown`] 時重新讀取資料夾。
     pub async fn delete_files(&self, paths: &[String]) -> Result<Vec<ItemOutcome<()>>, Error> {
         file_management::delete(&self.host, paths).await
+    }
+
+    /// 把這台電腦上的檔案或整個資料夾傳到允許的根目錄裡的 `folder`,名稱照舊;那裡已經有同名的就加上編號,不覆蓋,看 [`Transferred::path`]。
+    /// 每個檔案傳完才換成正式的名稱。資料夾裡傳不了的略過,其他的繼續,看 [`Transferred::skipped`];連結不跟著走。
+    ///
+    /// 一個檔案的上限看連線方式;經中繼有檔案超過 [`RELAY_CONFIRMATION`](crate::RELAY_CONFIRMATION) 時先以 [`Error::RelayQuotaUnconfirmed`] 結束,什麼都沒傳,問過使用者再以 [`RelayQuota::Confirmed`] 重來。
+    /// 主機自己最多收 [`FILE_LIMIT`](crate::FILE_LIMIT),超過的是 [`Error::FileTooLarge`]。
+    ///
+    /// 可以取消:放掉就不再傳,傳到一半的檔案不會留下,資料夾裡已經傳完的會留著。不自動重試;[`Error::OutcomeUnknown`] 時重新讀取資料夾。
+    pub async fn upload_to(&self, folder: &str, from: &Path, quota: RelayQuota, progress: impl FnMut(TransferProgress)) -> Result<Transferred<String>, Error> {
+        transfers::upload(&self.host, from, folder, self.transfer_rule(quota), progress).await
+    }
+
+    /// 把允許的根目錄裡的檔案或整個資料夾傳到這台電腦的 `into` 資料夾裡;同名、大小、取消與略過的規則同 [`Connection::upload_to`],只是沒有主機的上限。
+    /// 主機不讓裝置看的(例如 `.env`、`.ssh`、指到範圍外的連結)與名稱不是文字的,主機不會列出,所以不在 [`Transferred::skipped`] 裡:下載完不代表可以刪掉主機上的。
+    /// 途中檔案被改過是 [`Error::FileChanged`],不會拼出兩個版本。名稱會跑到 `into` 外面的不下載。唯讀裝置也能用。
+    pub async fn download_to(&self, into: &Path, path: &str, quota: RelayQuota, progress: impl FnMut(TransferProgress)) -> Result<Transferred<PathBuf>, Error> {
+        transfers::download(&self.host, path, into, self.transfer_rule(quota), progress).await
+    }
+
+    fn transfer_rule(&self, quota: RelayQuota) -> transfers::Rule {
+        transfers::Rule {
+            through_relay: self.route.credentials.method() == ConnectionMethod::Relay,
+            quota,
+        }
     }
 
     /// 讀允許的根目錄裡的 UTF-8 文字檔,最多 [`TEXT_LIMIT`](crate::TEXT_LIMIT)。
@@ -1670,6 +1698,83 @@ mod tests {
             assert_eq!(reason, if counts { Error::NotCounted } else { Error::OutcomeUnknown });
             nothing_was_sent(&connection, &mut host).await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_cannot_choose_where_a_downloaded_folder_goes_and_a_lost_upload_is_explained() {
+        let folder = std::env::temp_dir().join(format!("purrdr-transfers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (from, into) = (folder.join("from.bin"), folder.join("into"));
+        std::fs::create_dir_all(&into).unwrap();
+        std::fs::write(&from, vec![7; 600_000]).unwrap();
+        let ask = RelayQuota::Ask;
+
+        let (_relay, connection, mut host) = connected().await;
+        assert_eq!(connection.upload_to("/a", &from, ask, |_| ()).await, Err(Error::HostTooOld));
+        assert_eq!(connection.download_to(&into, "/a", ask, |_| ()).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (mut relay, connection, mut host) = connected_with("0.30.0", &["file_management", "folder_upload"]).await;
+        let answering = async {
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["length"]), (&json!("files.download"), &json!(1)));
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "files_not_file", "message": ""}))
+                .await;
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["path"]), (&json!("files.list"), &json!("/a/photos")));
+            let entry = |name: &str, is_directory: bool| json!({"name": name, "is_directory": is_directory, "size": 1});
+            let entries = json!([
+                entry("..", true),
+                entry("../above.txt", false),
+                entry("/etc/x", false),
+                entry(r"..\above.txt", false),
+                entry("inside", true)
+            ]);
+            host.reply(json!({"type": "files.list.result", "request_id": asked["request_id"], "path": "/a/photos", "entries": entries}))
+                .await;
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["path"]), (&json!("files.list"), &json!("/a/photos/inside")));
+            host.reply(json!({"type": "files.list.result", "request_id": asked["request_id"], "path": "/a/photos/inside", "entries": []}))
+                .await;
+        };
+        let (downloaded, ()) = tokio::join!(connection.download_to(&into, "/a/photos", ask, |_| ()), answering);
+        let downloaded = downloaded.unwrap();
+        assert_eq!((&downloaded.path, downloaded.is_renamed), (&into.join("photos"), false));
+        let skipped: Vec<_> = downloaded.skipped.iter().map(|skipped| (skipped.path.as_str(), skipped.reason)).collect();
+        let refused = crate::SkipReason::Failed(Error::InvalidName);
+        assert_eq!(
+            skipped,
+            [("..", refused), ("../above.txt", refused), ("/etc/x", refused), (r"..\above.txt", refused)]
+        );
+        assert!(into.join("photos/inside").is_dir());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&into).unwrap().count(), 1);
+
+        for (answered, expected) in [(0, Error::UploadFailed), (1, Error::OutcomeUnknown)] {
+            let lost = async {
+                let asked = host.request().await;
+                assert_eq!((&asked["type"], &asked["size"]), (&json!("folder.upload.start"), &json!(600_000)));
+                host.reply(json!({"type": "folder.upload.start.result", "request_id": asked["request_id"], "upload_id": "u"}))
+                    .await;
+                for _ in 0..answered {
+                    let asked = host.request().await;
+                    host.reply(json!({"type": "folder.upload.chunk.result", "request_id": asked["request_id"], "upload_id": "u", "received": 524_288}))
+                        .await;
+                }
+                assert_eq!(host.request().await["type"], "folder.upload.chunk");
+                host.relay_closes(None).await;
+                let mut host = relay.answer().await;
+                host.starts_over_at("0.30.0", &["file_management", "folder_upload"]).await;
+                host
+            };
+            let (uploaded, reconnected) = tokio::join!(connection.upload_to("/a", &from, ask, |_| ()), lost);
+            host = reconnected;
+            assert_eq!(uploaded, Err(expected));
+            if answered == 0 {
+                assert_eq!(host.request().await["type"], "folder.upload.chunk", "請主機丟掉收到一半的");
+            }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[tokio::test(start_paused = true)]

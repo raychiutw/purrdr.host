@@ -54,7 +54,7 @@ impl Disk {
         text(&self.home.join(name))
     }
 
-    fn has(&self, name: &str) -> bool {
+    pub(crate) fn has(&self, name: &str) -> bool {
         self.home.join(name).exists()
     }
 }

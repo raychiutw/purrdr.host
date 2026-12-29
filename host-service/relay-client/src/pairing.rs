@@ -454,14 +454,23 @@ pub(crate) mod tests {
         }
 
         pub(crate) async fn receive(&mut self) -> Frame {
-            let ciphertext = self.far.from_client.recv().await.unwrap();
-            self.decrypt(&ciphertext)
+            loop {
+                let ciphertext = self.far.from_client.recv().await.unwrap();
+                if let Some(frame) = self.decrypt_piece(&ciphertext) {
+                    return frame;
+                }
+            }
         }
 
         fn decrypt(&mut self, ciphertext: &[u8]) -> Frame {
+            self.decrypt_piece(ciphertext).unwrap()
+        }
+
+        /// 大的訊息分成好幾段,收齊之前是空的。
+        fn decrypt_piece(&mut self, ciphertext: &[u8]) -> Option<Frame> {
             let mut plaintext = vec![0; ciphertext.len()];
             let length = self.transport.read_message(ciphertext, &mut plaintext).unwrap();
-            self.decoder.decode(&plaintext[..length]).unwrap().unwrap()
+            self.decoder.decode(&plaintext[..length]).unwrap()
         }
 
         async fn send_host_nonce(&mut self) {

@@ -150,7 +150,7 @@ pub enum Error {
     UsageUnavailable,
     /// 主機上的設定檔或主機自己的紀錄壞了,主機不敢用它。
     HostSettingsBroken,
-    /// 附件沒有傳完,或主機存不下來;什麼都沒有送給 Agent,可以重新上傳。
+    /// 附件或檔案沒有傳完,或主機存不下來;主機上沒有留下它,附件也沒有送給 Agent。可以重新上傳。
     UploadFailed,
     /// 檔案超過 [`FILE_LIMIT`](crate::FILE_LIMIT)。
     FileTooLarge,
@@ -176,6 +176,12 @@ pub enum Error {
     OutsideAllowedRoots,
     /// 主機沒有權限動這個項目,或裡面有主機保護的檔案。刪除資料夾時,裡面可能已經少了一部分。
     FileAccessDenied,
+    /// 檔案超過這種連線方式的上限([`DIRECT_TRANSFER_LIMIT`](crate::DIRECT_TRANSFER_LIMIT)、[`RELAY_TRANSFER_LIMIT`](crate::RELAY_TRANSFER_LIMIT));什麼都沒傳。
+    TransferTooLarge,
+    /// 經中繼要傳超過 [`RELAY_CONFIRMATION`](crate::RELAY_CONFIRMATION) 的檔案,還沒問過使用者;什麼都沒傳。
+    RelayQuotaUnconfirmed,
+    /// 這台電腦上的檔案或資料夾讀不了或寫不進去,例如沒有權限、磁碟滿了或已經不在。
+    LocalFile,
     /// 主機沒有算完裡面有多少;什麼都沒刪。
     NotCounted,
     /// 要清除的是這台裝置自己;什麼都沒做,要移除就用 [`Connection::revoke`](crate::Connection::revoke)。
@@ -247,6 +253,7 @@ impl Error {
             ErrorCode::FilesNotDirectory => Error::NotAFolder,
             ErrorCode::FilesNotUtf8 => Error::NotText,
             ErrorCode::FilesTooLarge => Error::FileTooLarge,
+            ErrorCode::FilesVersionMismatch => Error::FileChanged,
             ErrorCode::FilesUnsupported => Error::HostTooOld,
             _ => return None,
         })
@@ -436,8 +443,8 @@ impl std::fmt::Display for Error {
             Error::UsageNotEnabled => "The integration for this agent is off on the host, so there is no usage to show; turn it on, then use the agent once.",
             Error::UsageUnavailable => "The host could not read the plan usage of this agent; try again later.",
             Error::HostSettingsBroken => "A settings file on the host is damaged or was changed at the same time, so Purrdr left it alone; check it on the host, then try again.",
-            Error::UploadFailed => "The file was not uploaded, so nothing was sent to the agent; try again.",
-            Error::FileTooLarge => "This file is larger than 25 MB, which is the most Purrdr can transfer; copy it another way.",
+            Error::UploadFailed => "The file was not uploaded, and nothing else was done; try again.",
+            Error::FileTooLarge => "This file is larger than 25 MB, which is the most the host accepts or shows in a chat; copy it another way.",
             Error::FileNotFound => "This file or folder is not on the host any more.",
             Error::FileNotAllowed => {
                 "The host only shows files in the folders agents are working in, and temporary or uploaded files that an open conversation mentions, but never files that may hold secrets; open the conversation again, then try again."
@@ -453,6 +460,9 @@ impl std::fmt::Display for Error {
                 "This is outside the folders the host allows, is one of those folders itself, or would go inside itself, so nothing was done; run `purrdr file-roots` on the host to see or add folders."
             }
             Error::FileAccessDenied => "The host is not allowed to do this, or there are protected files inside; look at the folder again, and check its permissions on the host.",
+            Error::TransferTooLarge => "This file is larger than Purrdr transfers: 200 MB when connected directly, 50 MB through the relay; copy it another way.",
+            Error::RelayQuotaUnconfirmed => "This is larger than 10 MB and would go through the relay, which has a monthly allowance; confirm to go on.",
+            Error::LocalFile => "The file or folder on this computer could not be read or written; check that it is there, its permissions and the free space.",
             Error::NotCounted => "The host did not finish counting what is inside; nothing was deleted.",
             Error::HostNotManaged => "The host service on this host was not installed normally, so it has to be updated on the host.",
             Error::UpdateInProgress => "The host service is already being updated.",

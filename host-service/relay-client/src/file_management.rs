@@ -12,6 +12,7 @@ use crate::chats::printable;
 use crate::error::Error;
 use crate::folders::child;
 use crate::host::{Host, REQUEST_TIMEOUT};
+use crate::local_files::is_plain_name;
 
 /// 搬移、複製與刪除整個資料夾的上限。
 const BATCH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -118,7 +119,8 @@ pub(crate) async fn more(host: &Host, from: &MoreFolderContents) -> Result<Folde
     page(host, &from.path, Some(from.cursor.clone())).await
 }
 
-async fn page(host: &Host, folder: &str, cursor: Option<String>) -> Result<FolderContents, Error> {
+/// 一頁主機原樣的項目,與下一頁從哪裡開始。
+pub(crate) async fn entries(host: &Host, folder: &str, cursor: Option<String>) -> Result<(Vec<protocol::DirectoryEntry>, Option<String>), Error> {
     let ask = |request_id| {
         ClientMessage::FilesList(FilesList {
             request_id,
@@ -130,6 +132,11 @@ async fn page(host: &Host, folder: &str, cursor: Option<String>) -> Result<Folde
     let ServerMessage::FilesListResult(listed) = host.read(Capability::FileManagement, Error::InvalidFolder, ask).await? else {
         return Err(Error::ConnectionFailed);
     };
+    Ok((listed.entries, listed.next_cursor))
+}
+
+async fn page(host: &Host, folder: &str, cursor: Option<String>) -> Result<FolderContents, Error> {
+    let (listed, next) = entries(host, folder, cursor).await?;
     let entry = |entry: protocol::DirectoryEntry| FileEntry {
         path: child(folder, &entry.name),
         name: printable(&entry.name),
@@ -140,8 +147,8 @@ async fn page(host: &Host, folder: &str, cursor: Option<String>) -> Result<Folde
     };
     Ok(FolderContents {
         path: folder.to_owned(),
-        entries: listed.entries.into_iter().map(entry).collect(),
-        more: listed.next_cursor.map(|cursor| MoreFolderContents {
+        entries: listed.into_iter().map(entry).collect(),
+        more: next.map(|cursor| MoreFolderContents {
             path: folder.to_owned(),
             cursor,
         }),
@@ -245,11 +252,7 @@ fn reason(code: ErrorCode) -> Option<Error> {
 
 /// 只有一個名稱,不含路徑。
 fn one_name(name: &str) -> Result<&str, Error> {
-    let is_path = matches!(name, "" | "." | "..") || name.contains(['/', '\\']);
-    if is_path || name.chars().any(char::is_control) {
-        return Err(Error::InvalidName);
-    }
-    Ok(name)
+    if is_plain_name(name) { Ok(name) } else { Err(Error::InvalidName) }
 }
 
 fn count(number: i64) -> u64 {

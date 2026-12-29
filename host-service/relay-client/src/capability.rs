@@ -102,6 +102,8 @@ pub enum Capability {
     StatusBar,
     /// 在允許的根目錄裡瀏覽與整理檔案。
     FileManagement,
+    /// 上傳到主機檔案管理的範圍裡([`Connection::upload_to`](crate::Connection::upload_to));傳整個資料夾還要 [`Capability::FileManagement`]。
+    FolderUploads,
     /// 主機使用者的登入 Shell;經中繼時不能用。
     LoginShells,
 }
@@ -164,6 +166,7 @@ impl Capability {
             Capability::HerdrSetup => Sign::Feature("herdr_setup"),
             Capability::StatusBar => Sign::Since(0, 29, 1),
             Capability::FileManagement => Sign::Feature("file_management"),
+            Capability::FolderUploads => Sign::Feature("folder_upload"),
             Capability::LoginShells => Sign::Feature("login_shell"),
         }
     }

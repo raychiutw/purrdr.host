@@ -59,6 +59,10 @@ pub(crate) async fn list(host: &Host, folder: Option<&str>) -> Result<FolderList
     })
 }
 
+pub(crate) fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || separators(path).len() > 1
+}
+
 /// 路徑的分隔符號;Windows 的路徑以磁碟機代號或 `\\` 開頭,`/` 也能分隔。
 fn separators(path: &str) -> &'static [char] {
     let mut characters = path.chars();
@@ -69,6 +73,14 @@ fn separators(path: &str) -> &'static [char] {
 pub(crate) fn child(folder: &str, name: &str) -> String {
     let separators = separators(folder);
     format!("{}{}{name}", folder.trim_end_matches(separators), separators[0])
+}
+
+/// 路徑最後的名稱;最上層沒有。
+pub(crate) fn name_of(path: &str) -> Option<&str> {
+    let separators = separators(path);
+    let name = path.trim_end_matches(separators).rsplit(separators).next()?;
+    let is_drive = separators.len() > 1 && name.ends_with(':');
+    (!name.is_empty() && !is_drive).then_some(name)
 }
 
 fn parent(folder: &str) -> Option<String> {
@@ -87,6 +99,21 @@ fn parent(folder: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_of_a_path_follows_the_system_of_the_host() {
+        for (path, name) in [
+            ("/a/b/", Some("b")),
+            (r"/a/b\c", Some(r"b\c")),
+            ("/", None),
+            (r"C:\a\b.txt", Some("b.txt")),
+            ("C:/a/b", Some("b")),
+            (r"C:\", None),
+            (r"\\nas\share\b", Some("b")),
+        ] {
+            assert_eq!(name_of(path), name, "{path}");
+        }
+    }
 
     #[test]
     fn paths_follow_the_system_of_the_host() {
