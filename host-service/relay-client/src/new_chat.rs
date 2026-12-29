@@ -225,6 +225,9 @@ impl AgentLaunch {
 
     /// 指定權限模式,來自同一種 Agent 的 [`Connection::permission_modes`](crate::Connection::permission_modes);沒有給的用主機的預設。內容不同就是新的一次啟動。
     pub fn with_permission_mode(self, mode: Option<PermissionMode>) -> Result<Self, Error> {
+        if mode.is_some_and(|mode| mode.to_host().is_none()) {
+            return Err(Error::OptionNotOffered);
+        }
         Ok(AgentLaunch {
             permission_mode: mode,
             key: new_key()?,
@@ -296,7 +299,7 @@ async fn send_start(host: &Host, launch: &AgentLaunch, key: String) -> Result<La
             pane_id: launch.pane.0.clone(),
             name: agent_name(launch),
             kind: launch.kind.0.clone(),
-            permission_mode: launch.permission_mode.map(PermissionMode::to_host),
+            permission_mode: launch.permission_mode.and_then(PermissionMode::to_host),
             args: None,
             resume_session: launch.session.as_ref().map(|session| session.0.clone()),
             model: launch.model.clone(),

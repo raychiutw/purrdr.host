@@ -40,7 +40,7 @@ pub(crate) async fn stop(host: &Host, chat: &Chat) -> Result<StopReport, Error> 
             request_id,
             pane_id: chat.id.0.clone(),
             target: AgentStopTarget::Turn,
-            expected_session: expected_session(chat),
+            expected_session: chat.session(),
         })
     };
     let result = match host.request(stop).await? {
@@ -76,7 +76,7 @@ async fn interrupt(host: &Host, chat: &Chat) -> Result<StopOutcome, Error> {
         AgentStatus::Blocked => return Ok(StopOutcome::NeedsAnswer),
         _ => return Ok(StopOutcome::NothingRunning),
     }
-    match host.request(keys(chat, "esc", expected_session(chat))).await? {
+    match host.request(keys(chat, "esc", chat.session())).await? {
         ServerMessage::PaneSendKeysResult(_) => Ok(StopOutcome::Requested),
         ServerMessage::ErrorMessage(error) => Err(Error::of_change(&error, Error::of_host)),
         _ => Err(Error::OutcomeUnknown),
@@ -104,11 +104,8 @@ pub(crate) async fn force_stop(host: &Host, chat: &Chat) -> Result<ForceStopOutc
     if agent.source.is_some() {
         return Err(Error::ActionUnsupported);
     }
+    same_conversation(chat, &agent)?;
     let session = agent.session.map(|session| session.value);
-    let is_another = chat.agent.is_some() && chat.agent != agent.agent.as_deref().map(chats::agent_name);
-    if is_another || expected_session(chat) != session {
-        return Err(Error::ChatChanged);
-    }
     match agent.status {
         AgentStatus::Working => {}
         AgentStatus::Blocked => return Ok(ForceStopOutcome::NeedsAnswer),
@@ -125,8 +122,17 @@ pub(crate) async fn force_stop(host: &Host, chat: &Chat) -> Result<ForceStopOutc
     }
 }
 
+/// `agent` 是主機現在說的;跟看到 `chat` 時不是同一種 Agent 或同一段對話就是 [`Error::ChatChanged`]。
+pub(crate) fn same_conversation(chat: &Chat, agent: &Agent) -> Result<(), Error> {
+    let is_another = chat.agent.is_some() && chat.agent != agent.agent.as_deref().map(chats::agent_name);
+    if is_another || chat.session().as_deref() != agent.session.as_ref().map(|session| session.value.as_str()) {
+        return Err(Error::ChatChanged);
+    }
+    Ok(())
+}
+
 /// 聊天的 Agent 現在的樣子;不在了是 [`Error::ChatChanged`]。
-async fn current(host: &Host, chat: &Chat) -> Result<Agent, Error> {
+pub(crate) async fn current(host: &Host, chat: &Chat) -> Result<Agent, Error> {
     let listed = chats::list(host).await?;
     listed.agents.into_iter().find(|agent| agent.pane_id == chat.id.0).ok_or(Error::ChatChanged)
 }
@@ -144,8 +150,4 @@ fn keys(chat: &Chat, key: &str, session: Option<String>) -> impl FnOnce(String) 
             expected_screen: None,
         })
     }
-}
-
-fn expected_session(chat: &Chat) -> Option<String> {
-    chat.conversation.as_ref().and_then(|conversation| conversation.session().map(str::to_owned))
 }

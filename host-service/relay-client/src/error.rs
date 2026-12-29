@@ -325,7 +325,7 @@ impl std::fmt::Display for Error {
             Error::OptionsUnavailable => {
                 "The host has no list of models for this agent; start it without choosing a model, or check on the host that it is installed and signed in."
             }
-            Error::OptionNotOffered => "The host no longer offers this model, effort or permission mode, so nothing was started; choose again.",
+            Error::OptionNotOffered => "The host no longer offers this model, effort or permission mode, so nothing was done; choose again.",
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::ActionUnsupported => "This chat does not run in herdr, so nothing was done; do this in the app it runs in.",

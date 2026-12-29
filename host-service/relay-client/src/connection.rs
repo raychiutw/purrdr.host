@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::ades::{self, Ade};
 use crate::capability::{Capability, Greeting};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
+use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
 use crate::error::Error;
 use crate::folders::{self, FolderListing};
@@ -268,6 +269,17 @@ impl Connection {
     /// 不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn force_stop(&self, chat: &Chat) -> Result<ForceStopOutcome, Error> {
         stop::force_stop(&self.host, chat).await
+    }
+
+    /// 聊天的 Agent 現在的模型、推理強度、權限模式與 Ultracode,以及可以切換的項目。看的是 Pane 裡現在的 Agent。
+    pub async fn controls(&self, chat: &Chat) -> Result<AgentControls, Error> {
+        controls::read(&self.host, chat).await
+    }
+
+    /// 切換聊天的 Agent 的一項設定,只影響目前這個 session。主機會按鍵、讀畫面確認,可能要幾十秒。
+    /// 已經換成別的對話是 [`Error::ChatChanged`],什麼都沒送。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取 [`Connection::controls`]。
+    pub async fn switch(&self, chat: &Chat, to: &Switch) -> Result<SwitchReport, Error> {
+        controls::switch(&self.host, chat, to).await
     }
 
     /// 跟著所有等使用者回答的核准與提問。
@@ -584,7 +596,9 @@ mod tests {
     use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, Credentials, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
-    use crate::{AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, PermissionMode, RequestChange, RequestContent};
+    use crate::{
+        AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, PermissionMode, RequestChange, RequestContent, SwitchOutcome,
+    };
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
     const TOKEN: &str = "device-token-value";
@@ -1175,10 +1189,81 @@ mod tests {
 
         assert_eq!(connection.permission_modes(&claude).await, Err(Error::HostTooOld));
         let launch = AgentLaunch::new(&tab, &claude).unwrap();
+        let unavailable = launch.clone().with_permission_mode(Some(PermissionMode::DontAsk));
+        assert!(matches!(unavailable, Err(Error::OptionNotOffered)));
         let chosen = launch.with_permission_mode(Some(PermissionMode::Plan)).unwrap();
         assert!(matches!(connection.start_agent(&chosen).await, Err(Error::HostTooOld)));
 
         nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn controls_are_not_asked_of_a_host_without_them() {
+        let (_relay, connection, mut host) = connected().await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        assert_eq!(connection.controls(&chat).await, Err(Error::HostTooOld));
+        let plan = Switch::PermissionMode(PermissionMode::Plan);
+        assert_eq!(connection.switch(&chat, &plan).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_controls", "agent_controls_switch"]).await;
+        assert_eq!(connection.switch(&chat, &Switch::Ultracode(true)).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_control_this_version_does_not_know_is_unknown_and_a_switch_it_does_not_understand_is_not_confirmed() {
+        let (_relay, connection, mut host) = connected_with("0.50.0", &["agent_controls", "agent_controls_switch"]).await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        let state = json!({"agent": "claude", "model": {"state": "later"}, "effort": {"state": "known"},
+            "permission_mode": {"state": "known", "value": "dontAsk"}, "permission_mode_options": ["normal", "later", "plan"],
+            "effort_options": ["low", "high"], "effort_options_source": "catalog"});
+
+        let answering = async {
+            let asked = host.request().await;
+            let mut answer = state.clone();
+            answer["type"] = json!("agent.controls.result");
+            answer["request_id"] = asked["request_id"].clone();
+            host.reply(answer).await;
+        };
+        let (controls, ()) = tokio::join!(connection.controls(&chat), answering);
+        let controls = controls.unwrap();
+        assert_eq!((&controls.model, &controls.effort), (&crate::Setting::Unknown, &crate::Setting::Unknown));
+        assert_eq!(controls.permission_mode, crate::Setting::Known(PermissionMode::DontAsk));
+        assert_eq!(controls.ultracode, crate::Setting::Unsupported, "主機沒有說");
+        assert_eq!(controls.permission_modes, [PermissionMode::Manual, PermissionMode::Plan]);
+        assert!(!controls.efforts_are_guessed);
+
+        for (outcome, reason, expected) in [
+            ("switched", None, SwitchOutcome::Switched),
+            ("busy", Some("working"), SwitchOutcome::Working),
+            ("not_applied", Some("input_not_empty"), SwitchOutcome::InputNotEmpty),
+            ("not_applied", Some("panel_not_found"), SwitchOutcome::NotConfirmed),
+            ("later", None, SwitchOutcome::NotConfirmed),
+        ] {
+            let answering = async {
+                let asked = host.request().await;
+                assert_eq!(asked["type"], "agents.list", "不知道 session 的先重讀列表");
+                host.reply(agents(&asked, "idle")).await;
+                let asked = host.request().await;
+                assert_eq!((&asked["control"], &asked["value"]), (&json!("permission_mode"), &json!("normal")));
+                let mut answer = json!({"type": "agent.controls.switch.result", "request_id": asked["request_id"], "control": "permission_mode",
+                    "requested": "normal", "outcome": outcome, "controls": state});
+                if let Some(reason) = reason {
+                    answer["reason"] = json!(reason);
+                }
+                host.reply(answer).await;
+            };
+            let manual = Switch::PermissionMode(PermissionMode::Manual);
+            let (report, ()) = tokio::join!(connection.switch(&chat, &manual), answering);
+            assert_eq!(report.unwrap().outcome, expected, "{outcome}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -60,6 +60,8 @@ pub enum PermissionMode {
     Auto,
     /// 什麼都不問。
     BypassPermissions,
+    /// 不問,沒有事先允許的一律不做。只能由主機上的指令指定,不能從這裡選。
+    DontAsk,
 }
 
 impl PermissionMode {
@@ -75,13 +77,35 @@ impl PermissionMode {
         })
     }
 
-    pub(crate) fn to_host(self) -> ClaudePermissionMode {
-        match self {
+    /// 啟動時不能指定的是 `None`。
+    pub(crate) fn to_host(self) -> Option<ClaudePermissionMode> {
+        Some(match self {
             PermissionMode::Manual => ClaudePermissionMode::Manual,
             PermissionMode::AcceptEdits => ClaudePermissionMode::AcceptEdits,
             PermissionMode::Plan => ClaudePermissionMode::Plan,
             PermissionMode::Auto => ClaudePermissionMode::Auto,
             PermissionMode::BypassPermissions => ClaudePermissionMode::BypassPermissions,
+            PermissionMode::DontAsk => return None,
+        })
+    }
+
+    /// 讀取與切換執行中的 Agent 時的寫法;不認得的是 `None`。
+    pub(crate) fn from_controls(value: &str) -> Option<Self> {
+        match value {
+            "normal" => Some(PermissionMode::Manual),
+            "dontAsk" => Some(PermissionMode::DontAsk),
+            _ => PermissionMode::from_host(value),
+        }
+    }
+
+    pub(crate) fn in_controls(self) -> &'static str {
+        match self {
+            PermissionMode::Manual => "normal",
+            PermissionMode::AcceptEdits => "acceptEdits",
+            PermissionMode::Plan => "plan",
+            PermissionMode::Auto => "auto",
+            PermissionMode::BypassPermissions => "bypassPermissions",
+            PermissionMode::DontAsk => "dontAsk",
         }
     }
 }

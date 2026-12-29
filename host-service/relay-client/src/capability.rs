@@ -54,6 +54,14 @@ pub enum Capability {
     Ades,
     /// 列出權限模式,並在啟動 Agent 時指定。
     PermissionModes,
+    /// 讀取執行中的 Agent 現在的模型、推理強度與權限模式。
+    Controls,
+    /// 切換執行中的 Agent 的模型、推理強度與權限模式。
+    SwitchControls,
+    /// Claude Code 工作中也可以切換模型、推理強度與 Ultracode;沒有的話要等它停下來。
+    SwitchWhileWorking,
+    /// 讀取與切換 Claude Code 的 Ultracode。
+    Ultracode,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -90,6 +98,10 @@ impl Capability {
             Capability::OtherSources => Sign::Feature("agent_sources"),
             Capability::Ades => Sign::Feature("ade_status"),
             Capability::PermissionModes => Sign::Feature("launch_permission_modes"),
+            Capability::Controls => Sign::Feature("agent_controls"),
+            Capability::SwitchControls => Sign::Feature("agent_controls_switch"),
+            Capability::SwitchWhileWorking => Sign::Feature("agent_controls_switch_working"),
+            Capability::Ultracode => Sign::Feature("agent_controls_ultracode"),
         }
     }
 }

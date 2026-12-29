@@ -143,6 +143,7 @@ mod question_answer_cases;
 mod rate_limit;
 mod relay_client;
 mod relay_client_ades;
+mod relay_client_controls;
 mod relay_client_folders;
 mod relay_client_https;
 mod relay_client_launch_options;

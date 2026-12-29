@@ -56,6 +56,13 @@ pub struct Chat {
     pub last_message: Option<LastMessage>,
 }
 
+impl Chat {
+    /// 主機據此確認 Pane 裡還是同一段對話;不知道是哪一段時是空的。
+    pub(crate) fn session(&self) -> Option<String> {
+        self.conversation.as_ref().and_then(|conversation| conversation.session().map(str::to_owned))
+    }
+}
+
 /// 對話的最後一句,是對話內容:不要寫進檔案或記錄。
 #[derive(Clone, PartialEq, Eq)]
 pub struct LastMessage {
