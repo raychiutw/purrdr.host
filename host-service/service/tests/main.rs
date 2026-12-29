@@ -144,6 +144,7 @@ mod relay_client;
 mod relay_client_folders;
 mod relay_client_https;
 mod relay_client_launch_options;
+mod relay_client_layouts;
 mod relay_client_new_chat;
 mod relay_client_operations;
 mod relay_client_requests;

@@ -1,13 +1,15 @@
 //! 主機上的 Workspace、Tab 與 Pane,包含沒有 Agent 的。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use purrdr_protocol::{Agent, AgentsListResult, ShellActivity};
+use purrdr_protocol::{Agent, AgentSession, AgentsListResult, Layout, ServerMessage, ShellActivity};
 
 use crate::capability::Capability;
-use crate::chats::{self, ChatStatus, TabId, printable};
+use crate::chats::{self, Chat, ChatId, ChatStatus, TabId, printable};
+use crate::conversation::ConversationId;
 use crate::error::Error;
-use crate::host::Host;
+use crate::host::{Feed, Follow, Host, Outlet};
+use crate::layouts::{TabLayout, tab_layout};
 
 /// 同一台主機上不會重複,可以存起來。Workspace 關掉後 herdr 可能把編號給別的 Workspace。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -50,6 +52,27 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
 }
 
+impl Workspace {
+    /// `pane` 的 Agent 當成一筆聊天來開;一個 Tab 有好幾個 Agent 時,聊天列表只有第一個。沒有 Agent 或不在這個 Workspace 時是空的。
+    pub fn chat(&self, pane: &PaneId) -> Option<Chat> {
+        let (tab, pane) = self
+            .tabs
+            .iter()
+            .find_map(|tab| tab.panes.iter().find(|listed| listed.id == *pane).map(|pane| (tab, pane)))?;
+        let agent = pane.agent.as_ref()?;
+        Some(Chat {
+            id: ChatId(pane.id.0.clone()),
+            tab: tab.id.clone(),
+            agent: agent.name.clone(),
+            name: if tab.name.is_empty() { &self.name } else { &tab.name }.clone(),
+            workspace: self.name.clone(),
+            status: agent.status,
+            conversation: agent.conversation.clone(),
+            last_message: None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Tab {
@@ -57,6 +80,8 @@ pub struct Tab {
     /// 沒有命名時 herdr 給順序號。
     pub name: String,
     pub panes: Vec<Pane>,
+    /// 主機沒說,或是這裡看不懂的排列時是空的。
+    pub layout: Option<TabLayout>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +102,8 @@ pub struct PaneAgent {
     /// 顯示名稱;主機不知道是哪一種時是空的。
     pub name: Option<String>,
     pub status: ChatStatus,
+    /// 現在的對話;主機還不知道是哪一個時是空的。
+    pub conversation: Option<ConversationId>,
 }
 
 pub(crate) async fn list(host: &Host) -> Result<Vec<Workspace>, Error> {
@@ -94,8 +121,11 @@ fn workspaces(listed: AgentsListResult) -> Vec<Workspace> {
     let mut panes: HashMap<String, Vec<Pane>> = HashMap::new();
     for pane in listed.panes.unwrap_or_default() {
         let agent = match agents.get(pane.pane_id.as_str()) {
-            Some(agent) => Some(pane_agent(agent.agent.as_deref(), ChatStatus::of(agent.status))),
-            None => pane.agent.as_deref().map(|name| pane_agent(Some(name), ChatStatus::of(pane.agent_status))),
+            Some(agent) => Some(pane_agent(agent.agent.as_deref(), ChatStatus::of(agent.status), agent.session.as_ref())),
+            None => pane
+                .agent
+                .as_deref()
+                .map(|name| pane_agent(Some(name), ChatStatus::of(pane.agent_status), pane.agent_session.as_ref())),
         };
         panes.entry(pane.tab_id).or_default().push(Pane {
             id: PaneId(pane.pane_id),
@@ -105,11 +135,14 @@ fn workspaces(listed: AgentsListResult) -> Vec<Workspace> {
             folder: pane.cwd.filter(|folder| !folder.is_empty() && printable(folder) == *folder),
         });
     }
+    let layouts = listed.layouts.unwrap_or_default();
+    let layouts: HashMap<&str, &Layout> = layouts.iter().map(|layout| (layout.tab_id.as_str(), layout)).collect();
     let mut tabs: HashMap<String, Vec<Tab>> = HashMap::new();
     for tab in listed.tabs.unwrap_or_default() {
         tabs.entry(tab.workspace_id).or_default().push(Tab {
             name: printable(&tab.label),
             panes: panes.remove(&tab.tab_id).unwrap_or_default(),
+            layout: layouts.get(tab.tab_id.as_str()).and_then(|layout| tab_layout(layout)),
             id: TabId(tab.tab_id),
         });
     }
@@ -123,9 +156,87 @@ fn workspaces(listed: AgentsListResult) -> Vec<Workspace> {
         .collect()
 }
 
-fn pane_agent(name: Option<&str>, status: ChatStatus) -> PaneAgent {
+fn pane_agent(name: Option<&str>, status: ChatStatus, session: Option<&AgentSession>) -> PaneAgent {
     PaneAgent {
         name: name.map(chats::agent_name).filter(|name| !name.is_empty()),
         status,
+        conversation: session.map(ConversationId::of),
+    }
+}
+
+/// Workspace、Tab、Pane 與版面的變化。放掉就停止。
+pub struct WorkspaceUpdates(Feed<Vec<Workspace>>);
+
+impl WorkspaceUpdates {
+    pub(crate) fn start(host: Host) -> Self {
+        WorkspaceUpdates(Feed::start(host, Watch::default()))
+    }
+
+    /// 下一次的完整列表:先是現在的,之後每次有變才再給。錯誤表示暫時讀不到、仍在重試;`None` 是連線不在了。可以取消。
+    pub async fn next(&mut self) -> Option<Result<Vec<Workspace>, Error>> {
+        self.0.next().await
+    }
+}
+
+/// 不分 Pane 的事件;Agent 的狀態只能逐一 Pane 訂。
+const EVENTS: [&str; 16] = [
+    "workspace.created",
+    "workspace.closed",
+    "workspace.renamed",
+    "workspace.moved",
+    "workspace.reordered",
+    "workspace.updated",
+    "tab.created",
+    "tab.closed",
+    "tab.renamed",
+    "tab.moved",
+    "pane.created",
+    "pane.closed",
+    "pane.moved",
+    "pane.exited",
+    "pane.agent_detected",
+    "layout.updated",
+];
+
+#[derive(Default)]
+struct Watch {
+    shown: Option<Vec<Workspace>>,
+}
+
+impl Watch {
+    /// 讀一次列表,有變才給使用者;回有 Agent 的 Pane。
+    async fn read(&mut self, host: &Host, outlet: &mut Outlet<Vec<Workspace>>) -> Result<BTreeSet<String>, Error> {
+        let listed = list(host).await?;
+        let panes = listed.iter().flat_map(|workspace| &workspace.tabs).flat_map(|tab| &tab.panes);
+        let with_agent = panes.filter(|pane| pane.agent.is_some()).map(|pane| pane.id.0.clone()).collect();
+        if self.shown.as_ref() != Some(&listed) || outlet.is_in_trouble() {
+            self.shown = Some(listed.clone());
+            outlet.publish(listed).await;
+        }
+        Ok(with_agent)
+    }
+}
+
+impl Follow for Watch {
+    type Update = Vec<Workspace>;
+
+    async fn follow(&mut self, host: &Host, outlet: &mut Outlet<Vec<Workspace>>) -> Result<(), Error> {
+        let mut watched = self.read(host, outlet).await?;
+        loop {
+            let mut events = chats::subscribe(host, &EVENTS, &watched).await?;
+            // 訂閱成立之前的變化要再讀一次才看得到。
+            let mut panes = self.read(host, outlet).await?;
+            while panes == watched {
+                let mut event = events.next().await;
+                while let Some(ready) = event {
+                    if matches!(ready, ServerMessage::EventsEnded(_)) {
+                        return Ok(());
+                    }
+                    event = events.ready();
+                }
+                panes = self.read(host, outlet).await?;
+            }
+            watched = panes;
+        }
     }
 }

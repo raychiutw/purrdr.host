@@ -115,10 +115,7 @@ pub(crate) fn chats(result: AgentsListResult) -> Vec<Chat> {
                 name: name.unwrap_or_else(|| workspace.clone()),
                 workspace,
                 status: ChatStatus::of(agent.status),
-                conversation: agent.session.as_ref().map(|session| ConversationId {
-                    kind: session.kind.clone(),
-                    value: session.value.clone(),
-                }),
+                conversation: agent.session.as_ref().map(ConversationId::of),
                 last_message: None,
             }
         })
@@ -211,7 +208,7 @@ impl Follow for Watch {
         self.previews.start_over();
         let mut watched = self.read(host, outlet).await?;
         loop {
-            let mut events = subscribe(host, &watched).await?;
+            let mut events = subscribe(host, &EVENTS, &watched).await?;
             // 訂閱成立之前的變化要再讀一次才看得到。
             let mut panes = self.read(host, outlet).await?;
             while panes == watched {
@@ -238,8 +235,8 @@ pub(crate) async fn list(host: &Host) -> Result<AgentsListResult, Error> {
     }
 }
 
-async fn subscribe(host: &Host, panes: &BTreeSet<String>) -> Result<Stream, Error> {
-    let everywhere = EVENTS.iter().map(|event| EventSubscription {
+pub(crate) async fn subscribe(host: &Host, events: &[&str], panes: &BTreeSet<String>) -> Result<Stream, Error> {
+    let everywhere = events.iter().map(|event| EventSubscription {
         event: (*event).to_owned(),
         pane_id: None,
     });

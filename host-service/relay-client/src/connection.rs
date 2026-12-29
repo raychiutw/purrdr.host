@@ -30,7 +30,7 @@ use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
-use crate::workspaces::{self, PaneId, Workspace, WorkspaceId};
+use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
 use crate::worktrees::{self, GitProject, WorktreeError};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
@@ -134,6 +134,11 @@ impl Connection {
     /// 主機上現在的 Workspace,連同它們的 Tab 與 Pane,包含沒有 Agent 的。
     pub async fn workspaces(&self) -> Result<Vec<Workspace>, Error> {
         workspaces::list(&self.host).await
+    }
+
+    /// 持續跟著 [`Connection::workspaces`],包含版面與 Agent 的狀態;斷線接回或重新連上後補上最新的。
+    pub fn watch_workspaces(&self) -> WorkspaceUpdates {
+        WorkspaceUpdates::start(self.host.clone())
     }
 
     /// 主機上可以用來開新聊天的 Agent。
@@ -878,6 +883,17 @@ mod tests {
         let chosen = launch.with_options(Some(&model), None).unwrap();
 
         assert!(matches!(connection.start_agent(&chosen).await, Err(Error::HostTooOld)));
+
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspaces_are_not_followed_on_a_host_that_cannot() {
+        let (_relay, connection, mut host) = connected_to("0.16.9").await;
+        let mut updates = connection.watch_workspaces();
+
+        assert_eq!(updates.next().await, Some(Err(Error::HostTooOld)));
+        assert!(timeout(Duration::from_secs(20), updates.next()).await.is_err(), "同一個原因只說一次");
 
         nothing_was_sent(&connection, &mut host).await;
     }

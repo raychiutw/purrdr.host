@@ -19,6 +19,7 @@ mod host_program;
 mod https;
 mod https_pairing;
 mod launch_options;
+mod layouts;
 mod message;
 mod new_chat;
 mod pairing;
@@ -56,6 +57,7 @@ pub use error::Error;
 pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
 pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions};
+pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
 pub use message::{FileAction, Message, Part, Role};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
 pub use pairing::{Pairing, Stage};
@@ -72,7 +74,7 @@ pub use status::{ConnectionStatus, ConnectionStatuses};
 pub use stop::{StopOutcome, StopReport};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 pub use this_computer::{HostInstallation, ThisComputer};
-pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId};
+pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};
 pub use worktrees::{GitProject, WorktreeError};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。
