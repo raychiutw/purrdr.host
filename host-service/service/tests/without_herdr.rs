@@ -342,14 +342,17 @@ refused_folders! {
     a_link_to_the_home_folder_is_refused: LinkToHome;
 }
 
+#[cfg(unix)]
 const DEVICE: &str = "6f1c2a9e-iphone";
 
+#[cfg(unix)]
 fn push_install() -> Value {
     json!({"type": "push.install", "request_id": "install", "device_id": DEVICE,
            "pairing": {"endpoint": "https://push.example.com/v1/push",
                        "key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}})
 }
 
+#[cfg(unix)]
 async fn push_is_turned_on_queried_and_turned_off(scenario: Scenario) {
     let mut host = Host::start(scenario).await;
     let pairing = host.home.path().join(".purrdr").join(format!("push-{DEVICE}")).join("pairing");
@@ -371,6 +374,7 @@ async fn push_is_turned_on_queried_and_turned_off(scenario: Scenario) {
     assert!(!pairing.exists());
 }
 
+#[cfg(unix)]
 async fn enabling_agents_writes_herdr_settings_only_with_herdr(scenario: Scenario) {
     let mut host = Host::start(scenario).await;
     for folder in [".claude", ".codex"] {
