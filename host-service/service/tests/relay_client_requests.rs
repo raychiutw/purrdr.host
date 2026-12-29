@@ -445,6 +445,8 @@ async fn an_approval_read_from_the_screen_says_whether_it_is_everything(way: Way
         let shown = approval.on_screen.as_ref().unwrap();
         let details = &case["expected"]["screen_details"];
         assert_eq!(shown.question.as_deref(), details["question"].as_str(), "{name}");
+        assert_eq!(shown.summary.as_deref(), details["summary"].as_str(), "{name}");
+        assert_eq!(shown.note.as_deref(), details["note"].as_str(), "{name}");
         assert_eq!(shown.content.join("\n"), details["content"].as_str().unwrap_or_default(), "{name}");
     }
 }

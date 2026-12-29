@@ -329,12 +329,14 @@ fn approval(wire: PermissionContent, source: Option<AgentRequestSource>, judges_
     let has_no_input = wire.preview.as_ref().is_some_and(|preview| preview.state == StructuredReadingState::None);
     let is_from_screen = source == Some(AgentRequestSource::Screen);
     let completeness = completeness(wire.completeness, judges_completeness);
-    let on_screen = is_from_screen
-        .then(|| match wire.screen_details {
-            Some(details) => Some(Box::new(on_screen(details, completeness))),
-            None => serde_json::from_str(&wire.tool_input_json).ok(),
-        })
-        .flatten();
+    let from_input: Option<OnScreen> = is_from_screen.then(|| serde_json::from_str(&wire.tool_input_json).ok()).flatten();
+    let on_screen = match wire.screen_details {
+        Some(details) => {
+            let is_cut = completeness == Completeness::PartlyOffscreen || from_input.is_some_and(|input| input.is_cut);
+            Some(on_screen(details, is_cut))
+        }
+        None => from_input,
+    };
     let preview = wire.preview.and_then(|preview| {
         Some(Preview {
             kind: match preview.kind? {
@@ -369,7 +371,7 @@ fn approval(wire: PermissionContent, source: Option<AgentRequestSource>, judges_
         tool: wire.tool_name,
         preview,
         has_no_input,
-        on_screen,
+        on_screen: on_screen.map(Box::new),
         completeness,
         options: options.collect(),
     }
@@ -387,7 +389,7 @@ fn completeness(says: Option<ApprovalCompleteness>, judges_completeness: bool) -
     }
 }
 
-fn on_screen(details: ApprovalScreenDetails, completeness: Completeness) -> OnScreen {
+fn on_screen(details: ApprovalScreenDetails, is_cut: bool) -> OnScreen {
     OnScreen {
         question: details.question,
         summary: details.summary,
@@ -396,7 +398,7 @@ fn on_screen(details: ApprovalScreenDetails, completeness: Completeness) -> OnSc
             .map(|content| content.split('\n').map(str::to_owned).collect())
             .unwrap_or_default(),
         note: details.note,
-        is_cut: completeness == Completeness::PartlyOffscreen,
+        is_cut,
     }
 }
 
@@ -618,6 +620,22 @@ mod tests {
             );
             assert_eq!(shown.is_cut, is_from_screen && expected == Completeness::PartlyOffscreen, "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn what_the_screen_showed_is_kept_whatever_the_host_calls_its_source() {
+        let mut permission = json!({
+            "tool_name": "Bash",
+            "tool_input_json": r#"{"details_offscreen": true}"#,
+            "options": [],
+            "completeness": "complete",
+            "screen_details": {"content": "rm -rf build"},
+        });
+        let shown = judged(&permission, "from_a_newer_host", true).on_screen.expect("畫面上的內容");
+        assert_eq!(shown.content, ["rm -rf build"]);
+
+        permission["completeness"] = json!("from_a_newer_host");
+        assert!(judged(&permission, "screen", true).on_screen.expect("畫面上的內容").is_cut);
     }
 
     #[test]
