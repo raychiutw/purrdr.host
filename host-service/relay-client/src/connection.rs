@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use purrdr_protocol::{ClientMessage, DeviceRevokeSelf, ServerMessage};
+use purrdr_protocol::{ClientMessage, DeviceRevokeSelf, ServerMessage, ShellDetach};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -20,6 +20,7 @@ use crate::changes::{self, Changes, Diffs, FileDiff};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
+use crate::credentials::ConnectionMethod;
 use crate::devices::{self, PairedDevice};
 use crate::error::Error;
 use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents};
@@ -38,6 +39,7 @@ use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests}
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::sessions::{self, PastSessions};
+use crate::shells::{self, OpenedShell, Shell, ShellId};
 use crate::slash_commands::{self, SlashCommands};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::status_bar::{self, StatusBar};
@@ -103,6 +105,7 @@ impl Connection {
             told,
             waiting: BTreeMap::new(),
             streams: BTreeMap::new(),
+            shells: BTreeMap::new(),
             trouble: host.trouble.clone(),
             heard: host.heard.clone(),
             greeting: host.greeting.clone(),
@@ -565,6 +568,39 @@ impl Connection {
         text_files::create(&self.host, path, text).await
     }
 
+    /// 開一個登入 Shell:主機使用者自己的 Shell,由主機持有。放掉 [`OpenedShell::terminal`] 是離開,Shell 繼續跑,之後用 [`Connection::attach_shell`] 接回;[`Connection::close_shell`] 才是結束它。
+    /// 一台裝置同時最多三個,滿了是 [`Error::ShellLimit`]。經中繼不能用登入 Shell,是 [`Error::NotThroughRelay`]。不自動重送:[`Error::OutcomeUnknown`] 時看 [`Connection::shells`]。
+    pub async fn open_shell(&self, size: TerminalSize) -> Result<OpenedShell, Error> {
+        self.not_through_relay()?;
+        shells::open(&self.host, size).await
+    }
+
+    /// 接回這台裝置開著的登入 Shell,先補上歷史與畫面。這條連線已經接著它時,原來的終端機以 [`crate::TerminalEnd::Interrupted`] 結束。
+    /// 已經結束的是 [`Error::ShellGone`]。
+    pub async fn attach_shell(&self, id: &ShellId, size: TerminalSize) -> Result<Terminal, Error> {
+        self.not_through_relay()?;
+        shells::attach(&self.host, id, size).await
+    }
+
+    /// 這台裝置開著的登入 Shell,包括已經離開的;別台裝置開的不在裡面。
+    pub async fn shells(&self) -> Result<Vec<Shell>, Error> {
+        self.not_through_relay()?;
+        shells::list(&self.host).await
+    }
+
+    /// 結束一個登入 Shell 與它裡面的程式,不必接在上面;已經結束的也算成功。
+    pub async fn close_shell(&self, id: &ShellId) -> Result<(), Error> {
+        self.not_through_relay()?;
+        shells::end(&self.host, id).await
+    }
+
+    fn not_through_relay(&self) -> Result<(), Error> {
+        match self.route.credentials.method() {
+            ConnectionMethod::Relay => Err(Error::NotThroughRelay),
+            _ => Ok(()),
+        }
+    }
+
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
     /// 回錯誤時裝置可能還在主機上。連線已經放棄時另開一條來做。有時間上限。
     pub async fn revoke(self) -> Result<(), Error> {
@@ -638,6 +674,7 @@ struct Envelope {
     kind: String,
     request_id: Option<String>,
     stream_id: Option<String>,
+    shell_id: Option<String>,
 }
 
 struct Waiting {
@@ -655,6 +692,8 @@ struct Exchange {
     told: mpsc::Receiver<Tell>,
     waiting: BTreeMap<u64, Waiting>,
     streams: BTreeMap<u64, Subscription>,
+    /// 每個登入 Shell 最近一次接上的訂閱;它的推送只帶 Shell 的識別碼。
+    shells: BTreeMap<String, u64>,
     trouble: Trouble,
     heard: Arc<AtomicU64>,
     greeting: Greeting,
@@ -732,9 +771,9 @@ impl Exchange {
                         self.heard.fetch_add(1, Ordering::Relaxed);
                     }
                     if let Some(text) = link.handle(event).await?
-                        && let Some(fallen_behind) = self.answer(text)
+                        && let Some(unwanted) = self.answer(text)
                     {
-                        self.leave(fallen_behind, link).await?;
+                        self.leave(unwanted, link).await?;
                     }
                 },
             }
@@ -767,6 +806,7 @@ impl Exchange {
     /// 主機不記得之前的 session:訂閱都沒了;請求重新送,只有送過而不可重送的不知道做了沒有,以錯誤結束。
     fn start_over(&mut self) {
         self.streams.clear();
+        self.shells.clear();
         for (id, mut waiting) in std::mem::take(&mut self.waiting) {
             if waiting.sent && waiting.request.effect == Effect::Once {
                 let _ = waiting.request.reply.send(Err(Error::OutcomeUnknown));
@@ -793,16 +833,36 @@ impl Exchange {
         Ok(())
     }
 
-    /// 不要這個訂閱了:送完給它的訊息,再請主機停止。
+    /// 不要這個訂閱了:送完給它的訊息,再請主機停止。登入 Shell 的只說是哪個 Shell,又接了一次時不能送,會停掉新的。
     async fn leave(&mut self, id: u64, link: &mut Link) -> Result<(), Loss> {
         self.pass_on(link).await?;
-        match self.streams.remove(&id).and_then(|stream| stream.close) {
-            Some(close) => link.send(close).await,
-            None => Ok(()),
+        let close = self.streams.remove(&id).and_then(|stream| stream.close);
+        match close {
+            Some(close) if self.streams.values().all(|other| other.close.as_ref() != Some(&close)) => link.send(close).await,
+            _ => Ok(()),
         }
     }
 
-    /// 把主機送來的交給等它的人;回來不及處理而要放棄的訂閱。
+    /// 主機只把一個登入 Shell 接給一條連線一次:之前接著的那個訂閱就此結束。剛開的這時才知道識別碼,才能請主機放開。
+    /// 等的人已經放棄時沒有人會放開它,回這個訂閱,馬上離開。
+    fn follow_shell(&mut self, shell: String, id: u64) -> Option<u64> {
+        let detach = ClientMessage::ShellDetach(ShellDetach { shell_id: shell.clone() });
+        let close = serde_json::to_string(&detach).ok();
+        if let Some(before) = self.shells.insert(shell, id)
+            && before != id
+        {
+            self.streams.remove(&before);
+        }
+        if let Some(stream) = self.streams.get_mut(&id) {
+            stream.close = close;
+            return None;
+        }
+        let (pushes, _) = mpsc::channel(1);
+        self.streams.insert(id, Subscription { pushes, close });
+        Some(id)
+    }
+
+    /// 把主機送來的交給等它的人;回來不及處理或沒有人要而該離開的訂閱。
     fn answer(&mut self, text: String) -> Option<u64> {
         let envelope: Envelope = serde_json::from_str(&text).ok()?;
         if envelope.kind == "request.accepted" {
@@ -810,7 +870,12 @@ impl Exchange {
         }
         if let Some(id) = envelope.request_id {
             let id = id.parse().ok()?;
-            if envelope.kind == "pane.terminal.replay.chunk" {
+            if let Some(shell) = envelope.shell_id
+                && let Some(unwanted) = self.follow_shell(shell, id)
+            {
+                return Some(unwanted);
+            }
+            if matches!(envelope.kind.as_str(), "pane.terminal.replay.chunk" | "shell.attach.result") {
                 self.waiting.get_mut(&id)?.parts.push(text);
                 return None;
             }
@@ -822,7 +887,10 @@ impl Exchange {
             let _ = waiting.request.reply.send(Ok(waiting.parts));
             return None;
         }
-        let id = envelope.stream_id?.parse().ok()?;
+        let id = match envelope.shell_id {
+            Some(shell) => *self.shells.get(&shell)?,
+            None => envelope.stream_id?.parse().ok()?,
+        };
         let push = serde_json::from_str(&text).ok()?;
         self.streams.get(&id)?.pushes.try_send(push).err().map(|_| id)
     }
@@ -1633,6 +1701,97 @@ mod tests {
         };
         let (saved, mut host) = tokio::join!(connection.save_text("/a", "y", &version), lost);
         assert_eq!(saved, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shell_says_why_it_ended_and_leaving_it_is_not_ending_it() {
+        let size = crate::TerminalSize { columns: 80, rows: 24 };
+        let id = ShellId("s1".to_owned());
+        let (_relay, connection, mut host) = connected().await;
+        assert_eq!(shells::open(&connection.host, size).await.unwrap_err(), Error::HostTooOld);
+        assert_eq!(shells::attach(&connection.host, &id, size).await.unwrap_err(), Error::HostTooOld);
+        assert_eq!(shells::list(&connection.host).await, Err(Error::HostTooOld));
+        assert_eq!(shells::end(&connection.host, &id).await, Err(Error::HostTooOld));
+        assert_eq!(connection.shells().await, Err(Error::NotThroughRelay));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (mut relay, connection, mut host) = connected_with("0.30.0", &["login_shell"]).await;
+        for (ending, expected) in [
+            (json!({"type": "shell.closed", "reason": "exited", "exit_code": 0}), crate::TerminalEnd::Exited),
+            (json!({"type": "shell.closed", "reason": "closed"}), crate::TerminalEnd::Ended),
+            (json!({"type": "shell.closed", "reason": "idle"}), crate::TerminalEnd::Idle),
+            (json!({"type": "shell.closed", "reason": "device_revoked"}), crate::TerminalEnd::DeviceRevoked),
+            (json!({"type": "shell.closed", "reason": "shutdown"}), crate::TerminalEnd::HostStopped),
+            (json!({"type": "shell.closed", "reason": "from_a_newer_host"}), crate::TerminalEnd::Unknown),
+            (json!({"type": "shell.detached", "reason": "too_slow"}), crate::TerminalEnd::Interrupted),
+        ] {
+            let answering = async {
+                let asked = host.request().await;
+                assert_eq!(asked["type"], "shell.open");
+                host.reply(json!({"type": "shell.open.result", "request_id": asked["request_id"], "shell_id": "s1"}))
+                    .await;
+                let mut ending = ending;
+                ending["shell_id"] = json!("s1");
+                host.reply(ending).await;
+            };
+            let (opened, ()) = tokio::join!(shells::open(&connection.host, size), answering);
+            let mut opened = opened.unwrap();
+            assert_eq!(soon(opened.terminal.next()).await, Some(crate::TerminalEvent::Closed(expected)));
+            drop(opened);
+            assert_eq!(host.request().await, json!({"type": "shell.detach", "shell_id": "s1"}));
+        }
+
+        let detach = json!({"type": "shell.detach", "shell_id": "s1"});
+        let opened_as = |asked: &Value| json!({"type": "shell.open.result", "request_id": asked["request_id"], "shell_id": "s1"});
+        let answering = async {
+            let asked = host.request().await;
+            host.reply(opened_as(&asked)).await;
+        };
+        let (opened, ()) = tokio::join!(shells::open(&connection.host, size), answering);
+        let first = opened.unwrap().terminal;
+        let answering = async {
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "shell.attach");
+            drop(first);
+            sleep(Duration::from_millis(10)).await;
+            host.reply(json!({"type": "shell.attach.result", "request_id": asked["request_id"], "shell_id": "s1"}))
+                .await;
+            host.reply(
+                json!({"type": "pane.terminal.replay.end", "request_id": asked["request_id"], "chunks": 0, "width": 80, "height": 24,
+                              "history_lines": 0, "cursor_row": 0, "cursor_column": 0, "cursor_visible": true, "alt_screen": false,
+                              "mouse_mode": "none", "mouse_encoding": "default", "application_cursor": false,
+                              "application_keypad": false, "bracketed_paste": false, "focus_reporting": false,
+                              "alternate_scroll": false}),
+            )
+            .await;
+        };
+        let (again, ()) = tokio::join!(shells::attach(&connection.host, &id, size), answering);
+        let again = again.unwrap();
+        nothing_was_sent(&connection, &mut host).await;
+        drop(again);
+        assert_eq!(host.request().await, detach);
+
+        let asked = {
+            let mut opening = pin!(shells::open(&connection.host, size));
+            tokio::select! {
+                _ = &mut opening => panic!("還沒有回應"),
+                asked = host.request() => asked,
+            }
+        };
+        sleep(Duration::from_millis(10)).await;
+        host.reply(opened_as(&asked)).await;
+        assert_eq!(host.request().await, detach, "沒有人接著的不能一直佔著");
+
+        let lost = async {
+            assert_eq!(host.request().await["type"], "shell.open");
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.starts_over_at("0.30.0", &["login_shell"]).await;
+            host
+        };
+        let (opened, mut host) = tokio::join!(shells::open(&connection.host, size), lost);
+        assert_eq!(opened.unwrap_err(), Error::OutcomeUnknown);
         nothing_was_sent(&connection, &mut host).await;
     }
 
@@ -2613,7 +2772,10 @@ mod tests {
     impl Host {
         /// 回列表、接受訂閱、再回一次列表;回訂閱的編號。
         async fn shows(&mut self, chats: &[(&str, &str, &str)]) -> Value {
-            let asked = self.request().await;
+            let mut asked = self.request().await;
+            while asked["type"] == "events.unsubscribe" {
+                asked = self.request().await;
+            }
             self.reply(listed(&asked, chats)).await;
             let subscribing = self.request().await;
             assert_eq!(subscribing["type"], "events.subscribe");

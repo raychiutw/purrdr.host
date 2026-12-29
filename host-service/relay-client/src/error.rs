@@ -84,6 +84,12 @@ pub enum Error {
     InvalidAnswer,
     /// 這個終端機已經結束;要重新開啟。
     TerminalClosed,
+    /// 這台裝置開著的登入 Shell 已經到上限;沒有開新的。
+    ShellLimit,
+    /// 這個登入 Shell 已經結束,或不是這台裝置開的。
+    ShellGone,
+    /// 這項功能不能經中繼使用;什麼都沒送。
+    NotThroughRelay,
     /// 名稱是空白、太長或含有不能用的字元;什麼都沒做。
     InvalidName,
     /// 不是主機上的完整路徑;什麼都沒做。
@@ -256,6 +262,8 @@ impl Error {
             (ErrorCode::LaunchOptionsUnsupported, _) => Error::OptionsUnavailable,
             (ErrorCode::ValueNotOffered | ErrorCode::BypassPermissionsDisabled, _) => Error::OptionNotOffered,
             (ErrorCode::AgentActionUnsupported, _) => Error::ActionUnsupported,
+            (ErrorCode::ShellLimitReached, _) => Error::ShellLimit,
+            (ErrorCode::ShellNotFound, _) => Error::ShellGone,
             (ErrorCode::UploadTooLarge, _) => Error::FileTooLarge,
             (ErrorCode::FileChanged, _) => Error::FileChanged,
             (ErrorCode::YouShouldKnowConflict, _) => Error::NotesChanged,
@@ -389,6 +397,9 @@ impl std::fmt::Display for Error {
             Error::NeedsAnswer => "The agent is waiting for an answer, so nothing was sent; answer it first.",
             Error::InvalidAnswer => "The host did not accept this answer; shorten the text, keep it on one line, and answer every question.",
             Error::TerminalClosed => "This terminal has ended; open it again to keep using it.",
+            Error::ShellLimit => "This device already has as many shells open on the host as it allows, so no new one was opened; end one of them first.",
+            Error::ShellGone => "This shell has ended; open a new one.",
+            Error::NotThroughRelay => "This does not work through the relay, so nothing was sent; connect to the host directly over HTTPS or SSH.",
             Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line; names of files and folders cannot contain slashes.",
             Error::InvalidFolder => "This is not a full path on the host, so nothing was done; enter the whole path, starting from the top folder.",
             Error::FolderNotFound => "The host does not have this folder, so nothing was done; check the path or choose another folder.",

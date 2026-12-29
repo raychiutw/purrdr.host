@@ -223,6 +223,16 @@ impl Host {
         open: impl FnOnce(String, String) -> ClientMessage,
         close: impl FnOnce(String, String) -> C,
     ) -> Result<(ServerMessage, Stream), Error> {
+        let (replies, stream) = self.open_in_parts(open, close).await?;
+        Ok((last(replies)?, stream))
+    }
+
+    /// 同 [`Host::open`],給主機分段回應的;前面是各段,最後一則是回應。
+    pub(crate) async fn open_in_parts<C: Into<Option<ClientMessage>>>(
+        &self,
+        open: impl FnOnce(String, String) -> ClientMessage,
+        close: impl FnOnce(String, String) -> C,
+    ) -> Result<(Vec<ServerMessage>, Stream), Error> {
         let id = self.take_id();
         let close: Option<ClientMessage> = close(self.take_id().to_string(), id.to_string()).into();
         let close = close
@@ -237,8 +247,8 @@ impl Host {
         };
         let subscription = Subscription { pushes: sender, close };
         let message = |request_id: String| open(request_id.clone(), request_id);
-        let reply = last(self.exchange(id, REQUEST_TIMEOUT, &Arc::default(), Some(subscription), message).await?)?;
-        Ok((reply, stream))
+        let replies = self.exchange(id, REQUEST_TIMEOUT, &Arc::default(), Some(subscription), message).await?;
+        Ok((replies, stream))
     }
 
     fn take_id(&self) -> u64 {

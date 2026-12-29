@@ -44,6 +44,7 @@ mod resume;
 mod secure_wire;
 mod send;
 mod sessions;
+mod shells;
 mod slash_commands;
 mod ssh;
 mod ssh_command;
@@ -103,6 +104,7 @@ pub use requests::{
 };
 pub use send::{Delivery, OutgoingMessage};
 pub use sessions::{PastSession, PastSessions, SessionId};
+pub use shells::{OpenedShell, Shell, ShellId};
 pub use slash_commands::{CommandSource, SlashCommand, SlashCommands};
 pub use ssh::{SshJoin, SshSettings};
 pub use ssh_destination::SshDestination;

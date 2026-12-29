@@ -102,6 +102,8 @@ pub enum Capability {
     StatusBar,
     /// 在允許的根目錄裡瀏覽與整理檔案。
     FileManagement,
+    /// 主機使用者的登入 Shell;經中繼時不能用。
+    LoginShells,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -162,6 +164,7 @@ impl Capability {
             Capability::HerdrSetup => Sign::Feature("herdr_setup"),
             Capability::StatusBar => Sign::Since(0, 29, 1),
             Capability::FileManagement => Sign::Feature("file_management"),
+            Capability::LoginShells => Sign::Feature("login_shell"),
         }
     }
 }
