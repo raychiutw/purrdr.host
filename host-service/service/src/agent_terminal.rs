@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::body::Bytes;
@@ -23,12 +23,20 @@ const RESET_MODES: &[u8] = b"\x1b[r\x1b[?6l\x1b[?7h\x1b[?1;1000;1002;1003;1004;1
 pub trait AgentTerminals: Send + Sync {
     /// `target.conversation` 是 `None` 時不核對對話。
     /// `size` 是在看的人要的格數(欄、列),只有 `Control` 算數;沒給就不動終端機的尺寸。
-    fn attach(&self, target: ActTarget, access: TerminalAccess, size: Option<(usize, usize)>) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>>;
+    fn attach(&self, target: ActTarget, access: TerminalAccess, viewport: Option<Viewport>) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>>;
 
     /// 把為了在看的人改過的尺寸還原;主機服務結束前呼叫,做完才回來。
     fn restore_sizes(&self) -> BoxFuture<'static, ()> {
         std::future::ready(()).boxed()
     }
+}
+
+/// 開著終端機畫面的 app 要的格數。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Viewport {
+    pub size: (usize, usize),
+    /// 使用者自己打開或按接管(不是自動重接):可以把電腦收回的控制拿回來。
+    pub is_user_opened: bool,
 }
 
 /// app 在終端機畫面上的一次捲動;`column`、`row` 從 0 起算。
@@ -84,6 +92,8 @@ pub struct TerminalScreen {
     /// 在看的人要的格數,依最後要求的先後。
     seats: Mutex<Vec<(u64, (usize, usize))>>,
     next_seat: AtomicU64,
+    /// 接著這個畫面的人數,包括沒要格數的。
+    attached: AtomicUsize,
     wanted: watch::Sender<Option<(usize, usize)>>,
 }
 
@@ -102,6 +112,7 @@ impl Default for TerminalScreen {
             phase: watch::channel(Phase::Opening).0,
             seats: Mutex::default(),
             next_seat: AtomicU64::new(0),
+            attached: AtomicUsize::new(0),
             wanted: watch::channel(None).0,
         }
     }
@@ -150,6 +161,10 @@ impl TerminalScreen {
         seats.extend(size.map(|size| (id, size)));
         let latest = seats.last().map(|(_, size)| *size);
         self.wanted.send_if_modified(|wanted| std::mem::replace(wanted, latest) != latest);
+    }
+
+    pub fn has_seats(&self) -> bool {
+        self.attached.load(Ordering::SeqCst) > 0
     }
 
     pub fn end(&self, end: TerminalEnd) {
@@ -210,6 +225,7 @@ struct Seat {
 
 impl Drop for Seat {
     fn drop(&mut self) {
+        self.screen.attached.fetch_sub(1, Ordering::SeqCst);
         self.screen.seat(self.id, None);
     }
 }
@@ -230,6 +246,7 @@ pub(crate) struct TerminalFrame {
 impl AttachedTerminal {
     pub fn new(screen: Arc<TerminalScreen>, writer: TerminalWriter, access: TerminalAccess) -> Self {
         let id = screen.next_seat.fetch_add(1, Ordering::Relaxed);
+        screen.attached.fetch_add(1, Ordering::SeqCst);
         let seat = Arc::new(Seat { screen: screen.clone(), id });
         AttachedTerminal { screen, writer, access, seat }
     }

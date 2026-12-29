@@ -1,6 +1,6 @@
-use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -8,10 +8,12 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::calls::{CallFailure, Event, OrcaCalls, Subscription};
+use super::fitted::{Debt, Fitted, Report, Settlement, settle};
 use super::terminal_frame::{Opcode, TerminalStreamFrame};
 use crate::agent_source::{ActFailure, ActResult, Outcome};
-use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalEnd, TerminalScreen, TerminalWrite, terminal_writes};
+use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalEnd, TerminalScreen, TerminalWrite, Viewport, terminal_writes};
 use crate::random_key::random_key;
+use crate::service_log::ServiceLog;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const LISTED_TERMINALS: u32 = 10_000;
@@ -40,7 +42,7 @@ impl Terminals {
     pub fn new(state_directory: &Path) -> Self {
         Terminals {
             feeds: Arc::default(),
-            fitted: Fitted::load(state_directory.join(FITTED_FILE)),
+            fitted: Fitted::load(state_directory.join(FITTED_FILE), ServiceLog::under(state_directory)),
             closing: Arc::new(watch::channel(false).0),
         }
     }
@@ -50,54 +52,124 @@ impl Terminals {
         self.closing.closed().await;
     }
 
-    /// 上一次沒還原成(Orca 斷線、主機服務被強制結束)的 Pane,連上後補還原。
+    /// 上一次沒還原成(Orca 斷線、主機服務被強制結束)的 Pane,連上後補還原;沒做成再試一次。
     pub async fn restore_left(&self, calls: &OrcaCalls) {
-        for pane_key in self.fitted.all() {
-            if self.is_watched(&pane_key) {
-                continue;
-            }
-            let Ok(found) = find(calls, |terminal| is_pane(terminal, &pane_key)).await else {
-                continue;
-            };
-            let handle = found.as_ref().and_then(|terminal| terminal["handle"].as_str());
-            let is_restored = match handle {
-                Some(handle) => set_display_mode(calls, handle, "desktop").await && set_display_mode(calls, handle, "auto").await,
-                None => true,
-            };
-            if is_restored {
-                self.fitted.remove(&pane_key);
-            }
+        let _running = self.closing.subscribe();
+        for pane_key in self.fitted.panes() {
+            self.settle_pane(calls, &pane_key).await;
+            self.settle_pane(calls, &pane_key).await;
         }
     }
 
-    fn is_watched(&self, pane_key: &str) -> bool {
-        let feeds = self.feeds.lock().unwrap_or_else(PoisonError::into_inner);
-        feeds.iter().any(|((watched, access), (screen, writer))| {
-            watched == pane_key && *access == TerminalAccess::Control && screen.ended().is_none() && writer.strong_count() > 0
-        })
+    fn feeds(&self) -> MutexGuard<'_, Feeds> {
+        self.feeds.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn attach(&self, calls: &OrcaCalls, pane_key: String, access: TerminalAccess, size: Option<(usize, usize)>) -> AttachedTerminal {
-        let mut feeds = self.feeds.lock().unwrap_or_else(PoisonError::into_inner);
+    fn is_watched(&self, pane_key: &str) -> bool {
+        is_watched(&self.feeds(), pane_key)
+    }
+
+    /// 欠的還原做完了(或不欠了)。有新的手機在看時紀錄留給它;拿著 `feeds` 的鎖,新的訂閱插不進來。
+    fn forget(&self, pane_key: &str) {
+        let feeds = self.feeds();
+        if !is_watched(&feeds, pane_key) {
+            self.fitted.remove(pane_key);
+        }
+    }
+
+    /// 訂閱結束:沒有別的手機在看時,把欠的還原做掉。做不成(或 handle 換了)照 Pane 重新找一次。
+    async fn leave(&self, calls: &OrcaCalls, pane_key: &str, handle: &str, stream: Subscription, end: TerminalEnd) {
+        if self.is_watched(pane_key) {
+            return;
+        }
+        let Some(debt) = self.fitted.debt(pane_key) else { return };
+        if !matches!(end, TerminalEnd::Exited | TerminalEnd::NotFound) && self.execute(calls, pane_key, handle, stream, settle(&debt)).await {
+            return;
+        }
+        self.settle_pane(calls, pane_key).await;
+    }
+
+    /// 沒有訂閱在看的 Pane:先看它現在的樣子再決定。查不到、看不到就留著紀錄。
+    async fn settle_pane(&self, calls: &OrcaCalls, pane_key: &str) {
+        if self.is_watched(pane_key) || self.fitted.debt(pane_key).is_none() {
+            return;
+        }
+        let Ok(found) = find(calls, |terminal| is_pane(terminal, pane_key)).await else {
+            return;
+        };
+        let found = found.filter(|terminal| terminal["connected"] != false);
+        let Some(handle) = found.as_ref().and_then(|terminal| terminal["handle"].as_str()) else {
+            return self.forget(pane_key);
+        };
+        let Some((report, stream)) = look(calls, handle).await else { return };
+        if self.is_watched(pane_key) {
+            return;
+        }
+        self.fitted.update(pane_key, |debt| debt.observe(report));
+        let Some(debt) = self.fitted.debt(pane_key) else { return };
+        self.execute(calls, pane_key, handle, stream, settle(&debt)).await;
+    }
+
+    /// 唯一送 desktop、解除訂閱、改回 auto 的地方。回傳有沒有做完。
+    async fn execute(&self, calls: &OrcaCalls, pane_key: &str, handle: &str, stream: Subscription, settlement: Settlement) -> bool {
+        let is_done = match settlement {
+            Settlement::Nothing => true,
+            // 解除訂閱後才改回 auto,不然 Orca 會照這支手機的尺寸再排一次。
+            Settlement::Unpin => {
+                drop(stream);
+                set_display_mode(calls, handle, "auto").await
+            }
+            Settlement::Restore => {
+                self.fitted.update(pane_key, Debt::pin);
+                let is_restored = set_display_mode(calls, handle, "desktop").await;
+                drop(stream);
+                is_restored && set_display_mode(calls, handle, "auto").await
+            }
+        };
+        if is_done {
+            if settlement != Settlement::Nothing {
+                self.fitted.update(pane_key, Debt::unpin);
+            }
+            self.forget(pane_key);
+        }
+        is_done
+    }
+
+    pub fn attach(&self, calls: &OrcaCalls, pane_key: String, access: TerminalAccess, viewport: Option<Viewport>) -> AttachedTerminal {
+        let mut feeds = self.feeds();
+        let closing = self.closing.subscribe();
+        // 要結束了:新的訂閱不接,接了也來不及還原。
+        if *closing.borrow() {
+            let screen = Arc::new(TerminalScreen::default());
+            screen.end(TerminalEnd::Disconnected);
+            return AttachedTerminal::new(screen, terminal_writes().0, access);
+        }
         feeds.retain(|_, (screen, writer)| screen.ended().is_none() && writer.strong_count() > 0);
         let key = (pane_key, access);
         if let Some((screen, writer)) = feeds.get(&key)
             && let Some(writer) = writer.upgrade()
         {
-            return sized(AttachedTerminal::new(screen.clone(), writer, access), size);
+            return sized(AttachedTerminal::new(screen.clone(), writer, access), viewport);
         }
         let screen = Arc::new(TerminalScreen::default());
         let (writer, writes) = terminal_writes();
         // 先記下格數再開始訂閱,訂閱才帶得到。
-        let terminal = sized(AttachedTerminal::new(screen.clone(), writer.clone(), access), size);
+        let terminal = sized(AttachedTerminal::new(screen.clone(), writer.clone(), access), viewport);
         feeds.insert(key.clone(), (screen.clone(), writer.downgrade()));
-        tokio::spawn(follow(self.clone(), self.closing.subscribe(), calls.clone(), key, screen, writes));
+        let is_user_opened = viewport.is_some_and(|viewport| viewport.is_user_opened);
+        tokio::spawn(follow(self.clone(), closing, calls.clone(), key, screen, writes, is_user_opened));
         terminal
     }
 }
 
-fn sized(terminal: AttachedTerminal, size: Option<(usize, usize)>) -> AttachedTerminal {
-    if let Some((columns, rows)) = size {
+fn is_watched(feeds: &Feeds, pane_key: &str) -> bool {
+    feeds.iter().any(|((watched, access), (screen, writer))| {
+        watched == pane_key && *access == TerminalAccess::Control && screen.ended().is_none() && writer.strong_count() > 0
+    })
+}
+
+fn sized(terminal: AttachedTerminal, viewport: Option<Viewport>) -> AttachedTerminal {
+    if let Some(Viewport { size: (columns, rows), .. }) = viewport {
         terminal.fit(columns, rows);
     }
     terminal
@@ -110,10 +182,11 @@ async fn follow(
     (pane_key, access): (String, TerminalAccess),
     screen: Arc<TerminalScreen>,
     mut writes: mpsc::Receiver<TerminalWrite>,
+    is_user_opened: bool,
 ) {
     let mut wanted = screen.wanted_size();
     let size = wanted.borrow_and_update().map(clamped);
-    let end = match open(&terminals.fitted, &calls, &pane_key, access, size).await {
+    let end = match open(&terminals.fitted, &calls, &pane_key, access, size, is_user_opened).await {
         Ok((handle, client, mut stream)) => {
             let mut fit = Fit {
                 calls: &calls,
@@ -122,11 +195,16 @@ async fn follow(
                 pane_key: &pane_key,
                 fitted: &terminals.fitted,
                 sent: size,
-                is_desktop: false,
+            };
+            // 只有這條(手機的)訂閱看到的尺寸算數:唯讀的訂閱不欠任何東西。
+            let observe = |report| {
+                if access == TerminalAccess::Control {
+                    terminals.fitted.update(&pane_key, |debt| debt.observe(report));
+                }
             };
             let end = tokio::select! {
-                end = show(&mut stream, &screen) => match end {
-                    TerminalEnd::Exited if is_connected(&calls, &handle).await => TerminalEnd::Disconnected,
+                end = show(&mut stream, &screen, observe) => match end {
+                    TerminalEnd::Exited | TerminalEnd::NotFound if is_connected(&calls, &pane_key).await => TerminalEnd::Disconnected,
                     end => end,
                 },
                 () = write_all(&calls, &handle, &client, &screen, &mut writes) => TerminalEnd::Disconnected,
@@ -134,14 +212,8 @@ async fn follow(
                 () = is_closing(&mut closing) => TerminalEnd::Disconnected,
             };
             screen.end(end);
-            if fit.sent.is_some() {
-                let is_gone = matches!(end, TerminalEnd::Exited | TerminalEnd::NotFound);
-                let is_restored = is_gone || fit.restore().await;
-                drop(stream);
-                // 解除訂閱後才改回 auto,不然 Orca 會照這支手機的尺寸再排一次。
-                if is_restored && (is_gone || set_display_mode(&calls, &handle, "auto").await) && !terminals.is_watched(&pane_key) {
-                    terminals.fitted.remove(&pane_key);
-                }
+            if access == TerminalAccess::Control {
+                terminals.leave(&calls, &pane_key, &handle, stream, end).await;
             }
             end
         }
@@ -165,10 +237,8 @@ struct Fit<'a> {
     client: &'a str,
     pane_key: &'a str,
     fitted: &'a Fitted,
-    /// 最後送給 Orca 的格數;`None` 是沒改過尺寸。
+    /// 最後送給 Orca 的格數。
     sent: Option<(usize, usize)>,
-    /// 已經叫 Orca 換回電腦尺寸(顯示模式停在 desktop)。
-    is_desktop: bool,
 }
 
 impl Fit<'_> {
@@ -178,9 +248,8 @@ impl Fit<'_> {
                 let size = wanted.borrow_and_update().map(clamped);
                 match size {
                     Some(size) => self.resize(size).await,
-                    None if self.sent.is_some() => {
-                        self.restore().await;
-                    }
+                    // 全部離開時留給 `leave`;還有人(不帶格數)在用才在這裡換回電腦尺寸。
+                    None if screen.has_seats() => self.restore().await,
                     None => {}
                 }
             }
@@ -188,29 +257,39 @@ impl Fit<'_> {
         std::future::pending().await
     }
 
+    fn is_pinned(&self) -> bool {
+        self.fitted.debt(self.pane_key).is_some_and(|debt| debt.is_pinned())
+    }
+
     /// 不帶 `claim`:電腦收回控制後 Orca 不會套用。
     async fn resize(&mut self, size: (usize, usize)) {
-        if self.sent == Some(size) && !self.is_desktop {
+        let is_pinned = self.is_pinned();
+        if self.sent == Some(size) && !is_pinned {
             return;
         }
-        self.fitted.add(self.pane_key);
+        // 先記下再送,送到一半被取消也補得回來。
+        self.fitted.change(self.pane_key, |debt| debt.ask(size));
         self.sent = Some(size);
-        if self.is_desktop && set_display_mode(self.calls, self.handle, "auto").await {
-            self.is_desktop = false;
+        if is_pinned && set_display_mode(self.calls, self.handle, "auto").await {
+            self.fitted.update(self.pane_key, Debt::unpin);
         }
         let params = json!({
             "terminal": self.handle,
             "client": { "id": self.client, "type": "mobile" },
             "viewport": { "cols": size.0, "rows": size.1 },
         });
-        let _ = self.calls.call("terminal.updateViewport", params).await;
+        if let Ok(reply) = self.calls.call("terminal.updateViewport", params).await
+            && reply["applied"] == false
+        {
+            self.fitted.update(self.pane_key, |debt| debt.refused(size));
+        }
     }
 
-    async fn restore(&mut self) -> bool {
-        if !self.is_desktop {
-            self.is_desktop = set_display_mode(self.calls, self.handle, "desktop").await;
+    async fn restore(&mut self) {
+        if self.fitted.debt(self.pane_key).is_some_and(|debt| settle(&debt) == Settlement::Restore) {
+            self.fitted.update(self.pane_key, Debt::pin);
+            set_display_mode(self.calls, self.handle, "desktop").await;
         }
-        self.is_desktop
     }
 }
 
@@ -220,46 +299,6 @@ async fn set_display_mode(calls: &OrcaCalls, handle: &str, mode: &str) -> bool {
 
 fn clamped((columns, rows): (usize, usize)) -> (usize, usize) {
     (columns.clamp(COLUMNS.0, COLUMNS.1), rows.clamp(ROWS.0, ROWS.1))
-}
-
-/// 排成手機尺寸、還沒還原的 Pane;寫進檔案,主機服務重啟後才補得回來。
-#[derive(Clone)]
-struct Fitted {
-    path: PathBuf,
-    panes: Arc<Mutex<BTreeSet<String>>>,
-}
-
-impl Fitted {
-    fn load(path: PathBuf) -> Self {
-        let panes = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        Fitted {
-            path,
-            panes: Arc::new(Mutex::new(panes)),
-        }
-    }
-
-    fn all(&self) -> Vec<String> {
-        self.panes.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned().collect()
-    }
-
-    fn add(&self, pane_key: &str) {
-        self.change(|panes| panes.insert(pane_key.to_owned()));
-    }
-
-    fn remove(&self, pane_key: &str) {
-        self.change(|panes| panes.remove(pane_key));
-    }
-
-    fn change(&self, change: impl FnOnce(&mut BTreeSet<String>) -> bool) {
-        let mut panes = self.panes.lock().unwrap_or_else(PoisonError::into_inner);
-        if change(&mut panes) {
-            let contents = json!(*panes).to_string();
-            let _ = crate::atomic_file::write_atomically(&self.path, contents.as_bytes());
-        }
-    }
 }
 
 fn is_pane(terminal: &Value, pane_key: &str) -> bool {
@@ -273,6 +312,7 @@ async fn open(
     pane_key: &str,
     access: TerminalAccess,
     size: Option<(usize, usize)>,
+    is_user_opened: bool,
 ) -> Result<(String, String, Subscription), TerminalEnd> {
     // 結束的終端機訂閱要等十秒 Orca 才回,清單上看得出來就不訂。
     let handle = find(calls, |terminal| is_pane(terminal, pane_key))
@@ -281,27 +321,70 @@ async fn open(
         .filter(|terminal| terminal["connected"] != false)
         .and_then(|terminal| terminal["handle"].as_str().map(str::to_owned))
         .ok_or(TerminalEnd::NotFound)?;
-    let client = format!("purrdr-{}", random_key().ok_or(TerminalEnd::Disconnected)?);
+    let client = client_id().ok_or(TerminalEnd::Disconnected)?;
     let kind = match access {
         TerminalAccess::View => "desktop",
         TerminalAccess::Control => "mobile",
     };
-    let mut params = json!({
-        "terminal": handle,
-        "client": { "id": client, "type": kind },
-        "capabilities": { "terminalBinaryStream": 1 },
-    });
+    let mut params = json!({ "type": kind });
     if let Some((columns, rows)) = size {
-        fitted.add(pane_key);
-        params["viewport"] = json!({ "cols": columns, "rows": rows });
-        // 使用者在手機上打開:解除電腦先前收回控制的狀態。
-        params["intent"] = json!("user");
+        fitted.change(pane_key, |debt| debt.ask((columns, rows)));
+        params = json!({ "type": kind, "viewport": { "cols": columns, "rows": rows } });
+        // 使用者自己打開(或按接管)才解除電腦先前收回控制的狀態;自動重接不搶。
+        if is_user_opened {
+            params["intent"] = json!("user");
+        }
     }
-    let subscription_id = format!("{handle}:{client}");
-    let stream = calls.subscribe("terminal.subscribe", params, |request_id| {
-        Some(("terminal.unsubscribe", json!({ "subscriptionId": subscription_id, "requestId": request_id })))
-    });
+    let stream = subscribe(calls, &handle, &client, params);
     Ok((handle, client, stream))
+}
+
+fn client_id() -> Option<String> {
+    Some(format!("purrdr-{}", random_key()?))
+}
+
+/// `options` 是 `client.type` 加上要的尺寸。
+fn subscribe(calls: &OrcaCalls, handle: &str, client: &str, mut options: Value) -> Subscription {
+    let kind = options["type"].take();
+    options.as_object_mut().map(|options| options.remove("type"));
+    options["terminal"] = json!(handle);
+    options["client"] = json!({ "id": client, "type": kind });
+    options["capabilities"] = json!({ "terminalBinaryStream": 1 });
+    let subscription_id = format!("{handle}:{client}");
+    calls.subscribe("terminal.subscribe", options, |request_id| {
+        Some(("terminal.unsubscribe", json!({ "subscriptionId": subscription_id, "requestId": request_id })))
+    })
+}
+
+/// 只看一眼終端機現在的樣子,不帶尺寸、不影響它。
+async fn look(calls: &OrcaCalls, handle: &str) -> Option<(Report, Subscription)> {
+    let mut stream = subscribe(calls, handle, &client_id()?, json!({ "type": "desktop" }));
+    let report = tokio::time::timeout(OPEN_TIMEOUT, async {
+        loop {
+            match stream.next_event().await {
+                Event::Reply(Ok(reply)) if reply["type"] == "end" => return None,
+                Event::Reply(Ok(_)) => {}
+                Event::Reply(Err(_)) => return None,
+                Event::Binary(bytes) => {
+                    let frame = TerminalStreamFrame::read(bytes);
+                    if let Some(frame) = frame.filter(|frame| matches!(frame.opcode, Opcode::SnapshotStart | Opcode::Resized)) {
+                        return report(&frame.payload);
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .ok()??;
+    Some((report, stream))
+}
+
+fn report(payload: &[u8]) -> Option<Report> {
+    let meta: Value = serde_json::from_slice(payload).ok()?;
+    Some(Report {
+        is_desktop: meta["displayMode"] == "desktop",
+        size: size(&meta)?,
+    })
 }
 
 async fn find(calls: &OrcaCalls, is_wanted: impl Fn(&Value) -> bool) -> Result<Option<Value>, CallFailure> {
@@ -311,17 +394,23 @@ async fn find(calls: &OrcaCalls, is_wanted: impl Fn(&Value) -> bool) -> Result<O
         Value::Array(terminals) => terminals,
         _ => return Err(CallFailure::NoAnswer),
     };
-    Ok(terminals.into_iter().find(is_wanted))
+    let is_partial = list["truncated"] == true;
+    match terminals.into_iter().find(is_wanted) {
+        // 清單不全時找不到不代表沒有。
+        None if is_partial => Err(CallFailure::NoAnswer),
+        found => Ok(found),
+    }
 }
 
-async fn is_connected(calls: &OrcaCalls, handle: &str) -> bool {
+/// Pane 還有沒有連著的終端機(handle 換了也算)。
+async fn is_connected(calls: &OrcaCalls, pane_key: &str) -> bool {
     !matches!(
-        find(calls, |terminal| terminal["handle"] == handle && terminal["connected"] == true).await,
+        find(calls, |terminal| is_pane(terminal, pane_key) && terminal["connected"] == true).await,
         Ok(None)
     )
 }
 
-async fn show(stream: &mut Subscription, screen: &TerminalScreen) -> TerminalEnd {
+async fn show(stream: &mut Subscription, screen: &TerminalScreen, observe: impl Fn(Report)) -> TerminalEnd {
     let mut snapshot: Option<Snapshot> = None;
     loop {
         let event = if screen.is_open() {
@@ -345,7 +434,12 @@ async fn show(stream: &mut Subscription, screen: &TerminalScreen) -> TerminalEnd
         };
         match frame.opcode {
             Opcode::Output => screen.output(frame.payload),
-            Opcode::SnapshotStart => snapshot = Snapshot::start(&frame.payload),
+            Opcode::SnapshotStart => {
+                if let Some(report) = report(&frame.payload) {
+                    observe(report);
+                }
+                snapshot = Snapshot::start(&frame.payload);
+            }
             Opcode::SnapshotChunk => {
                 if let Some(snapshot) = &mut snapshot {
                     if snapshot.content.len() + frame.payload.len() > MAXIMUM_SNAPSHOT_BYTES {
@@ -367,8 +461,9 @@ async fn show(stream: &mut Subscription, screen: &TerminalScreen) -> TerminalEnd
                 }
             }
             Opcode::Resized => {
-                if let Some((columns, rows)) = serde_json::from_slice(&frame.payload).ok().as_ref().and_then(size) {
-                    screen.resize(columns, rows);
+                if let Some(report) = report(&frame.payload) {
+                    observe(report);
+                    screen.resize(report.size.0, report.size.1);
                 }
             }
         }

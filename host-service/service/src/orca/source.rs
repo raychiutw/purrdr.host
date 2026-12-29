@@ -28,7 +28,7 @@ use crate::agent_source::{
     AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure,
     SourceRequest, SourceSession, Unavailable,
 };
-use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, Viewport};
 use crate::protocol::{AdeState, AgentCapability, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
@@ -586,7 +586,7 @@ impl AgentTerminals for OrcaSource {
         async move { terminals.restore_all().await }.boxed()
     }
 
-    fn attach(&self, target: ActTarget, access: TerminalAccess, size: Option<(usize, usize)>) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>> {
+    fn attach(&self, target: ActTarget, access: TerminalAccess, viewport: Option<Viewport>) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>> {
         let source = self.clone();
         async move {
             let (calls, features) = match &source.state().current {
@@ -603,7 +603,7 @@ impl AgentTerminals for OrcaSource {
                 return Err(ActFailure::Unsupported);
             }
             let pane_key = chats.pane_key(&session.key).ok_or(ActFailure::Changed)?;
-            Ok(source.terminals.attach(&calls, pane_key.to_owned(), access, size))
+            Ok(source.terminals.attach(&calls, pane_key.to_owned(), access, viewport))
         }
         .boxed()
     }

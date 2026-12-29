@@ -16,7 +16,7 @@ use crate::agent_source::{
     ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SourceChange, SourceFailure,
     SourceSession, Unavailable,
 };
-use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput};
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, Viewport};
 use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
@@ -498,7 +498,7 @@ impl ConnectionSessions {
         pane_id: &str,
         expected_session: Option<&str>,
         access: TerminalAccess,
-        size: Option<(usize, usize)>,
+        viewport: Option<Viewport>,
     ) -> Result<AttachedTerminal, ActFailure> {
         let (source, mut target) = self.sessions.current(pane_id, expected_session)?;
         self.sessions.check(source, &target, &[AgentCapability::Terminal])?;
@@ -506,7 +506,7 @@ impl ConnectionSessions {
             target.conversation = None;
         }
         let terminals = self.sessions.others[source].source.terminals().ok_or(ActFailure::Unsupported)?;
-        tokio::time::timeout(ACT_TIMEOUT, terminals.attach(target, access, size))
+        tokio::time::timeout(ACT_TIMEOUT, terminals.attach(target, access, viewport))
             .await
             .unwrap_or(Err(ActFailure::Unavailable))
     }

@@ -24,7 +24,7 @@ use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_
 use crate::agent_requests::AnswerFailure;
 use crate::agent_sessions::{AGENT_SOURCES_CHANGED, Actual, AnswerRefusal, ConnectionSessions, request_key};
 use crate::agent_source::{ActFailure, Action, Outcome};
-use crate::agent_terminal::{TerminalAccess, TerminalInput, TerminalScroll};
+use crate::agent_terminal::{TerminalAccess, TerminalInput, TerminalScroll, Viewport};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -1904,7 +1904,10 @@ impl TerminalLane {
                 request.target.clone(),
                 request_id.clone(),
                 terminal_access(observe),
-                (cells(request.columns), cells(request.rows)),
+                Viewport {
+                    size: (cells(request.columns), cells(request.rows)),
+                    is_user_opened: request.takeover == Some(true) || request.user_opened == Some(true),
+                },
                 self.terminal_frames.clone(),
             ))
         } else {

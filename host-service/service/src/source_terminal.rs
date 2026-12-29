@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent_sessions::ConnectionSessions;
 use crate::agent_source::{ActFailure, Outcome};
-use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalEnd, TerminalFrames, TerminalInput, TerminalScroll};
+use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalEnd, TerminalFrames, TerminalInput, TerminalScroll, Viewport};
 use crate::protocol::{PaneTerminalCloseCode, PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, ServerMessage};
 
 const WAITING_INPUTS: usize = 64;
@@ -21,7 +21,7 @@ const NOT_TEXT: &str = "input is not valid UTF-8 text";
 pub(crate) struct SourceTerminal {
     /// `None` 是輸入來得太快,已停止收。
     inputs: Option<mpsc::Sender<Gesture>>,
-    size: watch::Sender<(usize, usize)>,
+    viewport: watch::Sender<Viewport>,
     task: JoinHandle<()>,
 }
 
@@ -36,18 +36,18 @@ impl SourceTerminal {
         pane_id: String,
         stream_id: String,
         access: TerminalAccess,
-        size: (usize, usize),
+        viewport: Viewport,
         outgoing: mpsc::Sender<ServerMessage>,
     ) -> Self {
         let (inputs, waiting) = mpsc::channel(WAITING_INPUTS);
-        let (size, sizes) = watch::channel(size);
+        let (viewport, viewports) = watch::channel(viewport);
         let task = tokio::spawn(async move {
-            let closing = run(&sessions, &pane_id, &stream_id, access, sizes, waiting, &outgoing).await;
+            let closing = run(&sessions, &pane_id, &stream_id, access, viewports, waiting, &outgoing).await;
             let _ = outgoing.send(ServerMessage::PaneTerminalClosed(closing.message(stream_id))).await;
         });
         SourceTerminal {
             inputs: Some(inputs),
-            size,
+            viewport,
             task,
         }
     }
@@ -59,7 +59,7 @@ impl SourceTerminal {
     }
 
     pub(crate) fn resize(&self, columns: usize, rows: usize) {
-        self.size.send_replace((columns, rows));
+        self.viewport.send_modify(|viewport| viewport.size = (columns, rows));
     }
 
     /// 捲動趕不上時丟掉這一次,不像打字那樣結束串流。
@@ -115,12 +115,12 @@ async fn run(
     pane_id: &str,
     stream_id: &str,
     access: TerminalAccess,
-    mut sizes: watch::Receiver<(usize, usize)>,
+    mut viewports: watch::Receiver<Viewport>,
     inputs: mpsc::Receiver<Gesture>,
     outgoing: &mpsc::Sender<ServerMessage>,
 ) -> Closing {
-    let size = *sizes.borrow_and_update();
-    let terminal = match sessions.attach_terminal(pane_id, None, access, Some(size)).await {
+    let viewport = *viewports.borrow_and_update();
+    let terminal = match sessions.attach_terminal(pane_id, None, access, Some(viewport)).await {
         Ok(terminal) => terminal,
         Err(failure) => return Closing::Refused(failure),
     };
@@ -129,7 +129,7 @@ async fn run(
         biased;
         end = &mut showing => Closing::Ended(end),
         end = unlisted(sessions, pane_id) => Closing::Ended(end),
-        () = fit_all(&terminal, sizes) => Closing::Ended(TerminalEnd::Disconnected),
+        () = fit_all(&terminal, viewports) => Closing::Ended(TerminalEnd::Disconnected),
         why = type_all(&terminal, inputs) => match tokio::time::timeout(END_GRACE, showing).await {
             Ok(end) => Closing::Ended(end),
             Err(_) => Closing::Input(why),
@@ -173,9 +173,9 @@ async fn unlisted(sessions: &ConnectionSessions, pane_id: &str) -> TerminalEnd {
     }
 }
 
-async fn fit_all(terminal: &AttachedTerminal, mut sizes: watch::Receiver<(usize, usize)>) {
-    while sizes.changed().await.is_ok() {
-        let (columns, rows) = *sizes.borrow_and_update();
+async fn fit_all(terminal: &AttachedTerminal, mut viewports: watch::Receiver<Viewport>) {
+    while viewports.changed().await.is_ok() {
+        let (columns, rows) = viewports.borrow_and_update().size;
         terminal.fit(columns, rows);
     }
     std::future::pending().await

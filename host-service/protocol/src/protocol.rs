@@ -988,7 +988,7 @@ pub struct PaneSendKeysResult {
     pub outcome: Option<AgentActionOutcome>,
 }
 
-/// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。其他 Agent 來源的終端機(capabilities 有 terminal,#452)以清單上的 pane_id 當 target:先回 open.result 再接上,接不上時送 pane.terminal.closed;columns 與 rows 不會改變來源的終端機尺寸,takeover 忽略。
+/// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。其他 Agent 來源的終端機(capabilities 有 terminal,#452)以清單上的 pane_id 當 target:先回 open.result 再接上,接不上時送 pane.terminal.closed;宣告 agent_terminal_fit 的主機會把來源的終端機排成 columns 與 rows(唯讀裝置不改),離開後還原;電腦收回控制後,只有 takeover 或 user_opened 是 true 才排回手機尺寸。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTerminalOpen {
     pub request_id: String,
@@ -999,6 +999,9 @@ pub struct PaneTerminalOpen {
     /// 接管別人正在操作的 Pane(唯讀裝置忽略)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub takeover: Option<bool>,
+    /// 使用者自己打開終端機畫面(只用於其他 Agent 來源的終端機);app 自動重接時不帶。電腦收回控制後,只有它或 takeover 是 true 才把終端機排回手機尺寸。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_opened: Option<bool>,
 }
 
 /// Pane 終端機已開啟;畫面更新接著以 pane.terminal.frame 送出，結束時送 pane.terminal.closed。

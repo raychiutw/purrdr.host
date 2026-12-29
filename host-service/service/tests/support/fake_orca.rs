@@ -788,6 +788,12 @@ struct Shared {
     dials: Mutex<Vec<Instant>>,
     received: Mutex<Vec<Value>>,
     revoked: tokio::sync::Notify,
+    /// 這個方法只拒絕一次。
+    refused_once: Mutex<Option<&'static str>>,
+    /// 這個方法的回覆先扣著(效果照常發生),`release` 之後才送出。
+    held_method: Mutex<Option<&'static str>>,
+    released: tokio::sync::watch::Sender<()>,
+    truncates_terminal_list: Mutex<bool>,
 }
 
 pub struct FakeOrca {
@@ -809,6 +815,10 @@ impl FakeOrca {
                 behavior: Mutex::new(Behavior::Normal),
                 status: Mutex::new(recorded_status()),
                 paired: Mutex::new(true),
+                refused_once: Mutex::new(None),
+                held_method: Mutex::new(None),
+                released: tokio::sync::watch::channel(()).0,
+                truncates_terminal_list: Mutex::new(false),
                 dials: Mutex::default(),
                 received: Mutex::default(),
                 revoked: tokio::sync::Notify::new(),
@@ -1226,6 +1236,24 @@ impl FakeOrca {
         *self.shared.refused_method.lock().unwrap() = Some((method, code));
     }
 
+    pub fn refuse_once(&self, method: &'static str) {
+        *self.shared.refused_once.lock().unwrap() = Some(method);
+    }
+
+    pub fn hold_replies(&self, method: &'static str) {
+        *self.shared.held_method.lock().unwrap() = Some(method);
+    }
+
+    pub fn release_replies(&self) {
+        *self.shared.held_method.lock().unwrap() = None;
+        self.shared.released.send_replace(());
+    }
+
+    /// `terminal.list` 只回一部分(`truncated`)。
+    pub fn truncate_terminal_list(&self, is_truncated: bool) {
+        *self.shared.truncates_terminal_list.lock().unwrap() = is_truncated;
+    }
+
     pub fn begin_turn(&self, session: &str) {
         self.change_chats(|chats| {
             chats.journals.get_mut(session).unwrap().begin_turn();
@@ -1367,6 +1395,9 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
     if let Some((_, code)) = shared.refused_method.lock().unwrap().filter(|(refused, _)| *refused == method) {
         return Err(code);
     }
+    if shared.refused_once.lock().unwrap().take_if(|refused| *refused == method).is_some() {
+        return Err("runtime_error");
+    }
     if method.starts_with("agentSession.") && !capabilities.contains(&json!(STRUCTURED)) {
         return Err("unsupported_client");
     }
@@ -1464,6 +1495,9 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
         "agentSession.unsubscribe" => {
             subscriptions.remove(params["subscriptionId"].as_str().unwrap());
             Ok(json!({ "unsubscribed": true }))
+        }
+        "terminal.list" if *shared.truncates_terminal_list.lock().unwrap() => {
+            Ok(json!({ "terminals": [], "totalCount": chats.terminals.len(), "truncated": true }))
         }
         "terminal.list" => {
             let terminals = chats.terminals.iter().filter(|(_, terminal)| !terminal.is_gone).map(|(pane_key, terminal)| {
@@ -1668,10 +1702,18 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
         subscriptions: HashMap::new(),
     };
     let mut chats_changed = shared.chats_changed.subscribe();
+    let mut released = shared.released.subscribe();
+    let mut held: Vec<Value> = Vec::new();
     loop {
         let message = tokio::select! {
             message = socket.next() => message?.ok()?,
             () = shared.revoked.notified() => return None,
+            _ = released.changed() => {
+                for reply in held.drain(..) {
+                    socket.send(Message::text(channel.seal(&reply.to_string()))).await.ok()?;
+                }
+                continue;
+            }
             _ = chats_changed.changed() => {
                 announce(&mut connected, &mut channel, &mut socket).await?;
                 continue;
@@ -1713,6 +1755,10 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
             Ok(result) => json!({ "id": request["id"], "ok": true, "result": result, "_meta": { "runtimeId": "runtime" } }),
             Err(code) => json!({ "id": request["id"], "ok": false, "error": { "code": code, "message": "" } }),
         };
+        if *shared.held_method.lock().unwrap() == Some(method) {
+            held.push(reply);
+            continue;
+        }
         socket.send(Message::text(channel.seal(&reply.to_string()))).await.ok()?;
         if matches!(method, "terminal.subscribe" | "agentSession.subscribeStatus") {
             chats_changed.mark_changed();

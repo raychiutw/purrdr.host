@@ -2214,7 +2214,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。其他 Agent 來源的終端機(capabilities 有 terminal,#452)以清單上的 pane_id 當 target:先回 open.result 再接上,接不上時送 pane.terminal.closed;columns 與 rows 不會改變來源的終端機尺寸,takeover 忽略。
+    /// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。其他 Agent 來源的終端機(capabilities 有 terminal,#452)以清單上的 pane_id 當 target:先回 open.result 再接上,接不上時送 pane.terminal.closed;宣告 agent_terminal_fit 的主機會把來源的終端機排成 columns 與 rows(唯讀裝置不改),離開後還原;電腦收回控制後,只有 takeover 或 user_opened 是 true 才排回手機尺寸。
     public struct PaneTerminalOpen: Codable, Sendable, Equatable {
         public var requestId: String
         /// pane id 或 terminal id。
@@ -2223,13 +2223,16 @@ extension HostServiceProtocol {
         public var rows: Int
         /// 接管別人正在操作的 Pane(唯讀裝置忽略)。
         public var takeover: Bool?
+        /// 使用者自己打開終端機畫面(只用於其他 Agent 來源的終端機);app 自動重接時不帶。電腦收回控制後,只有它或 takeover 是 true 才把終端機排回手機尺寸。
+        public var userOpened: Bool?
 
-        public init(requestId: String, target: String, columns: Int, rows: Int, takeover: Bool? = nil) {
+        public init(requestId: String, target: String, columns: Int, rows: Int, takeover: Bool? = nil, userOpened: Bool? = nil) {
             self.requestId = requestId
             self.target = target
             self.columns = columns
             self.rows = rows
             self.takeover = takeover
+            self.userOpened = userOpened
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -2238,6 +2241,7 @@ extension HostServiceProtocol {
             case columns
             case rows
             case takeover
+            case userOpened = "user_opened"
         }
     }
 }
