@@ -10927,7 +10927,7 @@ extension HostServiceProtocol {
         public var lastUpdate: HostServiceUpdateRecord?
         /// 上次更新後起不來、已換回舊版的版本;背景自動更新不再重試它，host_service.update 仍會再試。更新成功後清掉。
         public var rolledBack: String?
-        /// 0.56.0 起：這台主機現在有沒有 working 的 Agent,app 送 host_service.update 前用來提醒使用者;herdr 連不上時為 false。舊版主機服務沒有這欄。
+        /// 0.56.0 起：這台主機現在有沒有 working 的 Agent(herdr 與其他 Agent 來源都算),app 送 host_service.update 前用來提醒使用者;herdr 連不上時不算它,其他來源讀不到時為 true。舊版主機服務沒有這欄。
         public var agentsWorking: Bool?
 
         public init(requestId: String, installedVersion: String, latestVersion: String? = nil, latestError: String? = nil, updateAvailable: Bool, autoUpdate: Bool, channel: HostServiceChannel? = nil, lastUpdate: HostServiceUpdateRecord? = nil, rolledBack: String? = nil, agentsWorking: Bool? = nil) {
@@ -11002,7 +11002,7 @@ extension HostServiceProtocol {
         public var fromVersion: String
         /// 最新版本(started 時是要更新到的版本)。
         public var toVersion: String
-        /// 0.56.0 起，started 時帶：更新啟動時這台主機有沒有 working 的 Agent(app 要求的更新不因此延後，由 app 告知使用者);herdr 連不上時為 false。up_to_date 與舊版主機服務沒有這欄。
+        /// 0.56.0 起，started 時帶：更新啟動時這台主機有沒有 working 的 Agent(herdr 與其他 Agent 來源都算;app 要求的更新不因此延後，由 app 告知使用者);herdr 連不上時不算它,其他來源讀不到時為 true。up_to_date 與舊版主機服務沒有這欄。
         public var agentsWorking: Bool?
 
         public init(requestId: String, outcome: HostServiceUpdateOutcome, fromVersion: String, toVersion: String, agentsWorking: Bool? = nil) {

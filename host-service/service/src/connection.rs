@@ -1366,10 +1366,10 @@ impl SharedHandlers {
                 structure_operations::agent_start(&self.herdr, request, &launch, &self.files.state_directory).await
             }
             ClientMessage::HostServiceStatus(request) => {
-                remote_management::status(self.service_management.clone(), request.request_id, || self.agents_working()).await
+                remote_management::status(self.service_management.clone(), request.request_id, || self.agent_sessions.agents_working()).await
             }
             ClientMessage::HostServiceUpdate(request) => {
-                remote_management::update(self.service_management.clone(), request.request_id, || self.agents_working()).await
+                remote_management::update(self.service_management.clone(), request.request_id, || self.agent_sessions.agents_working()).await
             }
             ClientMessage::HostServiceSetAutoUpdate(request) => {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
@@ -2064,14 +2064,9 @@ impl SharedHandlers {
                 blocking(move || session_history::list(&environment, &cwd, agent_kind)).await
             }
             None => {
-                // herdr 暫時讀不到時降級:排除集合當空、照常列出,並以 running_unknown 告知 app
-                let running = match self.agent_state.snapshot().await {
-                    Ok(snapshot) => running_session_ids(&snapshot),
-                    Err(_) => {
-                        running_unknown = Some(true);
-                        Default::default()
-                    }
-                };
+                // 有來源暫時讀不到時降級:它的不排除、照常列出,並以 running_unknown 告知 app
+                let (running, unknown) = self.agent_sessions.running_sessions().await;
+                running_unknown = unknown.then_some(true);
                 blocking(move || session_history::list_all(&environment, request.agent_kind, &running)).await
             }
         };
@@ -2082,21 +2077,25 @@ impl SharedHandlers {
         })
     }
 
-    /// git.status／git.diff 只讀 herdr 目前回報的 Agent 工作目錄。Err 是要回的錯誤。
+    /// git.status／git.diff 只讀各來源目前回報的 Agent 工作目錄。Err 是要回的錯誤。
     async fn reported_working_directory(&self, request_id: &str, cwd: &str) -> Result<PathBuf, Box<ServerMessage>> {
-        let snapshot = match self.agent_state.snapshot().await {
-            Ok(snapshot) => snapshot,
-            Err(failure) => return Err(Box::new(herdr_error(request_id.to_owned(), SNAPSHOT_METHOD, failure))),
+        let folders = self.agent_sessions.working_folders().await;
+        let rules = FileAccessRules {
+            home: self.files.home.clone(),
+            excluded_directories: vec![self.files.state_directory.clone()],
+            ..FileAccessRules::default()
         };
-        if snapshot.agents.iter().any(|agent| agent.cwd.as_deref() == Some(cwd)) {
-            Ok(PathBuf::from(cwd))
-        } else {
-            Err(Box::new(error(
+        if folders.herdr.iter().any(|folder| folder == cwd) || (folders.sources.iter().any(|folder| folder == cwd) && rules.allows_working_directory(cwd)) {
+            return Ok(PathBuf::from(cwd));
+        }
+        Err(Box::new(match folders.herdr_failure {
+            Some(failure) if folders.sources.is_empty() => herdr_error(request_id.to_owned(), SNAPSHOT_METHOD, failure),
+            _ => error(
                 Some(request_id.to_owned()),
                 ErrorCode::CwdNotAllowed,
-                "cwd is not the working directory of an agent herdr reports",
-            )))
-        }
+                "cwd is not the working directory of a reported agent",
+            ),
+        }))
     }
 
     async fn git_status(&self, request: GitStatus) -> ServerMessage {
@@ -2402,11 +2401,17 @@ impl ClientConnection {
         self.subscriptions.insert(stream_id, forwarding);
     }
 
-    /// 主機取檔的規則:herdr snapshot 目前回報的工作目錄、這條連線定位過的對話紀錄與主機服務的環境。
+    /// 主機取檔的規則:各來源目前回報的工作目錄、這條連線定位過的對話紀錄與主機服務的環境。
+    /// herdr 讀不到、又沒有其他來源回報資料夾時照舊回錯誤。
     async fn file_access_rules(&self) -> Result<FileAccessRules, HerdrFailure> {
-        let snapshot = self.agent_state.snapshot().await?;
+        let folders = self.agent_sessions.working_folders().await;
+        if let Some(failure) = folders.herdr_failure
+            && folders.sources.is_empty()
+        {
+            return Err(failure);
+        }
         Ok(FileAccessRules {
-            working_directories: snapshot.agents.iter().filter_map(|agent| agent.cwd.as_ref()).map(PathBuf::from).collect(),
+            working_directories: folders.herdr.iter().chain(&folders.sources).map(PathBuf::from).collect(),
             home: self.files.home.clone(),
             temporary_directories: self.files.temporary_directory.iter().cloned().collect(),
             transcripts: self.transcripts.located_paths(),
@@ -2579,7 +2584,8 @@ impl SharedHandlers {
     }
 
     fn slash_context_of(&self, kind: Option<AgentKind>, cwd: Option<String>, session_id: Option<String>) -> crate::slash_list::Context {
-        let cwd = cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute());
+        // Windows 的 UNC 路徑一讀就會對外送認證。
+        let cwd = cwd.filter(|cwd| crate::host_files::is_absolute_form(cwd));
         let transcript = session_id.filter(|_| kind == Some(AgentKind::Claude)).and_then(|value| {
             let info = AgentSessionInfo {
                 agent: "claude".to_owned(),
@@ -3180,11 +3186,6 @@ impl SharedHandlers {
         })
     }
 
-    /// 有沒有 working 的 Agent;herdr 連不上時當作沒有(同背景自動更新)。
-    async fn agents_working(&self) -> bool {
-        self.agent_state.snapshot().await.is_ok_and(|snapshot| snapshot.has_working_agent())
-    }
-
     /// herdr 版本是附帶資訊(#472),不能拖慢清單:`ping` 與 snapshot 同時送出,清單讀到後最多再等
     /// `herdr_version_deadline`,到期就省略欄位;丟掉 `ping` 的 future 即關掉它的連線。清單失敗不等版本。
     async fn agents_list(&self, request_id: String) -> ServerMessage {
@@ -3211,11 +3212,19 @@ impl SharedHandlers {
                 };
                 list
             }
-            Err(failure) if self.agent_sessions.has_other_sources() => AgentsListResult {
-                herdr_state: Some(crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, &failure).await),
-                ..agents_list_result(request_id, &HerdrSnapshot::default(), self.agent_state.shell_activity())
-            },
-            Err(failure) => return herdr_error(request_id, SNAPSHOT_METHOD, failure),
+            // 有其他來源,或根本沒裝 herdr:清單照給。herdr 有裝卻讀不到、又沒有別的來源時照舊回錯誤。
+            Err(failure) => {
+                // 沒裝 herdr 的空清單只給看得懂 `herdr_state` 的 app,否則他不知道為什麼是空的。
+                if !self.agent_sessions.has_other_sources()
+                    && !(self.outbound.herdr_aware.load(Ordering::Acquire) && crate::herdr_setup::is_absent(Some(&self.herdr), &self.herdr_cli).await)
+                {
+                    return herdr_error(request_id, SNAPSHOT_METHOD, failure);
+                }
+                AgentsListResult {
+                    herdr_state: Some(crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, &failure).await),
+                    ..agents_list_result(request_id, &HerdrSnapshot::default(), self.agent_state.shell_activity())
+                }
+            }
         };
         self.agent_sessions.add_other_sources(&mut list);
         ServerMessage::AgentsListResult(list)
@@ -3573,11 +3582,6 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
         FolderUploadFailure::Storage(storage_error) => error(Some(request_id), ErrorCode::InternalError, &format!("cannot write the upload: {storage_error}")),
     }
-}
-
-/// herdr 快照裡目前有 Pane 在跑的 session id(整台主機的 session 清單要排除)。
-fn running_session_ids(snapshot: &HerdrSnapshot) -> std::collections::HashSet<String> {
-    snapshot.agents.iter().filter_map(|agent| agent.session_id().map(str::to_owned)).collect()
 }
 
 /// 協定的格數是 i64;負數當 0。

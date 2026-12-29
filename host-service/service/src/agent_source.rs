@@ -40,6 +40,11 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
         AdeState::Unknown
     }
 
+    /// 有設定、但還沒回報過清單(例如正在連線):它在做什麼是「不知道」,不是沒在用。
+    fn is_pending(&self) -> bool {
+        false
+    }
+
     /// 已連上時是正在執行的版本,否則是已安裝的版本。
     fn version(&self) -> BoxFuture<'static, Option<String>> {
         std::future::ready(None).boxed()
@@ -184,6 +189,8 @@ pub struct SourceSession {
     pub session: Option<AgentSession>,
     /// Agent 自己的 session id(對話紀錄的檔名),不是來源給的;不知道就是 `None`。
     pub agent_session_id: Option<String>,
+    /// Agent 已經結束、只是還列在清單上。
+    pub has_ended: bool,
     pub capabilities: Vec<AgentCapability>,
     pub requests: Vec<SourceRequest>,
 }

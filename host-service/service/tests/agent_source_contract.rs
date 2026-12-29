@@ -216,6 +216,7 @@ impl Rig for HerdrRig {
         herdr.script_screens(vec![agent_screen("main-running"), agent_screen("background-stopped")]);
         let source = HerdrSource::new(
             herdr.socket.clone(),
+            purrdr_host_service::herdr_cli::HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new()),
             TranscriptEnvironment {
                 home: Some(home.path().to_owned()),
                 ..TranscriptEnvironment::default()

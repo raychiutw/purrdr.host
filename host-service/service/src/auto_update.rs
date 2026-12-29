@@ -3,8 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use crate::agent_activity::HerdrAgentActivity;
-use crate::herdr_socket::HerdrSocket;
+use crate::agent_activity::HostAgentActivity;
 use crate::install::InstalledService;
 use crate::install::system::ProcessHostSystem;
 use crate::push_plugin::PluginUpdater;
@@ -41,23 +40,22 @@ where
     }
 }
 
-/// 執行中的是安裝好的主機服務時，在背景開始自動更新排程(`herdr_socket` 用來看 Agent 是否工作中)。
-pub fn spawn_for_installed_service(herdr_socket: HerdrSocket, plugin_updater: PluginUpdater) -> Option<tokio::task::JoinHandle<()>> {
+/// 執行中的是安裝好的主機服務時，在背景開始自動更新排程(`activity` 用來看 Agent 是否工作中)。
+pub fn spawn_for_installed_service(activity: HostAgentActivity, plugin_updater: PluginUpdater) -> Option<tokio::task::JoinHandle<()>> {
     let environment = crate::install::HostEnvironment::from_process().ok()?;
     if !InstalledService::new(environment.clone(), ProcessHostSystem).runs_installed_copy() {
         return None;
     }
     let check = move || {
         let environment = environment.clone();
-        let herdr_socket = herdr_socket.clone();
+        let activity = activity.clone();
         let plugin_updater = plugin_updater.clone();
-        let runtime = tokio::runtime::Handle::current();
         async move {
             let checked = tokio::task::spawn_blocking(move || {
                 let location = InstalledService::new(environment, ProcessHostSystem);
                 let mut launcher = location.update_launcher();
                 let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
-                let mut agents = HerdrAgentActivity::new(herdr_socket, runtime).with_setup_home(home);
+                let mut agents = activity.with_setup_home(home);
                 Updater::new(HttpReleaseSource::from_environment(), location).automatic(&mut launcher, &mut agents)
             })
             .await;

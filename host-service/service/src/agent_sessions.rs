@@ -1,6 +1,6 @@
 //! 把所有 Agent 來源的對話合成一份,交給各條 app 連線(ADR-0042)。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
 
+use crate::agent_kind::AgentKind;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
@@ -19,6 +20,8 @@ use crate::agent_source::{
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, Viewport};
 use crate::connection::sendable_status;
+use crate::herdr_client::HerdrFailure;
+use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
@@ -40,6 +43,71 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const ACT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const REQUEST_END_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 一個來源目前占用的東西;herdr 與其他來源回答的是同一組。
+#[derive(Debug, Default)]
+pub(crate) struct Occupancy {
+    /// 這台主機上 Agent 對話所在的資料夾。
+    folders: Vec<String>,
+    is_working: bool,
+    /// 正在執行的 Agent 自己的 session id。
+    session_ids: Vec<String>,
+    /// 有可續接的 Agent 在執行,卻說不出它的 session id。
+    has_unidentified_session: bool,
+}
+
+impl Occupancy {
+    pub(crate) fn of_herdr(snapshot: &HerdrSnapshot) -> Self {
+        Occupancy {
+            folders: local_folders(snapshot.agents.iter().filter_map(|agent| agent.cwd.clone()), cfg!(windows)),
+            is_working: snapshot.has_working_agent(),
+            session_ids: snapshot.agents.iter().filter_map(|agent| agent.session_id().map(str::to_owned)).collect(),
+            has_unidentified_session: false,
+        }
+    }
+
+    fn of_sessions(sessions: &[SourceSession]) -> Self {
+        let here = || sessions.iter().filter(|session| session.runs_here && !session.has_ended);
+        let resumable = |session: &&SourceSession| {
+            matches!(
+                session.agent.as_deref().and_then(AgentKind::from_source),
+                Some(AgentKind::Claude | AgentKind::Codex)
+            )
+        };
+        Occupancy {
+            folders: local_folders(here().filter_map(|session| session.cwd.clone()), cfg!(windows)),
+            is_working: sessions.iter().any(|session| session.status == AgentStatus::Working),
+            session_ids: here().filter_map(|session| session.agent_session_id.clone()).collect(),
+            has_unidentified_session: here().filter(resumable).any(|session| session.agent_session_id.is_none()),
+        }
+    }
+}
+
+/// 能放行的資料夾:本機的絕對路徑。Windows 的 UNC 路徑一解析就會對外送認證,不收。
+fn local_folders(folders: impl Iterator<Item = String>, windows: bool) -> Vec<String> {
+    folders.filter(|folder| crate::host_files::is_absolute_form_on(folder, windows)).collect()
+}
+
+#[derive(Debug)]
+pub(crate) enum Presence {
+    /// 沒有裝或沒有設定:等於不存在。
+    Absent,
+    /// herdr 有裝但沒在執行。
+    NotRunning(HerdrFailure),
+    /// 讀不到,不知道它在做什麼。
+    Unknown(Option<HerdrFailure>),
+    Read(Occupancy),
+}
+
+/// Agent 對話所在的資料夾。
+pub(crate) struct Folders {
+    /// herdr 回報的(規則照舊)。
+    pub herdr: Vec<String>,
+    /// 其他來源回報的;呼叫端要擋太寬的資料夾。
+    pub sources: Vec<String>,
+    /// herdr 有裝但讀不到。
+    pub herdr_failure: Option<HerdrFailure>,
+}
 
 #[derive(Clone)]
 pub(crate) struct AgentSessions {
@@ -339,6 +407,66 @@ impl AgentSessions {
         &self.herdr
     }
 
+    fn source_presences(&self) -> impl Iterator<Item = Presence> {
+        self.others.iter().map(|watched| {
+            let listing = watched.listing();
+            match listing.state {
+                None if watched.source.is_pending() => Presence::Unknown(None),
+                None => Presence::Absent,
+                Some(AgentSourceState::Available) => Presence::Read(Occupancy::of_sessions(&listing.sessions)),
+                Some(_) => Presence::Unknown(None),
+            }
+        })
+    }
+
+    pub(crate) async fn working_folders(&self) -> Folders {
+        let (herdr, herdr_failure) = match self.herdr.presence().await {
+            Presence::Read(occupancy) => (occupancy.folders, None),
+            Presence::Absent => (Vec::new(), None),
+            Presence::NotRunning(failure) => (Vec::new(), Some(failure)),
+            Presence::Unknown(failure) => (Vec::new(), failure),
+        };
+        let sources = self
+            .source_presences()
+            .flat_map(|presence| match presence {
+                Presence::Read(occupancy) => occupancy.folders,
+                _ => Vec::new(),
+            })
+            .collect();
+        Folders { herdr, sources, herdr_failure }
+    }
+
+    /// 有沒有 Agent 正在工作。其他來源讀不到就是不知道,不當成閒置;
+    /// herdr 照舊:連不上或回應看不懂視為閒置。
+    pub(crate) async fn agents_working(&self) -> bool {
+        if matches!(self.herdr.presence().await, Presence::Read(occupancy) if occupancy.is_working) {
+            return true;
+        }
+        self.source_presences().any(|presence| match presence {
+            Presence::Read(occupancy) => occupancy.is_working,
+            Presence::Unknown(_) => true,
+            Presence::Absent | Presence::NotRunning(_) => false,
+        })
+    }
+
+    /// 正在執行的 session id;第二個值是有來源讀不到,清單可能不完整。
+    pub(crate) async fn running_sessions(&self) -> (HashSet<String>, bool) {
+        let herdr = self.herdr.presence().await;
+        let mut running = HashSet::new();
+        let mut unknown = false;
+        for presence in std::iter::once(herdr).chain(self.source_presences()) {
+            match presence {
+                Presence::Read(occupancy) => {
+                    unknown |= occupancy.has_unidentified_session;
+                    running.extend(occupancy.session_ids);
+                }
+                Presence::NotRunning(_) | Presence::Unknown(_) => unknown = true,
+                Presence::Absent => {}
+            }
+        }
+        (running, unknown)
+    }
+
     pub(crate) fn connection(&self) -> ConnectionSessions {
         ConnectionSessions {
             sessions: self.clone(),
@@ -392,6 +520,23 @@ impl ConnectionSessions {
 
     pub(crate) fn herdr(&self) -> &HerdrSource {
         self.sessions.herdr()
+    }
+
+    /// 看不懂其他來源的 app 看不到那些 Agent,也就不替它放行他們的資料夾。
+    pub(crate) async fn working_folders(&self) -> Folders {
+        let mut folders = self.sessions.working_folders().await;
+        if !self.accepts_sources() {
+            folders.sources.clear();
+        }
+        folders
+    }
+
+    pub(crate) async fn agents_working(&self) -> bool {
+        self.sessions.agents_working().await
+    }
+
+    pub(crate) async fn running_sessions(&self) -> (HashSet<String>, bool) {
+        self.sessions.running_sessions().await
     }
 
     /// herdr 以外的每個來源,沒有設定的也列。
@@ -653,6 +798,15 @@ pub(crate) fn request_key(device_id: &str, idempotency_key: Option<&str>) -> Opt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_drive_letter_folders_are_taken_from_windows_reports() {
+        let reported = [r"\\server\share\project", "//server/share", r"\\?\C:\work", r"C:\work", "relative"];
+
+        let kept = super::local_folders(reported.iter().map(|&folder| folder.to_owned()), true);
+
+        assert_eq!(kept, [r"C:\work"]);
+    }
+
     use futures_util::future::BoxFuture;
     use futures_util::stream::{self, BoxStream};
 
@@ -685,6 +839,7 @@ mod tests {
                 runs_here: true,
                 session: None,
                 agent_session_id: None,
+                has_ended: false,
                 capabilities: vec![AgentCapability::Send],
                 requests: Vec::new(),
             };
@@ -704,6 +859,7 @@ mod tests {
     async fn an_action_the_source_never_finishes_is_unproven() {
         let herdr = HerdrSource::new(
             HerdrSocket::at_path(Platform::current(), "/nonexistent/herdr.sock"),
+            crate::herdr_cli::HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new()),
             TranscriptEnvironment::default(),
             &ObserverOptions::default(),
         );

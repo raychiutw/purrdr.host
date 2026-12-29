@@ -416,6 +416,11 @@ impl RunningHostService {
         self.local_addr
     }
 
+    /// 更新前的忙碌檢查:問主機服務看得到的每個來源。要在 tokio runtime 裡呼叫。
+    pub fn agent_activity(&self) -> agent_activity::HostAgentActivity {
+        agent_activity::HostAgentActivity::of(self.context.agent_sessions.clone(), tokio::runtime::Handle::current())
+    }
+
     /// 與服務自己處理安裝／移除共用同一把鎖的外掛更新器。
     pub fn plugin_updater(&self) -> PluginUpdater {
         self.plugin_updater.clone()
@@ -496,7 +501,9 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         .herdr_cli
         .with_home(config.herdr_setup.home.clone())
         .with_interrupted_install(herdr_setup::interrupted_install(&config.herdr_setup));
-    let push = push_plugin::PushPlugin::new(config.herdr_cli.clone(), config.transcripts.home.clone()).with_observer(config.observer.is_some());
+    let push = push_plugin::PushPlugin::new(config.herdr_cli.clone(), config.transcripts.home.clone())
+        .with_observer(config.observer.is_some())
+        .with_herdr(herdr.clone());
     // 主機服務直接送 blocked／done 與維護 lease(raychiutw/purrdr.host#48):需要觀察者與家目錄。
     let plugin_updater = push.updater();
     let direct = config
@@ -522,7 +529,12 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         agent_requests.clone(),
         config.observer.as_ref().map(|options| options.screen_pacing.clone()).unwrap_or_default(),
     );
-    let herdr_source = herdr_source::HerdrSource::over(agent_state.clone(), config.transcripts.clone(), &config.observer.clone().unwrap_or_default());
+    let herdr_source = herdr_source::HerdrSource::over(
+        agent_state.clone(),
+        config.herdr_cli.clone(),
+        config.transcripts.clone(),
+        &config.observer.clone().unwrap_or_default(),
+    );
     let source_pushes = config
         .observer
         .as_ref()
@@ -590,9 +602,9 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     let relay_control = relay::RelayControl::new(&config.state_directory, host_identity.is_some());
     let agent_setup = agent_setup::AgentSetup::new(
         &config.state_directory,
-        config
-            .agent_setup
-            .unwrap_or_else(|| std::sync::Arc::new(agent_setup::SystemAgentSetup::new(config.herdr_cli.clone(), config.transcripts.clone()))),
+        config.agent_setup.unwrap_or_else(|| {
+            std::sync::Arc::new(agent_setup::SystemAgentSetup::new(config.herdr_cli.clone(), config.transcripts.clone()).with_herdr(herdr.clone()))
+        }),
         log.clone(),
     );
     // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。

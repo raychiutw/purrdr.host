@@ -1409,6 +1409,27 @@ pub async fn start_service_with_agent_sources_and_observer(
     start_and_pair(config, state_root).await
 }
 
+/// 指定這台主機裝了哪些 Agent 工具:herdr 的 socket 與 CLI、其他來源與家目錄。觀察者照正式執行開著。
+pub async fn start_service_for_host(
+    herdr_socket: HerdrSocket,
+    herdr_cli: HerdrCli,
+    agent_sources: Vec<std::sync::Arc<dyn purrdr_host_service::agent_source::AgentSource>>,
+    home: PathBuf,
+) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        herdr_cli,
+        agent_sources,
+        transcripts: TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        observer: Some(Default::default()),
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
+}
+
 /// 啟動主機服務並配對一個測試裝置。
 async fn start_and_pair(config: HostServiceConfig, state_root: TempDir) -> TestHostService {
     let state_path = config.state_directory.clone();

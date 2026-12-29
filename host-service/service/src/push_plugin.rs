@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use crate::direct_push::PluginPresence;
 use crate::herdr_cli::HerdrCli;
+use crate::herdr_client::HerdrClient;
 use crate::protocol::{PushInstallResult, PushPairing, PushRemoveResult, PushStatusResult, PushUpdateMutedResult, ServerMessage};
 use crate::push_delivery;
 use crate::update_push::{HttpPushTransport, Pairing};
@@ -174,6 +175,8 @@ pub(crate) struct PushPlugin {
     serial: Arc<Mutex<()>>,
     /// Agent 觀察者有在執行(能直接送 blocked／done)。還要外掛不是舊版才算真的能直接送。
     observer_running: bool,
+    /// 用來分辨沒裝 herdr(看 socket 有沒有人在聽);None 一律當作有裝。
+    herdr_client: Option<HerdrClient>,
 }
 
 impl PushPlugin {
@@ -183,6 +186,7 @@ impl PushPlugin {
             home,
             serial: Arc::new(Mutex::new(())),
             observer_running: false,
+            herdr_client: None,
         }
     }
 
@@ -191,6 +195,15 @@ impl PushPlugin {
     pub fn with_observer(mut self, running: bool) -> Self {
         self.observer_running = running && self.home.is_some();
         self
+    }
+
+    pub fn with_herdr(mut self, herdr: HerdrClient) -> Self {
+        self.herdr_client = Some(herdr);
+        self
+    }
+
+    async fn herdr_is_absent(&self) -> bool {
+        crate::herdr_setup::is_absent(self.herdr_client.as_ref(), &self.herdr).await
     }
 
     /// 取得共用這份 serial 鎖的更新器。
@@ -248,7 +261,8 @@ impl PushPlugin {
         let before = FeatureBackup::take(&purrdr, &device_directory)?;
         write_feature(&device_directory, &[("pairing", contents.as_str())])?;
         // 主機服務會直接送(0.12.0 起)就不裝外掛:同一則通知不會由兩邊各送一次，Windows 也不用 git。
-        if presence == PluginPresence::Absent && !self.observer_running {
+        // 沒裝 herdr 就沒有外掛可裝:配對照寫,裝好 herdr 之後由 `push.status` 回報還沒裝。
+        if presence == PluginPresence::Absent && !self.observer_running && !self.herdr_is_absent().await {
             let marker = purrdr.join(PLUGIN_MARKER);
             let marker_existed = marker.exists();
             let installed = match write_feature(&marker, &[("source", &format!("{PLUGIN_SOURCE}\n"))]) {
@@ -310,7 +324,7 @@ impl PushPlugin {
             &pairing_file(&credentials.endpoint, &credentials.key, muted, include_preview, notify_shell_done)?,
         )?;
         Ok(PushState {
-            plugin_installed: true,
+            plugin_installed: !self.herdr_is_absent().await,
             paired: true,
             other_devices: other_pairings(&purrdr, device_id),
             direct_push: false,
@@ -350,7 +364,8 @@ impl PushPlugin {
         let purrdr = self.purrdr_directory()?;
         remove_directory(&purrdr.join(format!("push-{device_id}")))?;
         let marker = purrdr.join(PLUGIN_MARKER);
-        if other_pairings(&purrdr, device_id) == 0 && marker.join("journal.json").is_file() {
+        // herdr 暫時不在就留著紀錄,它回來後還移除得掉。
+        if other_pairings(&purrdr, device_id) == 0 && marker.join("journal.json").is_file() && !self.herdr_is_absent().await {
             if self.plugin_presence().await?.installed() {
                 self.run(self.herdr.program_arguments(), &["plugin", "uninstall", PLUGIN_ID], COMMAND_TIMEOUT)
                     .await?;
@@ -387,6 +402,9 @@ impl PushPlugin {
     }
 
     async fn plugin_presence(&self) -> Result<PluginPresence, PushFailure> {
+        if self.herdr_is_absent().await {
+            return Ok(PluginPresence::Absent);
+        }
         let stdout = self
             .run(
                 &self.herdr.leading_arguments(),

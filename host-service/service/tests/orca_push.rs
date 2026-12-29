@@ -145,6 +145,23 @@ async fn waiting_and_finishing_are_pushed_once_with_the_existing_shape_and_mutes
     assert_eq!(setup.pushes(2).await, [blocked, done]);
 }
 
+/// 主機完全沒裝 herdr(本檔的主機服務本來就是),Orca 的通知由主機服務直接送。
+#[tokio::test]
+async fn orca_notifications_are_sent_from_a_host_without_herdr() {
+    let setup = Setup::start(LONG, |_| {}).await;
+    let mut phone = hello(&setup.service, &setup.service.device_token, Some(true)).await;
+    let status = phone
+        .request(json!({"type": "push.status", "request_id": "status", "device_id": "b-phone"}))
+        .await;
+    assert_eq!(status["plugin_installed"], false, "{status}");
+    assert_eq!(status["direct_push"], true, "{status}");
+
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "attention"}), "blocked").await;
+
+    assert_eq!(setup.pushes(1).await[0]["status"], "blocked");
+}
+
 #[tokio::test]
 async fn what_was_already_so_when_orca_connected_is_not_pushed_but_what_changed_while_away_is() {
     let mut setup = Setup::start(LONG, |orca| {

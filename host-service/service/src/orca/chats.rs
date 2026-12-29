@@ -280,8 +280,9 @@ impl Row {
             cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
             runs_here: self.runs_here,
             session: agent_session(self.agent.as_ref(), Some(&self.session_id)),
-            // Orca 不給原生聊天裡 Agent 自己的識別碼。
-            agent_session_id: None,
+            // 清單不帶,狀態訂閱才有;Orca 還沒回報時不知道。
+            agent_session_id: summary.and_then(|summary| text(&summary["providerSession"], "id")),
+            has_ended: false,
             capabilities: self.capabilities(requests, room, features),
             requests: requests.cloned().unwrap_or_default(),
         }
@@ -317,6 +318,8 @@ impl Terminal {
             cwd: cwd(row),
             runs_here: runs_here(row),
             agent_session_id: None,
+            // 終端機結束後 Orca 仍列出 Agent,只是不帶 handle。
+            has_ended: text(row, "terminalHandle").is_none(),
             capabilities: has_terminal.then_some(AgentCapability::Terminal).into_iter().collect(),
             requests: Vec::new(),
         };
