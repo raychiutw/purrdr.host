@@ -92,6 +92,13 @@ pub enum Grant {
 }
 
 impl FileAccessRules {
+    /// 這個資料夾本身能不能當工作目錄放行:不在排除清單,解析 symlink 前後都不是根目錄、家目錄或它的上層。
+    pub(crate) fn allows_working_directory(&self, directory: &str) -> bool {
+        let requested = Path::new(directory);
+        let allows = |rules: &FileAccessRules, path: &Path| !rules.is_excluded(path) && !rules.is_too_broad(path);
+        is_plain_absolute(directory) && allows(self, requested) && resolve(requested).is_some_and(|actual| allows(&self.resolved(), &actual))
+    }
+
     /// 只看路徑判斷;`is_mentioned` 只在需要時才查(要讀對話紀錄)。
     /// `is_prompted`:路徑出現在使用者 prompt 裡(只放行在上傳資料夾的路徑)。
     pub fn grant(&self, requested: &str, is_mentioned: impl FnOnce() -> bool, is_prompted: impl FnOnce() -> bool) -> Option<Grant> {

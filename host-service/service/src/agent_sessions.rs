@@ -1,6 +1,6 @@
 //! 把所有 Agent 來源的對話合成一份,交給各條 app 連線(ADR-0042)。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -18,6 +18,8 @@ use crate::agent_source::{
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, Viewport};
 use crate::connection::sendable_status;
+use crate::herdr_client::HerdrFailure;
+use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
@@ -39,6 +41,59 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const ACT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const REQUEST_END_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 一個來源目前占用的東西;herdr 與其他來源回答的是同一組。
+#[derive(Debug, Default)]
+pub(crate) struct Occupancy {
+    /// 這台主機上 Agent 對話所在的資料夾。
+    folders: Vec<String>,
+    is_working: bool,
+    /// 正在執行的 Agent 自己的 session id。
+    session_ids: Vec<String>,
+}
+
+impl Occupancy {
+    pub(crate) fn of_herdr(snapshot: &HerdrSnapshot) -> Self {
+        Occupancy {
+            folders: snapshot.agents.iter().filter_map(|agent| agent.cwd.clone()).collect(),
+            is_working: snapshot.has_working_agent(),
+            session_ids: snapshot.agents.iter().filter_map(|agent| agent.session_id().map(str::to_owned)).collect(),
+        }
+    }
+
+    fn of_sessions(sessions: &[SourceSession]) -> Self {
+        let here = || sessions.iter().filter(|session| session.runs_here);
+        Occupancy {
+            folders: here()
+                .filter_map(|session| session.cwd.clone())
+                .filter(|cwd| std::path::Path::new(cwd).is_absolute())
+                .collect(),
+            is_working: sessions.iter().any(|session| session.status == AgentStatus::Working),
+            session_ids: here().filter_map(|session| session.agent_session_id.clone()).collect(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Presence {
+    /// 沒有裝或沒有設定:等於不存在。
+    Absent,
+    /// herdr 有裝但沒在執行。
+    NotRunning(HerdrFailure),
+    /// 讀不到,不知道它在做什麼。
+    Unknown(Option<HerdrFailure>),
+    Read(Occupancy),
+}
+
+/// Agent 對話所在的資料夾。
+pub(crate) struct Folders {
+    /// herdr 回報的(規則照舊)。
+    pub herdr: Vec<String>,
+    /// 其他來源回報的;呼叫端要擋太寬的資料夾。
+    pub sources: Vec<String>,
+    /// herdr 有裝但讀不到。
+    pub herdr_failure: Option<HerdrFailure>,
+}
 
 #[derive(Clone)]
 pub(crate) struct AgentSessions {
@@ -338,6 +393,59 @@ impl AgentSessions {
         &self.herdr
     }
 
+    fn source_presences(&self) -> impl Iterator<Item = Presence> {
+        self.others.iter().map(|watched| {
+            let listing = watched.listing();
+            match listing.state {
+                None => Presence::Absent,
+                Some(AgentSourceState::Available) => Presence::Read(Occupancy::of_sessions(&listing.sessions)),
+                Some(_) => Presence::Unknown(None),
+            }
+        })
+    }
+
+    pub(crate) async fn working_folders(&self) -> Folders {
+        let (herdr, herdr_failure) = match self.herdr.presence().await {
+            Presence::Read(occupancy) => (occupancy.folders, None),
+            Presence::Absent => (Vec::new(), None),
+            Presence::NotRunning(failure) => (Vec::new(), Some(failure)),
+            Presence::Unknown(failure) => (Vec::new(), failure),
+        };
+        let sources = self
+            .source_presences()
+            .flat_map(|presence| match presence {
+                Presence::Read(occupancy) => occupancy.folders,
+                _ => Vec::new(),
+            })
+            .collect();
+        Folders { herdr, sources, herdr_failure }
+    }
+
+    /// 有沒有 Agent 正在工作;讀不到的來源不知道,不當成閒置。
+    pub(crate) async fn agents_working(&self) -> bool {
+        let herdr = self.herdr.presence().await;
+        std::iter::once(herdr).chain(self.source_presences()).any(|presence| match presence {
+            Presence::Read(occupancy) => occupancy.is_working,
+            Presence::Unknown(_) => true,
+            Presence::Absent | Presence::NotRunning(_) => false,
+        })
+    }
+
+    /// 正在執行的 session id;第二個值是有來源讀不到,清單可能不完整。
+    pub(crate) async fn running_sessions(&self) -> (HashSet<String>, bool) {
+        let herdr = self.herdr.presence().await;
+        let mut running = HashSet::new();
+        let mut unknown = false;
+        for presence in std::iter::once(herdr).chain(self.source_presences()) {
+            match presence {
+                Presence::Read(occupancy) => running.extend(occupancy.session_ids),
+                Presence::NotRunning(_) | Presence::Unknown(_) => unknown = true,
+                Presence::Absent => {}
+            }
+        }
+        (running, unknown)
+    }
+
     pub(crate) fn connection(&self) -> ConnectionSessions {
         ConnectionSessions {
             sessions: self.clone(),
@@ -391,6 +499,18 @@ impl ConnectionSessions {
 
     pub(crate) fn herdr(&self) -> &HerdrSource {
         self.sessions.herdr()
+    }
+
+    pub(crate) async fn working_folders(&self) -> Folders {
+        self.sessions.working_folders().await
+    }
+
+    pub(crate) async fn agents_working(&self) -> bool {
+        self.sessions.agents_working().await
+    }
+
+    pub(crate) async fn running_sessions(&self) -> (HashSet<String>, bool) {
+        self.sessions.running_sessions().await
     }
 
     /// herdr 以外的每個來源,沒有設定的也列。

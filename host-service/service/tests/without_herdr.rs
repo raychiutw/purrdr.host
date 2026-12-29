@@ -1,0 +1,214 @@
+//! 主機上裝了哪些 Agent 工具不一定(raychiutw/purrdr.host#543、ADR-0042):同一組行為跑五種情境。
+//! herdr 是假 socket 或完全沒裝;Orca 是記憶體來源;檔案與 session 都在暫存資料夾。
+
+use crate::support;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use purrdr_host_service::agent_source::{SourceSession, Unavailable};
+use purrdr_host_service::herdr_cli::HerdrCli;
+use purrdr_host_service::transcript::claude_project_folder;
+use purrdr_host_service::update::AgentActivity;
+use serde_json::{Value, json};
+use support::memory_source::{MemorySource, session};
+use support::{FakeHerdr, HANG_LIMIT, TestClient, TestHostService, recorded, start_service_for_host, unique_socket};
+use tempfile::TempDir;
+
+const SESSION_ID: &str = "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Orca {
+    Absent,
+    Connected,
+    Disconnected,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Scenario {
+    herdr: bool,
+    orca: Orca,
+}
+
+struct Host {
+    scenario: Scenario,
+    service: TestHostService,
+    client: TestClient,
+    home: TempDir,
+    project: TempDir,
+    _herdr: Option<FakeHerdr>,
+}
+
+impl Host {
+    async fn start(scenario: Scenario) -> Host {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let herdr = match scenario.herdr {
+            true => Some(
+                FakeHerdr::start(vec![
+                    ("ping", recorded("ping.ndjson")),
+                    ("session.snapshot", recorded("session.snapshot.ndjson")),
+                    ("events.subscribe", recorded("events.subscribe.started.ndjson")),
+                ])
+                .await,
+            ),
+            false => None,
+        };
+        let socket = herdr.as_ref().map_or_else(unique_socket, |herdr| herdr.socket.clone());
+        let cli = HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new());
+        let orca = (scenario.orca != Orca::Absent).then(|| {
+            let working = SourceSession {
+                cwd: Some(project.path().to_str().unwrap().to_owned()),
+                status: purrdr_host_service::protocol::AgentStatus::Working,
+                agent_session_id: Some(SESSION_ID.to_owned()),
+                ..session("chat-1")
+            };
+            let source = MemorySource::new("orca", "Orca", vec![working]);
+            if scenario.orca == Orca::Disconnected {
+                source.unavailable(Unavailable::ReconnectRequired);
+            }
+            source
+        });
+        let sources = orca.iter().map(|source| source.clone() as Arc<dyn purrdr_host_service::agent_source::AgentSource>).collect();
+        let service = start_service_for_host(socket, cli, sources, home.path().to_owned()).await;
+        let mut client = TestClient::connect(&service).await;
+        let welcome = client
+            .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
+                            "accepts_agent_sources": true, "accepts_herdr_state": true}))
+            .await;
+        assert_eq!(welcome["type"], "welcome", "{welcome}");
+        let mut host = Host {
+            scenario,
+            service,
+            client,
+            home,
+            project,
+            _herdr: herdr,
+        };
+        host.wait_for_orca().await;
+        host
+    }
+
+    /// 來源的清單是背景觀看到的,等它出現在清單上。
+    async fn wait_for_orca(&mut self) {
+        let state = match self.scenario.orca {
+            Orca::Absent => return,
+            Orca::Connected => "available",
+            Orca::Disconnected => "reconnect_required",
+        };
+        tokio::time::timeout(HANG_LIMIT, async {
+            while self.client.request(json!({"type": "agents.list", "request_id": "wait"})).await["agent_sources"][0]["state"] != state {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Orca 來源沒有回報");
+    }
+
+    async fn request(&mut self, message: Value) -> Value {
+        self.client.request(message).await
+    }
+}
+
+async fn agents_list(scenario: Scenario) {
+    let mut host = Host::start(scenario).await;
+
+    let list = host.request(json!({"type": "agents.list", "request_id": "list"})).await;
+
+    assert_eq!(list["type"], "agents.list.result", "{list}");
+    let agents = list["agents"].as_array().unwrap();
+    let from_herdr = agents.iter().filter(|agent| agent.get("source").is_none()).count();
+    assert_eq!(from_herdr, if scenario.herdr { 3 } else { 0 }, "{list}");
+    assert_eq!(agents.len() - from_herdr, usize::from(scenario.orca == Orca::Connected), "{list}");
+    let herdr_state = (!scenario.herdr).then_some("not_installed");
+    assert_eq!(list["herdr_state"].as_str(), herdr_state, "{list}");
+}
+
+fn write_session(home: &Path, project: &str) {
+    let folder = home.join(".claude").join("projects").join(claude_project_folder(project));
+    std::fs::create_dir_all(&folder).unwrap();
+    let line = json!({"type": "user", "cwd": project, "message": {"role": "user", "content": "繼續"}});
+    std::fs::write(folder.join(format!("{SESSION_ID}.jsonl")), format!("{line}\n")).unwrap();
+}
+
+async fn sessions_list_leaves_out_what_a_source_is_running(scenario: Scenario) {
+    let mut host = Host::start(scenario).await;
+    write_session(host.home.path(), "/Users/demo/Projects/garden-journal");
+
+    let reply = host.request(json!({"type": "sessions.list", "request_id": "sessions"})).await;
+
+    assert_eq!(reply["type"], "sessions.list.result", "{reply}");
+    let listed = usize::from(scenario.orca != Orca::Connected);
+    assert_eq!(reply["sessions"].as_array().unwrap().len(), listed, "{reply}");
+    let unknown = (scenario.orca == Orca::Disconnected).then_some(true);
+    assert_eq!(reply["running_unknown"].as_bool(), unknown, "{reply}");
+}
+
+async fn files_and_git_follow_the_folders_sources_report(scenario: Scenario) {
+    let mut host = Host::start(scenario).await;
+    gix::init(host.project.path()).unwrap();
+    let file = host.project.path().join("notes.md");
+    std::fs::write(&file, "hello").unwrap();
+    let cwd = host.project.path().to_str().unwrap().to_owned();
+
+    let stat = host
+        .request(json!({"type": "file.stat", "request_id": "stat", "path": file.to_str().unwrap()}))
+        .await;
+    let status = host.request(json!({"type": "git.status", "request_id": "git", "cwd": cwd})).await;
+
+    if scenario.orca == Orca::Connected {
+        assert_eq!(stat["status"], "file", "{stat}");
+        assert_eq!(status["type"], "git.status.result", "{status}");
+    } else {
+        assert_eq!(stat["status"], "denied", "{stat}");
+        assert_eq!(status["code"], "cwd_not_allowed", "{status}");
+    }
+}
+
+async fn the_busy_check_covers_every_source(scenario: Scenario) {
+    let host = Host::start(scenario).await;
+    let mut activity = host.service.service.agent_activity();
+
+    let busy = tokio::task::spawn_blocking(move || activity.has_working_agent()).await.unwrap();
+
+    // 錄製的 herdr 快照與 Orca 那個 Agent 都在工作;Orca 連不上時不知道,不當成閒置。
+    assert_eq!(busy, scenario.herdr || scenario.orca != Orca::Absent);
+}
+
+macro_rules! scenarios {
+    ($($name:ident: $herdr:expr, $orca:ident;)*) => {$(
+        mod $name {
+            use super::*;
+
+            const SCENARIO: Scenario = Scenario { herdr: $herdr, orca: Orca::$orca };
+
+            #[tokio::test]
+            async fn agents_list() {
+                super::agents_list(SCENARIO).await;
+            }
+
+            #[tokio::test]
+            async fn sessions_list_leaves_out_what_a_source_is_running() {
+                super::sessions_list_leaves_out_what_a_source_is_running(SCENARIO).await;
+            }
+
+            #[tokio::test]
+            async fn files_and_git_follow_the_folders_sources_report() {
+                super::files_and_git_follow_the_folders_sources_report(SCENARIO).await;
+            }
+
+            #[tokio::test]
+            async fn the_busy_check_covers_every_source() {
+                super::the_busy_check_covers_every_source(SCENARIO).await;
+            }
+        }
+    )*};
+}
+
+scenarios! {
+    both: true, Connected;
+    herdr_only: true, Absent;
+    orca_only: false, Connected;
+    orca_not_connected: false, Disconnected;
+    none: false, Absent;
+}

@@ -270,6 +270,19 @@ pub async fn readiness_after(herdr: &HerdrClient, cli: &HerdrCli, failure: &Herd
     }
 }
 
+/// 這台主機確定沒有 herdr:找不到任何 herdr 檔案,也沒有東西在聽它的 socket。查不了的位置不算沒裝。
+/// 只看檔案與 socket,不執行任何程式(共用的部分每次請求都可能問)。
+pub(crate) async fn is_absent(herdr: Option<&HerdrClient>, cli: &HerdrCli) -> bool {
+    let found = cli.candidates();
+    if !found.files.is_empty() || !found.unrunnable.is_empty() || found.unknown {
+        return false;
+    }
+    match herdr {
+        Some(herdr) => herdr.nobody_listening().await,
+        None => true,
+    }
+}
+
 /// 已安裝、能執行的 herdr CLI 的版本。
 pub(crate) async fn installed_version(cli: &HerdrCli) -> Option<String> {
     match locate_runnable(cli).await {

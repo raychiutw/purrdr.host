@@ -11,7 +11,7 @@ use install_support::release::{FakeReleaseServer, sha256_hex};
 use install_support::{
     FakeSystem, LAUNCH_AGENT_LABEL, RUN_VALUE, SYSTEMD_UNIT, TEAM_ID, TestHost, executable_names, fake_host_service, reserved_port, snapshot,
 };
-use purrdr_host_service::agent_activity::HerdrAgentActivity;
+use purrdr_host_service::agent_activity::HostAgentActivity;
 use purrdr_host_service::install::{InstallPlatform, InstalledService, Installer};
 use purrdr_host_service::update::{
     AgentActivity, AutomaticOutcome, HttpReleaseSource, InstallLocation, UpdateError, UpdateLauncher, UpdateOutcome, Updater, Version,
@@ -684,7 +684,7 @@ fn automatic_check_with_herdr(snapshot: Option<serde_json::Value>) -> (Automatic
     publish(&server, InstallPlatform::Linux, "0.5.1", "");
     let mut updater = installed.updater(&server);
     let mut launcher = FakeLauncher::default();
-    let mut agents = HerdrAgentActivity::new(socket, runtime.handle().clone());
+    let mut agents = HostAgentActivity::new(socket, runtime.handle().clone());
 
     let outcome = updater.automatic(&mut launcher, &mut agents);
     (outcome, launcher.launches)
@@ -1231,7 +1231,7 @@ fn the_cached_latest_version_is_per_channel() {
 fn a_herdr_setup_in_progress_defers_the_automatic_update() {
     let home = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-    let mut agents = HerdrAgentActivity::new(unique_socket(), runtime.handle().clone()).with_setup_home(Some(home.path().to_owned()));
+    let mut agents = HostAgentActivity::new(unique_socket(), runtime.handle().clone()).with_setup_home(Some(home.path().to_owned()));
     let held = purrdr_host_service::herdr_setup::SetupLock::try_acquire(home.path()).unwrap().unwrap();
 
     assert!(agents.has_working_agent());

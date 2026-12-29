@@ -12,10 +12,12 @@ use crate::agent_source::{
     AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure,
     SourceSession, Unavailable,
 };
+use crate::agent_sessions::{Occupancy, Presence};
 use crate::agent_stop::{self, StopFailure};
 use crate::connection::{agents_list_result, sendable_status};
 use crate::conversation::{self, ConversationSource};
 use crate::follow;
+use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::{HerdrClient, HerdrFailure};
 use crate::herdr_prompt;
 use crate::herdr_socket::HerdrSocket;
@@ -32,6 +34,8 @@ pub struct HerdrSource {
     transcripts: TranscriptEnvironment,
     tracking: TrackOptions,
     acts: ActOnce,
+    /// 用來分辨沒裝 herdr 與 herdr 沒在執行;None 一律當作有裝。
+    cli: Option<HerdrCli>,
 }
 
 impl std::fmt::Debug for HerdrSource {
@@ -55,6 +59,28 @@ impl HerdrSource {
                 pane_check_interval: options.screen_check_interval,
             },
             acts: ActOnce::default(),
+            cli: None,
+        }
+    }
+
+    pub(crate) fn with_cli(mut self, cli: HerdrCli) -> Self {
+        self.cli = Some(cli);
+        self
+    }
+
+    /// herdr 目前占用的東西(同其他來源的 [`Presence`])。沒在聽是沒執行,Agent 也就不在;其他讀不到的情況是不知道。
+    pub(crate) async fn presence(&self) -> Presence {
+        let failure = match self.state.snapshot().await {
+            Ok(snapshot) => return Presence::Read(Occupancy::of_herdr(&snapshot)),
+            Err(failure) => failure,
+        };
+        let client = self.state.client();
+        if !client.nobody_listening().await {
+            return Presence::Unknown(Some(failure));
+        }
+        match &self.cli {
+            Some(cli) if crate::herdr_setup::is_absent(Some(client), cli).await => Presence::Absent,
+            _ => Presence::NotRunning(failure),
         }
     }
 

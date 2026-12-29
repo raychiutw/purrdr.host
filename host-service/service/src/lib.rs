@@ -416,6 +416,11 @@ impl RunningHostService {
     }
 
     /// 與服務自己處理安裝／移除共用同一把鎖的外掛更新器。
+    /// 更新前的忙碌檢查:問主機服務看得到的每個來源。要在 tokio runtime 裡呼叫。
+    pub fn agent_activity(&self) -> agent_activity::HostAgentActivity {
+        agent_activity::HostAgentActivity::of(self.context.agent_sessions.clone(), tokio::runtime::Handle::current())
+    }
+
     pub fn plugin_updater(&self) -> PluginUpdater {
         self.plugin_updater.clone()
     }
@@ -526,7 +531,8 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         agent_requests.clone(),
         config.observer.as_ref().map(|options| options.screen_pacing.clone()).unwrap_or_default(),
     );
-    let herdr_source = herdr_source::HerdrSource::over(agent_state.clone(), config.transcripts.clone(), &config.observer.clone().unwrap_or_default());
+    let herdr_source = herdr_source::HerdrSource::over(agent_state.clone(), config.transcripts.clone(), &config.observer.clone().unwrap_or_default())
+        .with_cli(config.herdr_cli.clone());
     let source_pushes = config
         .observer
         .as_ref()
