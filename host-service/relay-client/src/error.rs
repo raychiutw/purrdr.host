@@ -160,8 +160,10 @@ pub enum Error {
     UsageUnsupported,
     /// 主機上沒有開啟這種 Agent 的整合,所以沒有用量。
     UsageNotEnabled,
-    /// 主機問不到用量,也沒有同一個帳號上次的值;或判斷不出這段對話用的是哪個帳號。
+    /// 主機問不到用量,也沒有同一個帳號上次的值;較舊的主機判斷不出這段對話用的是哪個帳號時也是。
     UsageUnavailable,
+    /// 主機判斷不出這段對話用的是哪個帳號,所以不說用量;再試也一樣,除非對話又有新的內容。
+    UsageAccountUnknown,
     /// 主機上的設定檔或主機自己的紀錄壞了,主機不敢用它。
     HostSettingsBroken,
     /// 附件或檔案沒有傳完,或主機存不下來;主機上沒有留下它,附件也沒有送給 Agent。可以重新上傳。
@@ -496,6 +498,7 @@ impl std::fmt::Display for Error {
             Error::AgentNotSignedIn => "This agent is not signed in with a plan on the host; sign in there, then try again.",
             Error::UsageUnsupported => "The host cannot read plan usage for this agent.",
             Error::UsageNotEnabled => "The integration for this agent is off on the host, so there is no usage to show; turn it on, then use the agent once.",
+            Error::UsageAccountUnknown => "The host cannot tell which account this chat uses, so no plan usage is shown.",
             Error::UsageUnavailable => "The host could not read the plan usage of this agent; try again later.",
             Error::HostSettingsBroken => "A settings file on the host is damaged or was changed at the same time, so Purrdr left it alone; check it on the host, then try again.",
             Error::UploadFailed => "The file was not uploaded, and nothing else was done; try again.",

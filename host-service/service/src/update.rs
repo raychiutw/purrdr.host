@@ -613,6 +613,7 @@ pub struct Updater<R: ReleaseSource, L: InstallLocation> {
     location: L,
     /// 這次只看這個頻道的最新版(`update --check --channel`),不改安裝紀錄。
     channel_override: Option<Channel>,
+    is_by_hand: bool,
 }
 
 impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
@@ -621,12 +622,19 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             source,
             location,
             channel_override: None,
+            is_by_hand: false,
         }
     }
 
     /// 這次檢查與更新都以 `channel` 為準(沒給就照安裝紀錄)。
     pub fn with_channel_override(mut self, channel: Option<Channel>) -> Self {
         self.channel_override = channel;
+        self
+    }
+
+    /// 使用者在主機上執行的,啟動前沒有占位。
+    pub fn by_hand(mut self) -> Self {
+        self.is_by_hand = true;
         self
     }
 
@@ -772,6 +780,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
     }
 
     /// 記下結果並放掉占位,過程中拿著更新鎖;別的更新正在進行時,紀錄與占位都是它的,不動。
+    /// 手動執行的沒有占位,還沒拿到鎖就結束時,占位是從 app 或背景剛啟動、還沒開始的那一次的。
     fn settle(&mut self, applied: &Result<UpdateOutcome, UpdateError>, lock: Option<UpdateLock>) {
         let result = match applied {
             Ok(UpdateOutcome::Updated { from, to }) => format!("updated {from} -> {to}"),
@@ -779,6 +788,9 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             Err(UpdateError::NotInstalled | UpdateError::InProgress) => return,
             Err(error) => format!("update failed: {}", error.summary()),
         };
+        if self.is_by_hand && lock.is_none() && self.location.is_updating() {
+            return;
+        }
         let _lock = match lock.map_or_else(|| self.location.lock(), Ok) {
             Err(UpdateError::InProgress) => return,
             lock => lock,

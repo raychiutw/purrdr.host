@@ -3240,6 +3240,11 @@
       },
       "required": ["type", "request_id"]
     },
+    "PlanUsageUnavailableReason": {
+      "description": "其他來源的對話沒有方案用量的原因(raychiutw/purrdr.host#560)。account_unknown(判斷不出這段對話用的是哪個帳號)、not_answered(這次沒有從來源問到，之後可以再試)。",
+      "type": "string",
+      "enum": ["account_unknown", "not_answered"]
+    },
     "UsageCodexResult": {
       "description": "Codex 的方案用量。有多個 bucket 時用 Codex 本身的(codex)。",
       "type": "object",
@@ -3250,6 +3255,7 @@
         "periods": { "type": "array", "items": { "$ref": "#/$defs/PlanUsagePeriod" }, "description": "依 five_hour、week 排序;Codex 沒回的週期、重置時間已過的週期不出現(可能是空陣列)。" },
         "account_email": { "type": "string", "description": "查詢時登入的帳號 email(0.56.0 起),只給裝置比對同一帳號，不寫入主機的記錄;查不到時沒有這欄。" },
         "account_workspace": { "type": "string", "description": "查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。" },
+        "unavailable_reason": { "$ref": "#/$defs/PlanUsageUnavailableReason", "description": "帶 pane_id 問其他來源的對話、而 periods 是空的又沒有帳號時才有;較舊的主機服務不帶。" },
         "stale": { "type": "boolean", "description": "true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。" }
       },
       "required": ["type", "request_id", "captured_at", "periods"]
@@ -3276,6 +3282,7 @@
         "periods": { "type": "array", "items": { "$ref": "#/$defs/PlanUsagePeriod" }, "description": "依 five_hour、week 排序(five_hour 對應 rate_limits.five_hour,week 對應 seven_day);可能是空陣列。" },
         "account_email": { "type": "string", "description": "查詢時登入的帳號 email(0.56.0 起),只給裝置比對同一帳號，不寫入主機的記錄;查不到時沒有這欄。" },
         "account_workspace": { "type": "string", "description": "查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。" },
+        "unavailable_reason": { "$ref": "#/$defs/PlanUsageUnavailableReason", "description": "帶 pane_id 問其他來源的對話、而 periods 是空的又沒有帳號時才有;較舊的主機服務不帶。" },
         "stale": { "type": "boolean", "description": "true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。" }
       },
       "required": ["type", "request_id", "installed", "periods"]

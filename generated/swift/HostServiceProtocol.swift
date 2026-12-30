@@ -7933,6 +7933,21 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
+    /// 其他來源的對話沒有方案用量的原因(raychiutw/purrdr.host#560)。account_unknown(判斷不出這段對話用的是哪個帳號)、not_answered(這次沒有從來源問到，之後可以再試)。
+    public enum PlanUsageUnavailableReason: String, Codable, Sendable, CaseIterable {
+        case accountUnknown = "account_unknown"
+        case notAnswered = "not_answered"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = PlanUsageUnavailableReason(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
     /// Codex 的方案用量。有多個 bucket 時用 Codex 本身的(codex)。
     public struct UsageCodexResult: Codable, Sendable, Equatable {
         public var requestId: String
@@ -7944,15 +7959,18 @@ extension HostServiceProtocol {
         public var accountEmail: String?
         /// 查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。
         public var accountWorkspace: String?
+        /// 帶 pane_id 問其他來源的對話、而 periods 是空的又沒有帳號時才有;較舊的主機服務不帶。
+        public var unavailableReason: PlanUsageUnavailableReason?
         /// true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。
         public var stale: Bool?
 
-        public init(requestId: String, capturedAt: String, periods: [PlanUsagePeriod], accountEmail: String? = nil, accountWorkspace: String? = nil, stale: Bool? = nil) {
+        public init(requestId: String, capturedAt: String, periods: [PlanUsagePeriod], accountEmail: String? = nil, accountWorkspace: String? = nil, unavailableReason: PlanUsageUnavailableReason? = nil, stale: Bool? = nil) {
             self.requestId = requestId
             self.capturedAt = capturedAt
             self.periods = periods
             self.accountEmail = accountEmail
             self.accountWorkspace = accountWorkspace
+            self.unavailableReason = unavailableReason
             self.stale = stale
         }
 
@@ -7962,6 +7980,7 @@ extension HostServiceProtocol {
             case periods
             case accountEmail = "account_email"
             case accountWorkspace = "account_workspace"
+            case unavailableReason = "unavailable_reason"
             case stale
         }
     }
@@ -8004,16 +8023,19 @@ extension HostServiceProtocol {
         public var accountEmail: String?
         /// 查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。
         public var accountWorkspace: String?
+        /// 帶 pane_id 問其他來源的對話、而 periods 是空的又沒有帳號時才有;較舊的主機服務不帶。
+        public var unavailableReason: PlanUsageUnavailableReason?
         /// true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。
         public var stale: Bool?
 
-        public init(requestId: String, installed: Bool, capturedAt: String? = nil, periods: [PlanUsagePeriod], accountEmail: String? = nil, accountWorkspace: String? = nil, stale: Bool? = nil) {
+        public init(requestId: String, installed: Bool, capturedAt: String? = nil, periods: [PlanUsagePeriod], accountEmail: String? = nil, accountWorkspace: String? = nil, unavailableReason: PlanUsageUnavailableReason? = nil, stale: Bool? = nil) {
             self.requestId = requestId
             self.installed = installed
             self.capturedAt = capturedAt
             self.periods = periods
             self.accountEmail = accountEmail
             self.accountWorkspace = accountWorkspace
+            self.unavailableReason = unavailableReason
             self.stale = stale
         }
 
@@ -8024,6 +8046,7 @@ extension HostServiceProtocol {
             case periods
             case accountEmail = "account_email"
             case accountWorkspace = "account_workspace"
+            case unavailableReason = "unavailable_reason"
             case stale
         }
     }

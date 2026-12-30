@@ -575,7 +575,7 @@ impl Connection {
 
     /// 同 [`Connection::plan_usage`],給 [`Connection::other_chats`] 裡的聊天,問的是這段對話用的帳號;需要 [`Capability::OtherUsage`]。
     /// 和主機登入的是同一個帳號時,拿到的就是 [`Connection::plan_usage`] 的那一份;怎麼判斷同一個方案見 [`PlanAccount`](crate::PlanAccount)。
-    /// 這種 Agent 沒有是 [`Error::UsageUnsupported`],主機判斷不出是哪個帳號或問不到是 [`Error::UsageUnavailable`],工具不能用是 [`Error::SourceUnavailable`]。
+    /// 這種 Agent 沒有是 [`Error::UsageUnsupported`],主機判斷不出是哪個帳號是 [`Error::UsageAccountUnknown`],問不到是 [`Error::UsageUnavailable`],工具不能用是 [`Error::SourceUnavailable`]。
     pub async fn other_plan_usage(&self, chat: &OtherChat) -> Result<PlanUsage, Error> {
         usage::plan_of_other(&self.host, chat, false).await
     }

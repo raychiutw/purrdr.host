@@ -78,11 +78,11 @@ use crate::protocol::{
     FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
     HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, HerdrUpdateResult, HerdrUpdateStatusResult, PROTOCOL_VERSION, PairedDevice,
     PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
-    PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult,
-    QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted,
-    ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes,
-    ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome,
-    Workspace,
+    PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PlanUsageUnavailableReason, PushTestResult, QuestionAnswer,
+    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed,
+    ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection,
+    TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -1178,7 +1178,12 @@ impl SharedHandlers {
     }
 
     /// Claude 與 Codex 的方案用量;`Ok(None)` 是沒有用量可回報。
-    async fn usage_of_pane(&self, agent: AgentKind, pane_id: Option<&str>, refresh: Option<bool>) -> Result<Option<ServedUsage>, UsageFailure> {
+    async fn usage_of_pane(
+        &self,
+        agent: AgentKind,
+        pane_id: Option<&str>,
+        refresh: Option<bool>,
+    ) -> Result<Result<ServedUsage, PlanUsageUnavailableReason>, UsageFailure> {
         self.plan_usage.of_pane(&self.agent_sessions, agent, pane_id, refresh == Some(true)).await
     }
 
@@ -1401,17 +1406,19 @@ impl SharedHandlers {
             ClientMessage::UsageCodex(request) => {
                 let pane = request.pane_id.as_deref();
                 let outcome = self.usage_of_pane(AgentKind::Codex, pane, request.refresh).await;
-                match outcome.transpose() {
-                    Some(outcome) => plan_usage::codex_reply(request.request_id, outcome),
-                    None => plan_usage::codex_none(request.request_id),
+                match outcome {
+                    Ok(Err(reason)) => plan_usage::codex_none(request.request_id, reason),
+                    Ok(Ok(served)) => plan_usage::codex_reply(request.request_id, Ok(served)),
+                    Err(failure) => plan_usage::codex_reply(request.request_id, Err(failure)),
                 }
             }
             ClientMessage::UsageClaude(request) => {
                 let pane = request.pane_id.as_deref();
                 let outcome = self.usage_of_pane(AgentKind::Claude, pane, request.refresh).await;
-                match outcome.transpose() {
-                    Some(outcome) => plan_usage::claude_reply(request.request_id, outcome),
-                    None => plan_usage::claude_none(request.request_id),
+                match outcome {
+                    Ok(Err(reason)) => plan_usage::claude_none(request.request_id, reason),
+                    Ok(Ok(served)) => plan_usage::claude_reply(request.request_id, Ok(served)),
+                    Err(failure) => plan_usage::claude_reply(request.request_id, Err(failure)),
                 }
             }
             message @ (ClientMessage::UsageSessionContext(_)

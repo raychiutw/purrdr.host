@@ -1096,7 +1096,10 @@ fn linux_helper_needs_systemd_run_and_does_not_pass_the_release_source() {
     assert!(missing.is_err(), "沒有 systemd-run 時不改用會被一起結束的方式");
     assert!(launched.is_ok(), "{launched:?}");
     let arguments = std::fs::read_to_string(record).unwrap();
-    assert!(arguments.starts_with("--user --collect --quiet /bin/true update --yes"), "{arguments}");
+    assert!(
+        arguments.starts_with("--user --collect --quiet --setenv=PURRDR_UPDATE_LAUNCHED=1 /bin/true update --yes"),
+        "{arguments}"
+    );
     assert!(!arguments.contains("--setenv"), "{arguments}");
 }
 

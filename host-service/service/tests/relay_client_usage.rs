@@ -374,10 +374,18 @@ async fn why_another_tools_chat_has_no_usage_can_be_told_apart(way: Way) {
     }
     found.sort_by_key(|(name, _)| *name);
     let results: Vec<_> = found.into_iter().map(|(_, result)| result).collect();
-    let (unknown, unsupported) = (Err(Error::UsageUnavailable), Err(Error::UsageUnsupported));
+    let (unknown, unsupported) = (Err(Error::UsageAccountUnknown), Err(Error::UsageUnsupported));
     assert_eq!(results, [unknown, unknown, unsupported, unsupported, unknown]);
 
     let chat = |key: &str| chats.iter().find(|chat| chat.name.as_deref() == Some(&format!("對話 {key}"))).unwrap();
+    tool.fail_usage();
+    for key in ["chat-1", "chat-2"] {
+        assert_eq!(
+            within(connection.other_plan_usage(chat(key))).await,
+            Err(Error::UsageUnavailable),
+            "工具沒有回答:{key}"
+        );
+    }
     let context = async |chat: &OtherChat| within(connection.other_context_usage(chat)).await.map(|found| found.map(|_| ()));
     assert_eq!(context(chat("chat-5")).await, Err(Error::ActionUnsupported));
     assert_eq!(context(chat("chat-1")).await, Err(Error::ConversationUnavailable), "還沒有對話內容");

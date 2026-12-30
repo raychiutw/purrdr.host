@@ -3858,6 +3858,18 @@ pub struct UsageCodex {
     pub pane_id: Option<String>,
 }
 
+/// 其他來源的對話沒有方案用量的原因(raychiutw/purrdr.host#560)。account_unknown(判斷不出這段對話用的是哪個帳號)、not_answered(這次沒有從來源問到，之後可以再試)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PlanUsageUnavailableReason {
+    #[serde(rename = "account_unknown")]
+    AccountUnknown,
+    #[serde(rename = "not_answered")]
+    NotAnswered,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
 /// Codex 的方案用量。有多個 bucket 時用 Codex 本身的(codex)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageCodexResult {
@@ -3872,6 +3884,9 @@ pub struct UsageCodexResult {
     /// 查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_workspace: Option<String>,
+    /// 帶 pane_id 問其他來源的對話、而 periods 是空的又沒有帳號時才有;較舊的主機服務不帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<PlanUsageUnavailableReason>,
     /// true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<bool>,
@@ -3906,6 +3921,9 @@ pub struct UsageClaudeResult {
     /// 查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_workspace: Option<String>,
+    /// 帶 pane_id 問其他來源的對話、而 periods 是空的又沒有帳號時才有;較舊的主機服務不帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<PlanUsageUnavailableReason>,
     /// true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<bool>,

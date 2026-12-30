@@ -7,7 +7,7 @@ use super::interactive::install_interactively;
 use super::location::InstalledService;
 use super::non_interactive::{asks_questions, failure_json, success_json};
 use super::settings::{InstallSettings, RequestedSettings, SettingsError, assume_yes, ignored_options};
-use super::system::{CliHostSystem, ProcessHostSystem};
+use super::system::{CliHostSystem, LAUNCHED_BY_SERVICE, ProcessHostSystem};
 use super::{HostEnvironment, InstallCommand, InstallError, InstallOptions, Installer, rerun_install_command, shell_quoted};
 use crate::herdr_socket::SocketEnvironment;
 use crate::prompter::TerminalPrompter;
@@ -202,6 +202,9 @@ fn run_update(environment: HostEnvironment, check_only: bool, assume_yes: bool, 
         }
     }
     let mut updater = updater(environment).with_channel_override(channel);
+    if std::env::var_os(LAUNCHED_BY_SERVICE).is_none() {
+        updater = updater.by_hand();
+    }
     let (installed, latest) = match updater.check().and_then(|check| check.versions()) {
         Ok(versions) => versions,
         Err(error) => {

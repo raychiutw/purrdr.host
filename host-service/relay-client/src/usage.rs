@@ -3,8 +3,8 @@
 use std::time::{Duration, SystemTime};
 
 use purrdr_protocol::{
-    AntigravityModelGroup, ClientMessage, PlanUsagePeriod, PlanUsagePeriodKind, ServerMessage, TranscriptContext, TranscriptFollow, TranscriptUnfollow,
-    UsageAntigravity, UsageClaude, UsageCodex,
+    AntigravityModelGroup, ClientMessage, PlanUsagePeriod, PlanUsagePeriodKind, PlanUsageUnavailableReason, ServerMessage, TranscriptContext, TranscriptFollow,
+    TranscriptUnfollow, UsageAntigravity, UsageClaude, UsageCodex,
 };
 
 use crate::capability::Capability;
@@ -148,7 +148,8 @@ impl Asked {
         }
     }
 
-    async fn plan(self, host: &Host, chat: Option<&OtherChat>, refresh: bool) -> Result<PlanUsage, Error> {
+    /// 帳號與額度都沒有時一併給主機說的原因。
+    async fn plan(self, host: &Host, chat: Option<&OtherChat>, refresh: bool) -> Result<(PlanUsage, Option<PlanUsageUnavailableReason>), Error> {
         let refresh = refresh.then_some(true);
         let (needs, within) = match chat {
             Some(_) => (Capability::OtherUsage, OTHER_PLAN_TIMEOUT),
@@ -162,11 +163,17 @@ impl Asked {
         Ok(match host.read_within(within, needs, Error::HostTooOld, ask).await? {
             ServerMessage::UsageClaudeResult(read) => {
                 let account = PlanAccount::of(read.account_email, read.account_workspace);
-                PlanUsage::of_account(read.captured_at, read.stale, read.periods, account)
+                (
+                    PlanUsage::of_account(read.captured_at, read.stale, read.periods, account),
+                    read.unavailable_reason,
+                )
             }
             ServerMessage::UsageCodexResult(read) => {
                 let account = PlanAccount::of(read.account_email, read.account_workspace);
-                PlanUsage::of_account(Some(read.captured_at), read.stale, read.periods, account)
+                (
+                    PlanUsage::of_account(Some(read.captured_at), read.stale, read.periods, account),
+                    read.unavailable_reason,
+                )
             }
             _ => return Err(Error::ConnectionFailed),
         })
@@ -176,20 +183,23 @@ impl Asked {
 pub(crate) async fn plan(host: &Host, kind: &AgentKind, refresh: bool) -> Result<PlanUsage, Error> {
     host.require(Capability::Usage)?;
     match Asked::of(kind) {
-        Some(asked) => asked.plan(host, None, refresh).await,
+        Some(asked) => asked.plan(host, None, refresh).await.map(|(usage, _)| usage),
         None if kind.as_str() == "agy" => antigravity(host).await,
         None => Err(Error::UsageUnsupported),
     }
 }
 
-/// 主機判斷不出這段對話用哪個帳號時,帳號與額度都沒有。
+/// 沒有用量可說時,帳號與額度都沒有。
 pub(crate) async fn plan_of_other(host: &Host, chat: &OtherChat, refresh: bool) -> Result<PlanUsage, Error> {
     host.require(Capability::OtherUsage)?;
     chat.require_source()?;
     let asked = chat.kind.as_ref().and_then(Asked::of).ok_or(Error::UsageUnsupported)?;
-    let usage = asked.plan(host, Some(chat), refresh).await?;
+    let (usage, why_none) = asked.plan(host, Some(chat), refresh).await?;
     if usage.account.is_none() && usage.limits.is_empty() {
-        return Err(Error::UsageUnavailable);
+        return Err(match why_none {
+            Some(PlanUsageUnavailableReason::AccountUnknown) => Error::UsageAccountUnknown,
+            _ => Error::UsageUnavailable,
+        });
     }
     Ok(usage)
 }

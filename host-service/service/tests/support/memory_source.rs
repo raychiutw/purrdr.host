@@ -86,6 +86,7 @@ struct State {
     added: Vec<PathBuf>,
     created: Vec<NewInSource>,
     usage: SessionUsage,
+    usage_fails: bool,
     context: Option<TranscriptContext>,
 }
 
@@ -247,6 +248,7 @@ impl MemorySource {
                 added: Vec::new(),
                 created: Vec::new(),
                 usage: SessionUsage::default(),
+                usage_fails: false,
                 context: None,
             })),
         })
@@ -344,6 +346,11 @@ impl MemorySource {
     }
 
     /// 沒有呼叫過的沒有用量可回報。
+    /// 之後問用量都沒有回答。
+    pub fn fail_usage(&self) {
+        self.state().usage_fails = true;
+    }
+
     pub fn use_plan(&self, usage: SessionUsage) {
         self.state().usage = usage;
     }
@@ -495,7 +502,13 @@ impl AgentCreating for MemorySource {
 
 impl AgentUsage for MemorySource {
     fn usage(&self, _: ActTarget) -> BoxFuture<'static, Result<SessionUsage, SourceFailure>> {
-        Box::pin(std::future::ready(Ok(self.state().usage.clone())))
+        let state = self.state();
+        let usage = if state.usage_fails {
+            Err(SourceFailure::Unavailable)
+        } else {
+            Ok(state.usage.clone())
+        };
+        Box::pin(std::future::ready(usage))
     }
 }
 

@@ -13,7 +13,7 @@ use crate::antigravity_usage::AntigravityUsage;
 use crate::claude_cli::{self, ClaudeCli};
 use crate::codex_usage::{self, CodexCli};
 use crate::connection::error;
-use crate::protocol::{ErrorCode, PlanUsagePeriod, ServerMessage, UsageClaudeResult, UsageCodexResult};
+use crate::protocol::{ErrorCode, PlanUsagePeriod, PlanUsageUnavailableReason, ServerMessage, UsageClaudeResult, UsageCodexResult};
 use crate::source_usage::SourceUsage;
 use crate::transcript::{TranscriptEnvironment, codex_home};
 use crate::update_push::pairings;
@@ -187,17 +187,17 @@ impl PlanUsage {
     }
 
     /// `pane_id` 是其他 Agent 來源的 Pane 時看那段對話用哪個帳號,否則是這台主機登入的帳號。
-    /// `Ok(None)` 是沒有用量可回報。`agent` 只能是 Claude 或 Codex。
+    /// `Ok(Err(_))` 是沒有用量可回報與原因。`agent` 只能是 Claude 或 Codex。
     pub async fn of_pane(
         &self,
         sessions: &ConnectionSessions,
         agent: AgentKind,
         pane_id: Option<&str>,
         refresh: bool,
-    ) -> Result<Option<ServedUsage>, UsageFailure> {
+    ) -> Result<Result<ServedUsage, PlanUsageUnavailableReason>, UsageFailure> {
         match pane_id.filter(|pane_id| sessions.is_from_source(pane_id)) {
             Some(pane_id) => self.sources.read(self, sessions, agent, pane_id, refresh).await,
-            None => self.of_host(agent, refresh).await.map(Some),
+            None => self.of_host(agent, refresh).await.map(Ok),
         }
     }
 
@@ -311,6 +311,7 @@ pub(crate) fn codex_reply(request_id: String, outcome: Result<ServedUsage, Usage
                 account_email,
                 account_workspace,
                 stale: served.stale.then_some(true),
+                unavailable_reason: None,
             })
         }
         Err(UsageFailure::NotFound) => error(Some(request_id), ErrorCode::CodexNotFound, "codex was not found on this host"),
@@ -332,6 +333,7 @@ pub(crate) fn claude_reply(request_id: String, outcome: Result<ServedUsage, Usag
                 account_email,
                 account_workspace,
                 stale: served.stale.then_some(true),
+                unavailable_reason: None,
             })
         }
         Err(UsageFailure::NotFound) => error(Some(request_id), ErrorCode::ClaudeCliNotFound, "claude was not found on this host"),
@@ -345,7 +347,7 @@ pub(crate) fn claude_reply(request_id: String, outcome: Result<ServedUsage, Usag
 }
 
 /// 來源的對話判斷不出用量時的回應:沒有週期、沒有帳號。
-pub(crate) fn claude_none(request_id: String) -> ServerMessage {
+pub(crate) fn claude_none(request_id: String, reason: PlanUsageUnavailableReason) -> ServerMessage {
     ServerMessage::UsageClaudeResult(UsageClaudeResult {
         request_id,
         installed: true,
@@ -354,10 +356,11 @@ pub(crate) fn claude_none(request_id: String) -> ServerMessage {
         account_email: None,
         account_workspace: None,
         stale: None,
+        unavailable_reason: Some(reason),
     })
 }
 
-pub(crate) fn codex_none(request_id: String) -> ServerMessage {
+pub(crate) fn codex_none(request_id: String, reason: PlanUsageUnavailableReason) -> ServerMessage {
     ServerMessage::UsageCodexResult(UsageCodexResult {
         request_id,
         captured_at: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
@@ -365,6 +368,7 @@ pub(crate) fn codex_none(request_id: String) -> ServerMessage {
         account_email: None,
         account_workspace: None,
         stale: None,
+        unavailable_reason: Some(reason),
     })
 }
 

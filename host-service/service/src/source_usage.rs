@@ -10,6 +10,7 @@ use crate::agent_kind::AgentKind;
 use crate::agent_sessions::ConnectionSessions;
 use crate::agent_source::{HostLogin, ReportedUsage, SessionUsage};
 use crate::plan_usage::{PlanUsage, ServedUsage, UsageAccount, UsageFailure, UsageSnapshot, without_expired_periods};
+use crate::protocol::PlanUsageUnavailableReason as NoUsage;
 
 const MINIMUM_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const SOURCE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,7 +30,7 @@ pub(crate) struct SourceUsage {
 }
 
 impl SourceUsage {
-    /// `Ok(None)` 是沒有用量可回報;錯誤是本機讀法的錯誤。
+    /// `Ok(Err(_))` 是沒有用量可回報與原因;錯誤是本機讀法的錯誤。
     pub async fn read(
         &self,
         host: &PlanUsage,
@@ -37,16 +38,17 @@ impl SourceUsage {
         agent: AgentKind,
         pane_id: &str,
         refresh: bool,
-    ) -> Result<Option<ServedUsage>, UsageFailure> {
+    ) -> Result<Result<ServedUsage, NoUsage>, UsageFailure> {
         let Some(entry) = self.entry(sessions, agent, pane_id) else {
-            return Ok(None);
+            return Ok(Err(NoUsage::NotAnswered));
         };
         let mut entry = entry.lock().await;
         let ask = refresh || entry.asked.is_none_or(|asked| asked.elapsed() >= MINIMUM_INTERVAL);
         let mut answered = false;
+        let mut none = NoUsage::AccountUnknown;
         if ask {
             let Some(asked) = sessions.usage(pane_id) else {
-                return Ok(None);
+                return Ok(Err(NoUsage::AccountUnknown));
             };
             entry.asked = None;
             match tokio::time::timeout(SOURCE_TIMEOUT, asked).await {
@@ -56,6 +58,7 @@ impl SourceUsage {
                 }
                 // 問不到時保留同一段對話上次的值。
                 Ok(Err(_)) | Err(_) => {
+                    none = NoUsage::NotAnswered;
                     if let Some(reported) = &mut entry.usage.reported {
                         reported.stale = true;
                     }
@@ -67,7 +70,7 @@ impl SourceUsage {
         if answered && !entry.usage.may_change && matches!(served, Ok(Some(_))) {
             entry.asked = Some(Instant::now());
         }
-        served
+        served.map(|served| served.ok_or(none))
     }
 
     fn entry(&self, sessions: &ConnectionSessions, agent: AgentKind, pane_id: &str) -> Option<Arc<tokio::sync::Mutex<Entry>>> {

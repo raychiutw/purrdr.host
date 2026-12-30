@@ -446,6 +446,26 @@ async fn an_update_run_on_the_host_meanwhile_leaves_the_one_from_the_app_underwa
 }
 
 #[tokio::test]
+async fn an_update_run_on_the_host_that_never_began_does_not_end_the_one_from_the_app() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.5.1", "");
+    let mut client = managed.client(false).await;
+    client.request(update("m1")).await;
+    let unreachable = HttpReleaseSource::at("http://127.0.0.1:1");
+    let mut by_hand = Updater::new(unreachable, managed.location()).by_hand();
+
+    assert!(by_hand.apply().is_err());
+    let after_failure = client.request(status("m2")).await;
+    by_hand.failed_before_applying(&UpdateError::Io("no network".into()));
+    let after_check = client.request(status("m3")).await;
+
+    for meanwhile in [after_failure, after_check] {
+        assert_eq!(meanwhile["updating"], true, "{meanwhile}");
+        assert_eq!(meanwhile["last_update"]["result"], "update to 0.5.1 started", "{meanwhile}");
+    }
+}
+
+#[tokio::test]
 async fn an_update_that_ends_while_the_status_is_read_is_not_reported_as_over_with_the_old_result() {
     let managed = ManagedHost::start().await;
     let mut helper = managed.location();
