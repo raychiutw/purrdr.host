@@ -3590,6 +3590,26 @@ mod tests {
             let asked = self.request().await;
             self.reply(listed(&asked, chats)).await;
         }
+
+        /// 列表都是 `chats`,接受 Workspace 的訂閱並讓它再讀一次;一直只讀列表、不訂閱就失敗。
+        async fn subscribes_to_workspaces(&mut self, chats: &[(&str, &str, &str)]) -> Value {
+            for _ in 0..8 {
+                let asked = self.request().await;
+                match asked["type"].as_str().unwrap() {
+                    "agents.list" => self.reply(workspace(&asked, chats)).await,
+                    "events.subscribe" => {
+                        let stream = asked["stream_id"].clone();
+                        self.reply(json!({"type": "events.subscribe.result", "request_id": asked["request_id"], "stream_id": stream}))
+                            .await;
+                        let asked = self.request().await;
+                        self.reply(workspace(&asked, chats)).await;
+                        return stream;
+                    }
+                    _ => {}
+                }
+            }
+            panic!("不停重讀列表,沒有重新訂閱");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -3709,6 +3729,54 @@ mod tests {
         }
         assert_eq!(soon(updates.next()).await.unwrap().map(|listed| listed[0].tabs.len()), Ok(2));
         while host.request().await["type"] != "events.subscribe" {}
+    }
+
+    const ONE_CHAT: [(&str, &str, &str); 1] = [("a", "idle", "s1")];
+
+    /// 看著一個 Workspace,直到訂閱成立、列表也重讀過。
+    async fn workspaces_followed(updates: &mut WorkspaceUpdates, host: &mut Host) -> Value {
+        let asked = host.request().await;
+        host.reply(workspace(&asked, &ONE_CHAT)).await;
+        soon(updates.next()).await.unwrap().unwrap();
+        host.subscribes_to_workspaces(&ONE_CHAT).await
+    }
+
+    /// 沒有事件就不再讀,有事件還收得到變化。
+    async fn workspaces_still_followed(updates: &mut WorkspaceUpdates, host: &mut Host, stream: &Value) {
+        assert!(timeout(Duration::from_secs(30), host.request()).await.is_err(), "沒有事件就不再讀");
+        host.pushes(stream, "pane.agent_detected", "b").await;
+        let asked = host.request().await;
+        host.reply(workspace(&asked, &[("a", "idle", "s1"), ("b", "idle", "s2")])).await;
+        assert_eq!(soon(updates.next()).await.unwrap().unwrap()[0].tabs.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspaces_are_subscribed_to_again_after_the_host_forgot_the_session() {
+        let (mut relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        workspaces_followed(&mut updates, &mut host).await;
+
+        host.relay_closes(None).await;
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        let stream = host.subscribes_to_workspaces(&ONE_CHAT).await;
+        workspaces_still_followed(&mut updates, &mut host, &stream).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspaces_are_subscribed_to_again_when_events_came_faster_than_they_were_read() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let stream = workspaces_followed(&mut updates, &mut host).await;
+
+        host.pushes(&stream, "pane.agent_detected", "a").await;
+        let asked = host.request().await;
+        for _ in 0..300 {
+            host.pushes(&stream, "pane.agent_detected", "a").await;
+        }
+        host.reply(workspace(&asked, &ONE_CHAT)).await;
+        let stream = host.subscribes_to_workspaces(&ONE_CHAT).await;
+        workspaces_still_followed(&mut updates, &mut host, &stream).await;
     }
 
     #[tokio::test(start_paused = true)]

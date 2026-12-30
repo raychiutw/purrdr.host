@@ -257,12 +257,10 @@ impl Follow for Watch {
                     refusals = Refusals::default();
                     let mut panes = self.read(host, outlet).await?;
                     while panes == watched {
-                        let mut event = events.next().await;
-                        while let Some(ready) = event {
-                            if matches!(ready, ServerMessage::EventsEnded(_)) {
-                                return Ok(());
-                            }
-                            event = events.ready();
+                        let Some(first) = events.next().await else { return Ok(()) };
+                        let mut changes = std::iter::once(first).chain(std::iter::from_fn(|| events.ready()));
+                        if changes.any(|change| matches!(change, ServerMessage::EventsEnded(_))) {
+                            return Ok(());
                         }
                         panes = self.read(host, outlet).await?;
                     }
