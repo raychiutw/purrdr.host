@@ -130,6 +130,14 @@ impl Credentials {
         }
     }
 
+    /// 經中繼連線時用的是哪一個中繼服務(`https://…`),可以顯示;其他連線方式沒有,不代表主機沒有設定中繼。
+    pub fn relay_address(&self) -> Option<&str> {
+        match &self.access {
+            Access::Relay(relay) => Some(&relay.relay_url),
+            Access::Direct(_) => None,
+        }
+    }
+
     /// 存進系統安全儲存區用的內容;含金鑰與權杖,不可存成明文檔案或寫進記錄。
     pub fn to_secret_string(&self) -> String {
         let device_token = self.device_token.clone();

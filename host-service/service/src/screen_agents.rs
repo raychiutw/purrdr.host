@@ -7,6 +7,7 @@
 //! - **背景 agents 窗格**:最後一個 `⏺ main`(或 `● main`)標頭之後的列,`<記號> <種類>  <任務>  <經過時間> · ↓ <tokens> tokens`。
 //!   標頭之後第一個非空行不是列、或行首是認得的列記號卻湊不成一列(欄位改版),整份是 `unknown`,不給半套清單
 //!   (列數與 token 會對不上);列之後遇到不是列也不是 `↓ N more` 的行,窗格就在那裡結束。
+//!   只在等自己開的背景工作的那一列寫的是 `<記號> <種類>  waiting on 1 shell · <任務> · since 3:49 AM`(2.1.358),沒有經過時間與 tokens。
 //! - **狀態列**:輸入框(上分隔線、`❯` 輸入列、下分隔線)下方、背景 agents 窗格標頭之前的各行;只有 Claude 內建的
 //!   `? for shortcuts` 不算。湊不出完整輸入框(畫面截斷、輸入超過一行)是正常狀態,回 `none`、不記診斷。
 //!   警告種類:`limit`(limit reached／exceeded)、`warning`(⚠ 或 warning 字樣)。
@@ -43,6 +44,9 @@ const WARNING_SYMBOL: char = '⚠';
 /// 停掉的背景子代理列,經過時間前的字樣。
 const STOPPED_PREFIX: &str = "stopped · ";
 
+/// 自己這一輪做完、在等自己開的背景工作的列,任務前的字樣(2.1.358)。
+const WAITING_PREFIX: &str = "waiting on ";
+
 /// 摘要分段的分隔字元。
 const SUMMARY_SEPARATORS: [char; 4] = ['·', '│', '|', '•'];
 
@@ -69,6 +73,7 @@ fn status_bar_reading(state: StructuredReadingState) -> StatusBarReading {
         warning: None,
         bottom_rows: None,
         screen_rows: None,
+        whole_screen: None,
     }
 }
 
@@ -88,6 +93,7 @@ fn found_status_bar(lines: Vec<String>, warning: Option<StatusBarWarning>) -> St
         warning,
         bottom_rows: None,
         screen_rows: None,
+        whole_screen: None,
     }
 }
 
@@ -185,7 +191,17 @@ fn pane_row(line: &str) -> Option<AgentsPaneRow> {
     if body.len() - task_and_elapsed.len() < 2 {
         return None;
     }
-    let (before_dot, tokens_text) = split_tokens(task_and_elapsed)?;
+    if let Some((waiting_on, task)) = waiting(task_and_elapsed) {
+        return Some(AgentsPaneRow {
+            state,
+            kind: kind.to_owned(),
+            task: task.to_owned(),
+            elapsed_seconds: 0,
+            waiting_on: Some(waiting_on.to_owned()),
+            tokens: None,
+        });
+    }
+    let (before_dot, tokens_text) = split_tokens(without_queued(task_and_elapsed))?;
     let (task, elapsed_seconds, stopped) = split_task_and_elapsed(before_dot)?;
     Some(AgentsPaneRow {
         // 停掉的子代理記號仍是 ◯,只在經過時間前多 `stopped · `(2.1.355,#429):不算執行中。
@@ -193,8 +209,52 @@ fn pane_row(line: &str) -> Option<AgentsPaneRow> {
         kind: kind.to_owned(),
         task: task.to_owned(),
         elapsed_seconds,
+        waiting_on: None,
         tokens: parse_tokens(tokens_text),
     })
+}
+
+/// `waiting on 1 shell, 1 monitor · <任務> · since 3:49 AM` → 等什麼與任務。放不下時結尾被截成 `…`,可能連任務都看不到;一般的列以 tokens 結尾,不會是這種。
+fn waiting(text: &str) -> Option<(&str, &str)> {
+    let text = without_queued(text);
+    let rest = text.strip_prefix(WAITING_PREFIX)?;
+    if split_tokens(text).is_some() {
+        return None;
+    }
+    let Some((waiting_on, rest)) = rest.split_once(" · ") else {
+        let shown = rest.strip_suffix('…')?;
+        let (known, last) = shown.rsplit_once(", ").map_or((None, shown), |(known, last)| (Some(known), last));
+        let after_count = last.trim_start_matches(|character: char| character.is_ascii_digit());
+        let is_cut_count = after_count.len() < last.len() && (after_count.is_empty() || after_count.starts_with(' '));
+        let can_be_read = (last.is_empty() || is_cut_count) && known.is_none_or(are_counted);
+        return can_be_read.then_some((rest, ""));
+    };
+    if !are_counted(waiting_on) {
+        return None;
+    }
+    let task = match rest.rsplit_once(" · ") {
+        Some((task, since)) if since.starts_with("since ") => task,
+        Some((task, since)) if since.strip_suffix('…').is_some_and(|start| "since ".starts_with(start)) => task,
+        _ if rest.ends_with('…') => rest,
+        _ => return None,
+    };
+    Some((waiting_on, task))
+}
+
+/// `1 shell, 2 monitors`。
+fn are_counted(waiting_on: &str) -> bool {
+    waiting_on.split(", ").all(|part| {
+        let (count, unit) = part.split_once(' ').unwrap_or_default();
+        !count.is_empty() && count.chars().all(|character| character.is_ascii_digit()) && !unit.is_empty()
+    })
+}
+
+/// 去掉結尾的 `· 1 queued`(還沒交給它的訊息)。
+fn without_queued(text: &str) -> &str {
+    match text.rsplit_once(" · ") {
+        Some((row, queued)) if queued.strip_suffix(" queued").is_some_and(|count| count.parse::<u32>().is_ok()) => row,
+        _ => text,
+    }
 }
 
 /// 切掉結尾的 `· ↓ <數字> tokens`:回傳前面的部分與數字文字。
@@ -229,7 +289,7 @@ fn parse_tokens(text: &str) -> Option<i64> {
     Some((value * multiplier).round() as i64)
 }
 
-/// 任務與經過時間:最後一組(至少兩個空白隔開)能整段讀成經過時間的,在它左邊的是任務;
+/// 任務與經過時間:最後一組(至少兩個空白隔開;任務被截成 `…` 時只有一個)能整段讀成經過時間的,在它左邊的是任務;
 /// 從左往右找第一組,任務裡出現兩個空白或 `5m` 這種字樣時也對(同 app 的惰性比對)。
 fn split_task_and_elapsed(text: &str) -> Option<(&str, i64, bool)> {
     let mut search_from = 0;
@@ -239,7 +299,8 @@ fn split_task_and_elapsed(text: &str) -> Option<(&str, i64, bool)> {
         let after_run = rest.trim_start();
         let run_end = text.len() - after_run.len();
         search_from = run_end;
-        if run_end - run_start < 2 || run_start == 0 {
+        let is_cut = text[..run_start].ends_with('…');
+        if run_end - run_start < 2 && !is_cut || run_start == 0 {
             continue;
         }
         let (elapsed, stopped) = after_run.strip_prefix(STOPPED_PREFIX).map_or((after_run, false), |elapsed| (elapsed, true));

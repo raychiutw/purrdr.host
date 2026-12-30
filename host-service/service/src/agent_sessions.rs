@@ -15,22 +15,24 @@ use crate::agent_kind::AgentKind;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SessionUsage, SourceChange, SourceFailure,
-    SourceSession, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentCreating, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SessionUsage, SourceChange,
+    SourceFailure, SourceSession, SwitchEnd, Unavailable,
 };
-use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, Viewport};
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, TerminalTurn, Viewport};
 use crate::connection::sendable_status;
 use crate::herdr_client::HerdrFailure;
 use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_source::HerdrSource;
+use crate::pane_lock::{PaneLocks, PaneTurn};
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
-    Ade, AdeState, Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult,
-    PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
+    Ade, AdeSetup, AdeState, Agent, AgentCapability, AgentControlsState, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus,
+    AgentSwitchControl, AgentsListResult, PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
 };
 use crate::random_key::random_key;
 use crate::source_attention::{SourceAttention, SourcePushes};
 use crate::source_requests::{Asked, Given, ReplyDraft, SourceRequests};
+use crate::switch_observations::SwitchObservations;
 use crate::terminal_model::Replay;
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
@@ -89,7 +91,7 @@ fn local_folders(folders: impl Iterator<Item = String>, windows: bool) -> Vec<St
 }
 
 #[derive(Debug)]
-pub(crate) enum Presence {
+pub(crate) enum InUse {
     /// 沒有裝或沒有設定:等於不存在。
     Absent,
     /// herdr 有裝但沒在執行。
@@ -116,7 +118,9 @@ pub(crate) struct AgentSessions {
     changes: Arc<watch::Sender<()>>,
     requests: SourceRequests,
     observer: Option<AgentObserver>,
+    pane_locks: PaneLocks,
     pushes: Option<SourcePushes>,
+    switch_observations: SwitchObservations,
 }
 
 struct WatchedSource {
@@ -171,6 +175,21 @@ fn unavailable_state(why: Unavailable) -> AgentSourceState {
     }
 }
 
+async fn ade(source: &dyn AgentSource, listed: Option<AgentSourceState>) -> Ade {
+    let presence = source.presence().await;
+    let state = listed.map_or(presence.state, ade_state);
+    let is_available = state == AdeState::Available;
+    Ade {
+        id: source.id().to_owned(),
+        name: source.name().to_owned(),
+        state,
+        version: presence.version,
+        creates: is_available.then_some(presence.creates),
+        cannot_create: Some(presence.cannot_create).filter(|kinds| is_available && !kinds.is_empty()),
+        setup: Some(if is_available { AdeSetup::NotNeeded } else { presence.setup }),
+    }
+}
+
 fn ade_state(state: AgentSourceState) -> AdeState {
     match state {
         AgentSourceState::Available => AdeState::Available,
@@ -210,6 +229,7 @@ impl AgentSessions {
         herdr: HerdrSource,
         sources: Vec<Arc<dyn AgentSource>>,
         observer: Option<AgentObserver>,
+        pane_locks: PaneLocks,
         pushes: Option<SourcePushes>,
     ) -> (Self, JoinSet<()>) {
         let sessions = AgentSessions {
@@ -224,7 +244,9 @@ impl AgentSessions {
             changes: Arc::new(watch::channel(()).0),
             requests: SourceRequests::default(),
             observer,
+            pane_locks,
             pushes,
+            switch_observations: SwitchObservations::default(),
         };
         let mut watching = JoinSet::new();
         for index in 0..sessions.others.len() {
@@ -278,7 +300,8 @@ impl AgentSessions {
         self.changes.send_replace(());
         if let Some(observer) = &self.observer {
             for (pane_id, session) in finished {
-                tokio::spawn(self.clone().send_queued(observer.clone(), index, pane_id, session));
+                let turn = self.pane_locks.enqueue(&pane_id);
+                tokio::spawn(self.clone().send_queued(observer.clone(), index, pane_id, session, turn));
             }
         }
     }
@@ -298,8 +321,12 @@ impl AgentSessions {
         self.requests.close_leaving(id, outcome);
     }
 
-    async fn send_queued(self, observer: AgentObserver, index: usize, pane_id: String, session: SourceSession) {
+    /// 和 app 的寫入排同一個順位:主機替終端機裡的 Agent 切換設定時,送的字會被當成按鍵。等過的,輪到時又在忙就等它下次做完。
+    async fn send_queued(self, observer: AgentObserver, index: usize, pane_id: String, session: SourceSession, mut turn: PaneTurn) {
         let (sessions, pane) = (&self, pane_id.as_str());
+        if turn.wait().await && !sessions.listed(pane).is_ok_and(|(_, session)| agent_observer::is_finished(session.status)) {
+            return;
+        }
         let newly_paused = agent_observer::send_first(&observer, pane, |item| async move {
             let sent = match sessions.current(pane, Some(&item.expected_session)) {
                 Ok((source, target)) => sessions.act(source, target, Action::Send { text: item.text }, &item.item_id).await,
@@ -407,29 +434,29 @@ impl AgentSessions {
         &self.herdr
     }
 
-    fn source_presences(&self) -> impl Iterator<Item = Presence> {
+    fn others_in_use(&self) -> impl Iterator<Item = InUse> {
         self.others.iter().map(|watched| {
             let listing = watched.listing();
             match listing.state {
-                None if watched.source.is_pending() => Presence::Unknown(None),
-                None => Presence::Absent,
-                Some(AgentSourceState::Available) => Presence::Read(Occupancy::of_sessions(&listing.sessions)),
-                Some(_) => Presence::Unknown(None),
+                None if watched.source.is_pending() => InUse::Unknown(None),
+                None => InUse::Absent,
+                Some(AgentSourceState::Available) => InUse::Read(Occupancy::of_sessions(&listing.sessions)),
+                Some(_) => InUse::Unknown(None),
             }
         })
     }
 
     pub(crate) async fn working_folders(&self) -> Folders {
-        let (herdr, herdr_failure) = match self.herdr.presence().await {
-            Presence::Read(occupancy) => (occupancy.folders, None),
-            Presence::Absent => (Vec::new(), None),
-            Presence::NotRunning(failure) => (Vec::new(), Some(failure)),
-            Presence::Unknown(failure) => (Vec::new(), failure),
+        let (herdr, herdr_failure) = match self.herdr.occupied().await {
+            InUse::Read(occupancy) => (occupancy.folders, None),
+            InUse::Absent => (Vec::new(), None),
+            InUse::NotRunning(failure) => (Vec::new(), Some(failure)),
+            InUse::Unknown(failure) => (Vec::new(), failure),
         };
         let sources = self
-            .source_presences()
-            .flat_map(|presence| match presence {
-                Presence::Read(occupancy) => occupancy.folders,
+            .others_in_use()
+            .flat_map(|in_use| match in_use {
+                InUse::Read(occupancy) => occupancy.folders,
                 _ => Vec::new(),
             })
             .collect();
@@ -439,29 +466,29 @@ impl AgentSessions {
     /// 有沒有 Agent 正在工作。其他來源讀不到就是不知道,不當成閒置;
     /// herdr 照舊:連不上或回應看不懂視為閒置。
     pub(crate) async fn agents_working(&self) -> bool {
-        if matches!(self.herdr.presence().await, Presence::Read(occupancy) if occupancy.is_working) {
+        if matches!(self.herdr.occupied().await, InUse::Read(occupancy) if occupancy.is_working) {
             return true;
         }
-        self.source_presences().any(|presence| match presence {
-            Presence::Read(occupancy) => occupancy.is_working,
-            Presence::Unknown(_) => true,
-            Presence::Absent | Presence::NotRunning(_) => false,
+        self.others_in_use().any(|in_use| match in_use {
+            InUse::Read(occupancy) => occupancy.is_working,
+            InUse::Unknown(_) => true,
+            InUse::Absent | InUse::NotRunning(_) => false,
         })
     }
 
     /// 正在執行的 session id;第二個值是有來源讀不到,清單可能不完整。
     pub(crate) async fn running_sessions(&self) -> (HashSet<String>, bool) {
-        let herdr = self.herdr.presence().await;
+        let herdr = self.herdr.occupied().await;
         let mut running = HashSet::new();
         let mut unknown = false;
-        for presence in std::iter::once(herdr).chain(self.source_presences()) {
-            match presence {
-                Presence::Read(occupancy) => {
+        for in_use in std::iter::once(herdr).chain(self.others_in_use()) {
+            match in_use {
+                InUse::Read(occupancy) => {
                     unknown |= occupancy.has_unidentified_session;
                     running.extend(occupancy.session_ids);
                 }
-                Presence::NotRunning(_) | Presence::Unknown(_) => unknown = true,
-                Presence::Absent => {}
+                InUse::NotRunning(_) | InUse::Unknown(_) => unknown = true,
+                InUse::Absent => {}
             }
         }
         (running, unknown)
@@ -471,6 +498,8 @@ impl AgentSessions {
         ConnectionSessions {
             sessions: self.clone(),
             accepts_sources: Arc::default(),
+            reads_source_controls: Arc::default(),
+            reads_agent_messages: Arc::default(),
             references: Arc::default(),
         }
     }
@@ -481,6 +510,8 @@ impl AgentSessions {
 pub(crate) struct ConnectionSessions {
     sessions: AgentSessions,
     accepts_sources: Arc<AtomicBool>,
+    reads_source_controls: Arc<AtomicBool>,
+    reads_agent_messages: Arc<AtomicBool>,
     references: Arc<Mutex<HashMap<String, Target>>>,
 }
 
@@ -518,6 +549,22 @@ impl ConnectionSessions {
         self.accepts_sources.load(Ordering::Acquire)
     }
 
+    pub(crate) fn accept_source_controls(&self, accepts: bool) {
+        self.reads_source_controls.store(accepts, Ordering::Release);
+    }
+
+    pub(crate) fn reads_source_controls(&self) -> bool {
+        self.accepts_sources() && self.reads_source_controls.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn accept_agent_messages(&self, accepts: bool) {
+        self.reads_agent_messages.store(accepts, Ordering::Release);
+    }
+
+    pub(crate) fn reads_agent_messages(&self) -> bool {
+        self.reads_agent_messages.load(Ordering::Acquire)
+    }
+
     pub(crate) fn herdr(&self) -> &HerdrSource {
         self.sessions.herdr()
     }
@@ -539,21 +586,11 @@ impl ConnectionSessions {
         self.sessions.running_sessions().await
     }
 
-    /// herdr 以外的每個來源,沒有設定的也列。
+    /// herdr 在最前面,其他來源依固定順序;沒有設定的也列。
     pub(crate) async fn ades(&self) -> Vec<Ade> {
-        let reading = self.sessions.others.iter().map(|watched| {
-            let (source, listed) = (&watched.source, watched.listing().state);
-            let state = listed.map_or_else(|| source.unlisted_state(), ade_state);
-            async move {
-                Ade {
-                    id: source.id().to_owned(),
-                    name: source.name().to_owned(),
-                    state,
-                    version: source.version().await,
-                }
-            }
-        });
-        futures_util::future::join_all(reading).await
+        let others = self.sessions.others.iter().map(|watched| ade(watched.source.as_ref(), watched.listing().state));
+        let reading = std::iter::once(ade(self.herdr(), None)).chain(others);
+        futures_util::future::join_all(reading.collect::<Vec<_>>()).await
     }
 
     pub(crate) fn has_other_sources(&self) -> bool {
@@ -631,6 +668,12 @@ impl ConnectionSessions {
         Some(self.sessions.others[source].source.usage()?.usage(target))
     }
 
+    /// 能在裡面新增的來源;`id` 不是任何一個來源,或 app 沒有要求看其他來源時是 `Unsupported`。
+    pub(crate) fn creating(&self, id: &str) -> Result<&dyn AgentCreating, ActFailure> {
+        let known = self.sessions.others.iter().find(|other| self.accepts_sources() && other.source.id() == id);
+        known.and_then(|other| other.source.creating()).ok_or(ActFailure::Unsupported)
+    }
+
     pub(crate) fn may_see(&self, pane_id: &str) -> bool {
         self.accepts_sources() || !self.is_from_source(pane_id)
     }
@@ -663,7 +706,48 @@ impl ConnectionSessions {
             .unwrap_or(Err(ActFailure::Unavailable))
     }
 
-    async fn open_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
+    /// 來源自己回報的模型、推理強度與權限模式;`None` 要由主機讀終端機。
+    pub(crate) async fn reported_controls(&self, pane_id: &str, expected_session: Option<&str>) -> Result<Option<AgentControlsState>, ActFailure> {
+        let (source, target) = self.sessions.current(pane_id, expected_session)?;
+        let Some(controls) = self.sessions.others[source].source.controls() else {
+            return Ok(None);
+        };
+        tokio::time::timeout(ACT_TIMEOUT, controls.controls(target))
+            .await
+            .unwrap_or(Err(ActFailure::Unavailable))
+    }
+
+    pub(crate) async fn switch_reported(
+        &self,
+        pane_id: &str,
+        expected_session: Option<&str>,
+        control: AgentSwitchControl,
+        value: &str,
+        key: &str,
+    ) -> Result<SwitchEnd, ActFailure> {
+        let (source, target) = self.sessions.current(pane_id, expected_session)?;
+        let controls = self.sessions.others[source].source.controls().ok_or(ActFailure::Unsupported)?;
+        let switching = tokio::spawn(controls.switch(target, control, value, key));
+        match tokio::time::timeout(ACT_TIMEOUT, switching).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) | Err(_) => Ok(SwitchEnd::Unproven),
+        }
+    }
+
+    /// 終端機裡的 Agent 已確認的切換。
+    pub(crate) fn switch_observations(&self) -> &SwitchObservations {
+        &self.sessions.switch_observations
+    }
+
+    pub(crate) async fn terminal_turn(&self, pane_id: &str, expected_session: Option<&str>) -> Result<TerminalTurn, ActFailure> {
+        let (source, target) = self.sessions.current(pane_id, expected_session)?;
+        let terminals = self.sessions.others[source].source.terminals().ok_or(ActFailure::Unsupported)?;
+        tokio::time::timeout(ACT_TIMEOUT, terminals.turn(target))
+            .await
+            .unwrap_or(Err(ActFailure::Unavailable))
+    }
+
+    pub(crate) async fn open_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
         let terminal = self.attach_terminal(pane_id, expected_session, access, None).await?;
         tokio::time::timeout(ACT_TIMEOUT, terminal.opened())
             .await
@@ -863,7 +947,7 @@ mod tests {
             TranscriptEnvironment::default(),
             &ObserverOptions::default(),
         );
-        let (sessions, _watching) = AgentSessions::start(herdr, vec![Arc::new(SilentSource)], None, None);
+        let (sessions, _watching) = AgentSessions::start(herdr, vec![Arc::new(SilentSource)], None, PaneLocks::default(), None);
         let mut changes = sessions.changes.subscribe();
         while sessions.current("silent:a", None).is_err() {
             changes.changed().await.unwrap();

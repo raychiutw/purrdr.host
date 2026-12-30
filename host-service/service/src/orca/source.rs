@@ -16,7 +16,9 @@ use super::actions;
 use super::answers;
 use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
 use super::chats::{AwaitingAnswer, Chats, is_naming_only, is_terminal};
+use super::controls;
 use super::conversation::Conversation;
+use super::creating;
 use super::groups;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
@@ -27,11 +29,12 @@ use super::terminals::Terminals;
 use super::usage;
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{
-    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, AgentUsage, Outcome, ReadRequest, Reading, RequestEnd, SessionUsage,
-    SourceChange, SourceFailure, SourceRequest, SourceSession, Unavailable,
+    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AddEnd, AgentControlling, AgentCreating, AgentSource, AgentUsage, CreateEnd,
+    CreateOptions, NewInSource, Outcome, ReadRequest, Reading, RequestEnd, SessionUsage, SourceChange, SourceFailure, SourcePresence, SourceRequest,
+    SourceSession, SwitchEnd, Unavailable,
 };
-use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, Viewport};
-use crate::protocol::{AdeState, AgentCapability, TranscriptStreamEnd};
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalTurn, Viewport};
+use crate::protocol::{AdeCreatableKind, AgentCapability, AgentControlsState, AgentSourceProject, AgentStatus, AgentSwitchControl, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
 use crate::transcript::TranscriptFailure;
@@ -70,6 +73,7 @@ enum Current {
     Listed {
         sessions: Vec<SourceSession>,
         awaiting_answer: AwaitingAnswer,
+        running_permission_modes: HashMap<String, String>,
         calls: OrcaCalls,
         features: OrcaFeatures,
         takes_answers: watch::Sender<bool>,
@@ -144,12 +148,14 @@ impl State {
         let Some(Current::Listed {
             sessions: known,
             awaiting_answer,
+            running_permission_modes,
             ..
         }) = &mut self.current
         else {
             return;
         };
         *awaiting_answer = chats.awaiting_answer();
+        *running_permission_modes = chats.running_permission_modes();
         let sessions = chats.sessions();
         let previous = std::mem::replace(known, sessions.clone());
         for gone in previous.iter().filter(|session| sessions.iter().all(|kept| kept.key != session.key)) {
@@ -258,6 +264,7 @@ impl OrcaSource {
         self.state().move_to(Current::Listed {
             sessions: chats.sessions(),
             awaiting_answer: chats.awaiting_answer(),
+            running_permission_modes: chats.running_permission_modes(),
             calls: calls.clone(),
             features,
             takes_answers: takes_answers.clone(),
@@ -319,6 +326,43 @@ impl OrcaSource {
             prompts.watch_only(&chats.asking_terminals());
             self.state().update(&chats);
         }
+    }
+
+    fn chat(&self, target: &ActTarget) -> Result<(OrcaCalls, SourceSession, String), ActFailure> {
+        let state = self.state();
+        let Some(Current::Listed { sessions, calls, .. }) = &state.current else {
+            return Err(ActFailure::Unavailable);
+        };
+        let mut sessions = sessions.iter();
+        let session = sessions.find(|session| session.key == target.session && session.conversation == target.conversation);
+        let session = session.ok_or(ActFailure::Changed)?;
+        let id = session.conversation.clone().ok_or(ActFailure::Changed)?;
+        Ok((calls.clone(), session.clone(), id))
+    }
+
+    fn running_permission_mode(&self, conversation: &str) -> Option<String> {
+        match &self.state().current {
+            Some(Current::Listed { running_permission_modes, .. }) => running_permission_modes.get(conversation).cloned(),
+            _ => None,
+        }
+    }
+
+    async fn terminal_of(&self, target: &ActTarget) -> Result<(OrcaCalls, String, AgentStatus), ActFailure> {
+        let (calls, features) = match &self.state().current {
+            Some(Current::Listed { calls, features, .. }) => (calls.clone(), *features),
+            _ => return Err(ActFailure::Unavailable),
+        };
+        let mut chats = Chats::new(features);
+        list(&calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
+        let session = chats.sessions().into_iter().find(|session| session.key == target.session);
+        let session = session
+            .filter(|session| target.conversation.is_none() || session.conversation == target.conversation)
+            .ok_or(ActFailure::Changed)?;
+        if !session.capabilities.contains(&AgentCapability::Terminal) {
+            return Err(ActFailure::Unsupported);
+        }
+        let pane_key = chats.pane_key(&session.key).ok_or(ActFailure::Changed)?.to_owned();
+        Ok((calls, pane_key, session.status))
     }
 
     fn awaits_answer(&self, conversation: &str) -> bool {
@@ -439,7 +483,7 @@ impl OrcaSource {
                                 context_poll: self.control.context_poll(),
                             })
                         } else {
-                            Found::Chat(Conversation::new(calls.clone(), id))
+                            Found::Chat(Conversation::new(calls.clone(), id, features.suggests))
                         };
                         (session.key.clone(), found)
                     })
@@ -522,16 +566,12 @@ fn unavailable(failure: ConnectFailure) -> Unavailable {
 }
 
 impl AgentSource for OrcaSource {
-    fn unlisted_state(&self) -> AdeState {
-        self.control.unlisted_state()
-    }
-
     fn is_pending(&self) -> bool {
         self.control.is_configured()
     }
 
-    fn version(&self) -> BoxFuture<'static, Option<String>> {
-        self.control.clone().version().boxed()
+    fn presence(&self) -> BoxFuture<'static, SourcePresence> {
+        self.control.clone().presence().boxed()
     }
 
     fn id(&self) -> &str {
@@ -586,8 +626,76 @@ impl AgentSource for OrcaSource {
         Some(self)
     }
 
+    fn creating(&self) -> Option<&dyn AgentCreating> {
+        Some(self)
+    }
+
     fn usage(&self) -> Option<&dyn AgentUsage> {
         Some(self)
+    }
+
+    fn controls(&self) -> Option<&dyn AgentControlling> {
+        Some(self)
+    }
+}
+
+impl AgentControlling for OrcaSource {
+    fn controls(&self, target: ActTarget) -> BoxFuture<'static, Result<Option<AgentControlsState>, ActFailure>> {
+        let source = self.clone();
+        async move {
+            if is_terminal(&target.session) {
+                return Ok(None);
+            }
+            let (calls, session, id) = source.chat(&target)?;
+            let options = controls::read(&calls, &id).await?;
+            let running = source.running_permission_mode(&id);
+            Ok(Some(controls::shown(&options, session.agent.as_deref(), running.as_deref())))
+        }
+        .boxed()
+    }
+
+    fn switch(&self, target: ActTarget, control: AgentSwitchControl, value: &str, key: &str) -> BoxFuture<'static, Result<SwitchEnd, ActFailure>> {
+        let (source, value, key) = (self.clone(), value.to_owned(), key.to_owned());
+        async move {
+            let (calls, _, id) = source.chat(&target)?;
+            controls::switch(&calls, &id, control, &value, &key, || source.running_permission_mode(&id)).await
+        }
+        .boxed()
+    }
+}
+
+impl OrcaSource {
+    fn connected(&self) -> Result<(OrcaCalls, OrcaFeatures), ActFailure> {
+        match &self.state().current {
+            Some(Current::Listed { calls, features, .. }) => Ok((calls.clone(), *features)),
+            _ => Err(ActFailure::Unavailable),
+        }
+    }
+}
+
+impl AgentCreating for OrcaSource {
+    fn projects(&self) -> BoxFuture<'static, Result<Vec<AgentSourceProject>, ActFailure>> {
+        let connected = self.connected();
+        async move { creating::projects(&connected?.0).await }.boxed()
+    }
+
+    fn options(&self, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> BoxFuture<'static, Result<CreateOptions, ActFailure>> {
+        let connected = self.connected();
+        async move { creating::options(&connected?.0, kind, agent, workspace).await }.boxed()
+    }
+
+    fn add_project(&self, folder: &Path) -> BoxFuture<'static, Result<AddEnd, ActFailure>> {
+        let (connected, folder) = (self.connected(), folder.to_owned());
+        async move { creating::add_project(&connected?.0, &folder).await }.boxed()
+    }
+
+    fn create(&self, new: NewInSource, key: &str) -> BoxFuture<'static, Result<CreateEnd, ActFailure>> {
+        let (connected, key) = (self.connected(), key.to_owned());
+        async move {
+            let (calls, features) = connected?;
+            creating::create(&calls, features, new, &key).await
+        }
+        .boxed()
     }
 }
 
@@ -632,21 +740,20 @@ impl AgentTerminals for OrcaSource {
     fn attach(&self, target: ActTarget, access: TerminalAccess, viewport: Option<Viewport>) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>> {
         let source = self.clone();
         async move {
-            let (calls, features) = match &source.state().current {
-                Some(Current::Listed { calls, features, .. }) => (calls.clone(), *features),
-                _ => return Err(ActFailure::Unavailable),
-            };
-            let mut chats = Chats::new(features);
-            list(&calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
-            let session = chats.sessions().into_iter().find(|session| session.key == target.session);
-            let session = session
-                .filter(|session| target.conversation.is_none() || session.conversation == target.conversation)
-                .ok_or(ActFailure::Changed)?;
-            if !session.capabilities.contains(&AgentCapability::Terminal) {
-                return Err(ActFailure::Unsupported);
-            }
-            let pane_key = chats.pane_key(&session.key).ok_or(ActFailure::Changed)?;
-            Ok(source.terminals.attach(&calls, pane_key.to_owned(), access, viewport))
+            let (calls, pane_key, _) = source.terminal_of(&target).await?;
+            Ok(source.terminals.attach(&calls, pane_key, access, viewport))
+        }
+        .boxed()
+    }
+
+    fn turn(&self, target: ActTarget) -> BoxFuture<'static, Result<TerminalTurn, ActFailure>> {
+        let source = self.clone();
+        async move {
+            let (_, pane_key, _) = source.terminal_of(&target).await?;
+            let turn = tokio::time::timeout(TURN_TIMEOUT, source.turns.of(&pane_key).lock_owned()).await;
+            let turn = turn.map_err(|_| ActFailure::Refused(BUSY.to_owned()))?;
+            let (_, _, status) = source.terminal_of(&target).await?;
+            Ok(TerminalTurn::holding(turn, Some(status)))
         }
         .boxed()
     }

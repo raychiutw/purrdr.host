@@ -11,7 +11,7 @@ use crate::capability::Capability;
 use crate::chats::{self, TabId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
-use crate::launch_options::{LaunchEffort, LaunchModel};
+use crate::launch_options::{LaunchEffort, LaunchModel, PermissionMode};
 use crate::send::new_key;
 use crate::sessions::{PastSession, SessionId};
 use crate::tabs::checked_name;
@@ -178,7 +178,7 @@ fn identified(id: String) -> Result<String, Error> {
     if id.is_empty() { Err(Error::OutcomeUnknown) } else { Ok(id) }
 }
 
-/// 在 [`NewTab`] 啟動一個 Agent。同一次啟動可以放心再送,不會啟動兩次;主機總是回一樣的結果,所以說明原因的錯誤排除之後要用新的一次。
+/// 在 [`NewTab`] 啟動一個 Agent。同一次啟動可以放心再送,不會啟動兩次。說明原因的錯誤排除之後用新的一次:除了確定沒送到 herdr 的,主機總是回一樣的結果。
 #[derive(Debug, Clone)]
 pub struct AgentLaunch {
     pane: PaneId,
@@ -186,6 +186,7 @@ pub struct AgentLaunch {
     session: Option<SessionId>,
     model: Option<String>,
     effort: Option<String>,
+    permission_mode: Option<PermissionMode>,
     key: String,
     usage: Usage,
 }
@@ -198,6 +199,7 @@ impl AgentLaunch {
             session: None,
             model: None,
             effort: None,
+            permission_mode: None,
             key: new_key()?,
             usage: tab.usage.clone(),
         })
@@ -216,6 +218,18 @@ impl AgentLaunch {
         Ok(AgentLaunch {
             model: model.map(|model| model.id.clone()),
             effort: effort.map(|effort| effort.id.clone()),
+            key: new_key()?,
+            ..self
+        })
+    }
+
+    /// 指定權限模式,來自同一種 Agent 的 [`Connection::permission_modes`](crate::Connection::permission_modes);沒有給的用主機的預設。內容不同就是新的一次啟動。
+    pub fn with_permission_mode(self, mode: Option<PermissionMode>) -> Result<Self, Error> {
+        if mode.is_some_and(|mode| mode.to_host().is_none()) {
+            return Err(Error::OptionNotOffered);
+        }
+        Ok(AgentLaunch {
+            permission_mode: mode,
             key: new_key()?,
             ..self
         })
@@ -248,6 +262,9 @@ pub(crate) async fn start_agent(host: &Host, launch: &AgentLaunch) -> Result<Lau
     if launch.model.is_some() || launch.effort.is_some() {
         host.require(Capability::LaunchOptions)?;
     }
+    if launch.permission_mode.is_some() {
+        host.require(Capability::PermissionModes)?;
+    }
     let mut retries = 0;
     loop {
         match try_start(host, launch, retries).await {
@@ -267,7 +284,9 @@ async fn try_start(host: &Host, launch: &AgentLaunch, retry: u32) -> Result<Laun
         .with(|used| (used.closing == Closing::No).then(|| used.launches.insert(key.clone())));
     let first_time = first_time.ok_or(Error::PaneGone)?;
     let result = send_start(host, launch, key.clone()).await;
-    if first_time && !matches!(result, Ok(_) | Err(Error::OutcomeUnknown)) {
+    if matches!(result, Ok(_) | Err(Error::OutcomeUnknown)) {
+        launch.usage.with(|used| used.launches.insert(key));
+    } else if first_time {
         launch.usage.with(|used| used.launches.remove(&key));
     }
     result
@@ -280,7 +299,7 @@ async fn send_start(host: &Host, launch: &AgentLaunch, key: String) -> Result<La
             pane_id: launch.pane.0.clone(),
             name: agent_name(launch),
             kind: launch.kind.0.clone(),
-            permission_mode: None,
+            permission_mode: launch.permission_mode.and_then(PermissionMode::to_host),
             args: None,
             resume_session: launch.session.as_ref().map(|session| session.0.clone()),
             model: launch.model.clone(),
@@ -289,7 +308,12 @@ async fn send_start(host: &Host, launch: &AgentLaunch, key: String) -> Result<La
             idempotency_key: Some(key),
         })
     };
-    match host.change(Capability::NewChats, LAUNCH_TIMEOUT, Error::AgentUnsupported, start).await {
+    let rejected = if launch.permission_mode.is_some() {
+        Error::OptionNotOffered
+    } else {
+        Error::AgentUnsupported
+    };
+    match host.change(Capability::NewChats, LAUNCH_TIMEOUT, rejected, start).await {
         Ok(ServerMessage::AgentStartResult(result)) if !result.launch_pending => Ok(Launched::Ready(ReadyAgent { pane: launch.pane.clone() })),
         Ok(ServerMessage::AgentStartResult(_)) | Err(Error::AgentNotReady | Error::NeedsAnswer) => Ok(Launched::NotReady),
         Ok(_) => Err(Error::OutcomeUnknown),

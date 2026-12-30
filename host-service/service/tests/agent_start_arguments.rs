@@ -405,7 +405,7 @@ fn bypass_permissions_only_takes_allow_or_deny() {
     }
 }
 
-fn management_command(text: &str, service: &TestHostService) {
+pub(crate) fn management_command(text: &str, service: &TestHostService) {
     let mut arguments: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
     arguments.extend(["--state-dir".to_owned(), service.state_path.to_string_lossy().into_owned()]);
     management::run(&arguments, Platform::current(), &SocketEnvironment::default(), SystemTime::now()).expect("管理指令成功");

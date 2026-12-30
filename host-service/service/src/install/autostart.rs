@@ -236,6 +236,19 @@ fn remove_file_if_exists(file: &Path) -> Result<(), InstallError> {
     }
 }
 
+/// Linux 沒開 linger:使用者的服務在最後一個登入結束後會停,重開機也要等登入才啟動。查不到就當作沒事。
+pub(super) fn stops_at_logout(system: &mut impl HostSystem, platform: InstallPlatform) -> bool {
+    if platform != InstallPlatform::Linux {
+        return false;
+    }
+    let Ok(user) = system.run("id", &arguments(&["-u"])) else {
+        return false;
+    };
+    system
+        .run("loginctl", &arguments(&["show-user", user.stdout.trim(), "--property=Linger"]))
+        .is_ok_and(|output| output.success && output.stdout.trim() == "Linger=no")
+}
+
 fn gui_domain(system: &mut impl HostSystem) -> Result<String, InstallError> {
     let output = system.run("id", &["-u".into()]).map_err(|error| InstallError::Autostart(error.to_string()))?;
     Ok(format!("gui/{}", output.stdout.trim()))

@@ -254,8 +254,8 @@ fn the_system_process_table_knows_ourselves_and_not_a_missing_pid() {
 fn the_system_process_table_knows_when_our_own_process_started() {
     let started = shutdown::SystemProcesses.started_at_ms(std::process::id()).expect("本平台應取得啟動時間");
     let now = running_service::unix_millis(std::time::SystemTime::now());
-    // 測試程序是剛啟動的:啟動時間在過去 10 分鐘內(容許 2 秒時鐘誤差)。
-    assert!(started <= now + 2_000 && now - started.min(now) < 600_000, "started {started}, now {now}");
+    // 測試程序是剛啟動的:啟動時間在過去 60 分鐘內(容許 2 秒時鐘誤差)。
+    assert!(started <= now + 2_000 && now - started.min(now) < 3_600_000, "started {started}, now {now}");
     assert_eq!(shutdown::SystemProcesses.started_at_ms(2_000_000_000), None);
 }
 

@@ -121,6 +121,9 @@ fn stderr_stdio() -> Option<Stdio> {
     }
 }
 
+/// 有這個環境變數的 `update` 是主機服務啟動的,不是使用者手動執行的。
+pub(super) const LAUNCHED_BY_SERVICE: &str = "PURRDR_UPDATE_LAUNCHED";
+
 /// 背景自動更新：以獨立程序執行 `<執行檔> update --yes`。服務重啟時會結束自己的程序，
 /// 所以更新程序要脫離它：Linux 放進另一個 systemd unit(同一個 cgroup 會一起被結束，所以 `systemd_run` 失敗就回報、不改用別的方式),
 /// macOS 另開 process group(launchd 只結束 job 的 group),Windows 是不同的執行檔名稱(重啟只結束背景執行檔)並脫離看門狗的 job。
@@ -129,6 +132,7 @@ pub fn spawn_update_helper(executable: &Path, systemd_run: &str) -> std::io::Res
     if cfg!(target_os = "linux") {
         let status = Command::new(systemd_run)
             .args(["--user", "--collect", "--quiet"])
+            .arg(format!("--setenv={LAUNCHED_BY_SERVICE}=1"))
             .arg(executable)
             .args(arguments)
             .stdin(Stdio::null())
@@ -142,6 +146,7 @@ pub fn spawn_update_helper(executable: &Path, systemd_run: &str) -> std::io::Res
         };
     }
     let mut command = Command::new(executable);
+    command.env(LAUNCHED_BY_SERVICE, "1");
     command.args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {

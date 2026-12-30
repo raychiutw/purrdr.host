@@ -1,18 +1,21 @@
 //! 主機檔案管理的刪除、重新命名、新增資料夾(`files.delete`、`files.rename`、`files.mkdir`;raychiutw/purrdr.host#301、ADR-0031)。
 //!
 //! 所有路徑一律經 `file_scope::FileScope`。這三個動作的最後一段路徑**不跟隨 symlink**:先解析上層資料夾(要在允許根目錄內、
-//! 不在排除清單),再接上最後一段名稱,所以刪除或改名的是連結本身,不是它指到的東西。同名一律拒絕、不覆蓋。
+//! 不在排除清單),再接上最後一段名稱,所以刪除或改名的是連結本身,不是它指到的東西。同名而且沒有指定怎麼處理時一律拒絕、不覆蓋。
 //! 每個項目(批次逐項)都記一筆稽核,只記裝置、動作、路徑與結果,不記內容。
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::audit_log::AuditLog;
-use crate::file_scope::{self, FileScope};
+use crate::file_replacement::RealDisk;
+use crate::file_scope::FileScope;
 use crate::files_api::{self, TreeCounts, code_name, error, io_code, scope_code};
+use crate::files_transfer::{self, Mode};
 use crate::protocol::{
-    ClientMessage, ErrorCode, FilesDelete, FilesDeleteResult, FilesItemResult, FilesMkdir, FilesMkdirResult, FilesRename, FilesRenameResult, ServerMessage,
+    ClientMessage, ErrorCode, FileConflictChoice, FileConflictResult, FilesDelete, FilesDeleteResult, FilesItemResult, FilesMkdir, FilesMkdirResult,
+    FilesRename, FilesRenameResult, ServerMessage,
 };
 
 /// 處理 `files.delete`／`files.rename`／`files.mkdir`;其他訊息不會來這裡。
@@ -33,13 +36,13 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn record(&self, action: &'static str, path: &str, destination_path: Option<String>, result: &Result<(), ErrorCode>) {
+    fn record(&self, action: &'static str, path: &str, result: &Result<(), ErrorCode>) {
         files_api::record_action(
             self.audit,
             self.device_id,
             action,
             path.to_owned(),
-            destination_path,
+            None,
             result.as_ref().map_or_else(|code| code_name(*code), |()| "ok".to_owned()),
             None,
         );
@@ -53,7 +56,7 @@ impl Context<'_> {
             .map(|path| {
                 let outcome = self.delete_one(&path, dry_run);
                 let audited = outcome.as_ref().map(|_| ()).map_err(|code| *code);
-                self.record(if dry_run { "delete_dry_run" } else { "delete" }, &path, None, &audited);
+                self.record(if dry_run { "delete_dry_run" } else { "delete" }, &path, &audited);
                 match outcome {
                     Ok(counts) => FilesItemResult {
                         path,
@@ -62,6 +65,7 @@ impl Context<'_> {
                         destination_path: None,
                         files: dry_run.then_some(counts.files),
                         directories: dry_run.then_some(counts.directories),
+                        conflict: None,
                     },
                     Err(code) => FilesItemResult {
                         path,
@@ -70,6 +74,7 @@ impl Context<'_> {
                         destination_path: None,
                         files: None,
                         directories: None,
+                        conflict: None,
                     },
                 }
             })
@@ -81,7 +86,7 @@ impl Context<'_> {
     }
 
     fn delete_one(&self, requested: &str, dry_run: bool) -> Result<TreeCounts, ErrorCode> {
-        let entry = self.locate_entry(requested)?;
+        let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
         if self.scope.is_root(&entry) {
             return Err(ErrorCode::FilesOutOfScope);
         }
@@ -107,39 +112,59 @@ impl Context<'_> {
         if !is_plain_name(&request.new_name) {
             return error(Some(request.request_id), ErrorCode::InvalidMessage, "new_name must be a single plain name");
         }
-        let outcome = self.rename_one(&request.path, &request.new_name);
-        let audited = outcome.as_ref().map(|_| ()).map_err(|code| *code);
-        self.record("rename", &request.path, outcome.as_ref().ok().cloned(), &audited);
+        let outcome = self.rename_one(&request.path, &request.new_name, request.on_conflict);
+        let (new_path, conflict) = outcome.as_ref().map_or((None, None), |(new_path, conflict)| (new_path.clone(), *conflict));
+        files_api::record_action(
+            self.audit,
+            self.device_id,
+            "rename",
+            request.path.clone(),
+            new_path,
+            files_transfer::audit_result(outcome.as_ref().err().copied(), conflict),
+            None,
+        );
         match outcome {
-            Ok(new_path) => ServerMessage::FilesRenameResult(FilesRenameResult {
+            Ok((new_path, conflict)) => ServerMessage::FilesRenameResult(FilesRenameResult {
                 request_id: request.request_id,
+                new_path: new_path.unwrap_or_else(|| request.path.clone()),
                 path: request.path,
-                new_path,
+                conflict,
             }),
             Err(code) => error(Some(request.request_id), code, "files.rename failed"),
         }
     }
 
-    fn rename_one(&self, requested: &str, new_name: &str) -> Result<String, ErrorCode> {
-        let entry = self.locate_entry(requested)?;
+    /// 新的路徑(略過時沒有)與同名的處理結果。
+    fn rename_one(
+        &self,
+        requested: &str,
+        new_name: &str,
+        on_conflict: Option<FileConflictChoice>,
+    ) -> Result<(Option<String>, Option<FileConflictResult>), ErrorCode> {
+        let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
         if self.scope.is_root(&entry) {
             return Err(ErrorCode::FilesOutOfScope);
         }
         let metadata = fs::symlink_metadata(&entry).map_err(|error| io_code(&error))?;
         let destination = entry.parent().ok_or(ErrorCode::FilesOutOfScope)?.join(new_name);
         self.scope.check_resolved(&destination).map_err(scope_code)?;
+        if on_conflict.is_some() {
+            let mut landing = None;
+            let conflict = files_transfer::put(self.scope, Mode::Move, &entry, &metadata, &destination, on_conflict, &RealDisk, &mut landing)?;
+            return Ok((landing.map(|path| path.to_string_lossy().into_owned()), conflict));
+        }
         if metadata.file_type().is_dir() {
             // 子樹裡有受保護項目(含改名後會落在排除位置的)就整個拒絕,否則改名可繞過排除清單。
             files_api::scan_tree(self.scope, &entry, Some(&destination))?;
         }
         ensure_absent(&destination)?;
         fs::rename(&entry, &destination).map_err(|error| io_code(&error))?;
-        Ok(destination.to_string_lossy().into_owned())
+        Ok((Some(destination.to_string_lossy().into_owned()), None))
     }
 
     fn mkdir(&self, request: FilesMkdir) -> ServerMessage {
         let outcome = self.mkdir_one(&request.path);
-        self.record("mkdir", &request.path, None, &outcome);
+        self.record("mkdir", &request.path, &outcome);
         match outcome {
             Ok(()) => ServerMessage::FilesMkdirResult(FilesMkdirResult {
                 request_id: request.request_id,
@@ -150,24 +175,13 @@ impl Context<'_> {
     }
 
     fn mkdir_one(&self, requested: &str) -> Result<(), ErrorCode> {
-        let entry = self.locate_entry(requested)?;
+        let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
         let parent = entry.parent().ok_or(ErrorCode::FilesOutOfScope)?;
         if !parent.is_dir() {
             return Err(ErrorCode::FilesNotDirectory);
         }
         ensure_absent(&entry)?;
         fs::create_dir(&entry).map_err(|error| io_code(&error))
-    }
-
-    /// 請求的路徑對應的項目本身:上層資料夾解析 symlink 並過範圍檢查,最後一段名稱不跟隨(連結就是連結)。
-    fn locate_entry(&self, requested: &str) -> Result<PathBuf, ErrorCode> {
-        let normalized = file_scope::normalize(requested).ok_or(ErrorCode::InvalidMessage)?;
-        let name = normalized.file_name().ok_or(ErrorCode::FilesOutOfScope)?.to_owned();
-        let parent = normalized.parent().ok_or(ErrorCode::FilesOutOfScope)?;
-        let parent = self.scope.resolve_existing(&parent.to_string_lossy()).map_err(scope_code)?;
-        let entry = parent.resolved.join(name);
-        self.scope.check_resolved(&entry).map_err(scope_code)?;
-        Ok(entry)
     }
 }
 

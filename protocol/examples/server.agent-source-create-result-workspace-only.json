@@ -1,0 +1,7 @@
+{
+  "type": "agent_source.create.result",
+  "request_id": "c1",
+  "outcome": "workspace_only",
+  "reason": "chat_unavailable",
+  "workspace_id": "repo-1::/Users/demo/Projects/fix-login"
+}

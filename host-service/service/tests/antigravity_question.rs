@@ -196,6 +196,10 @@ async fn next_message_of_type(client: &mut TestClient, wanted: &str) -> Value {
 
 async fn reply_to(client: &mut TestClient, request_id: &str, message: Value) -> Value {
     client.send(message).await;
+    reply_to_request(client, request_id).await
+}
+
+async fn reply_to_request(client: &mut TestClient, request_id: &str) -> Value {
     loop {
         let reply = client.receive_within(HANG_LIMIT).await;
         if reply["request_id"] == request_id {
@@ -589,6 +593,55 @@ async fn a_stopped_answer_closes_the_request_as_unconfirmed_and_never_as_answere
     let closed = next_message_of_type(&mut observer, "agent_request.closed").await;
     assert_eq!(closed["agent_request_id"], id);
     assert_eq!(closed["outcome"], "unconfirmed", "停手時不能對其他裝置謊報已回答:{closed}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_never_reached_herdr_says_so_and_the_request_keeps_waiting() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.stop_listening();
+
+    let failed = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+    assert_eq!(
+        (&failed["code"], &failed["may_have_reached_herdr"]),
+        (&json!("herdr_error"), &json!(false)),
+        "{failed}"
+    );
+
+    fixture.herdr.listen_again();
+    fixture.herdr.script_screens(vec![drink_box(2, 2, 1)]);
+    let stopped = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+    assert_eq!(stopped["outcome"], "unconfirmed", "請求還在等,第二次才因為畫面對不上停手:{stopped}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn herdr_that_stops_before_the_first_key_leaves_the_request_waiting() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.script_screens(vec![drink_box(2, 2, 1)]);
+    let reads = fixture.herdr.count("pane.read");
+    let reading = fixture.herdr.hold_next("pane.read");
+    device
+        .send(json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer", "answers": [{"selected": ["Tea"]}]}))
+        .await;
+    fixture.herdr.wait_until(|herdr| herdr.count("pane.read") > reads).await;
+    fixture.herdr.stop_listening();
+    reading.release();
+
+    let failed = reply_to_request(&mut device, "q1").await;
+    assert_eq!(
+        (&failed["code"], &failed["may_have_reached_herdr"]),
+        (&json!("herdr_error"), &json!(false)),
+        "{failed}"
+    );
+
+    fixture.herdr.listen_again();
+    let stopped = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+    assert_eq!(stopped["outcome"], "unconfirmed", "請求還在等:{stopped}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

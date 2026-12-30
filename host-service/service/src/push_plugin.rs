@@ -363,16 +363,30 @@ impl PushPlugin {
         let _serial = self.serial.lock().await;
         let purrdr = self.purrdr_directory()?;
         remove_directory(&purrdr.join(format!("push-{device_id}")))?;
-        let marker = purrdr.join(PLUGIN_MARKER);
         // herdr 暫時不在就留著紀錄,它回來後還移除得掉。
-        if other_pairings(&purrdr, device_id) == 0 && marker.join("journal.json").is_file() && !self.herdr_is_absent().await {
-            if self.plugin_presence().await?.installed() {
-                self.run(self.herdr.program_arguments(), &["plugin", "uninstall", PLUGIN_ID], COMMAND_TIMEOUT)
-                    .await?;
-            }
-            remove_directory(&marker)?;
+        if other_pairings(&purrdr, device_id) == 0 && !self.herdr_is_absent().await {
+            self.uninstall_recorded().await?;
         }
         self.state(device_id).await
+    }
+
+    /// 移除主機服務時用:外掛是 Purrdr 裝的就移除,不看還有沒有裝置配對。
+    pub async fn remove_recorded(&self) -> Result<(), PushFailure> {
+        let _serial = self.serial.lock().await;
+        self.uninstall_recorded().await
+    }
+
+    /// 外掛是 Purrdr 裝的才移除;不是就不執行 herdr。
+    async fn uninstall_recorded(&self) -> Result<(), PushFailure> {
+        let marker = self.purrdr_directory()?.join(PLUGIN_MARKER);
+        if !marker.join("journal.json").is_file() {
+            return Ok(());
+        }
+        if self.plugin_presence().await?.installed() {
+            self.run(self.herdr.program_arguments(), &["plugin", "uninstall", PLUGIN_ID], COMMAND_TIMEOUT)
+                .await?;
+        }
+        Ok(remove_directory(&marker)?)
     }
 
     async fn state(&self, device_id: &str) -> Result<PushState, PushFailure> {

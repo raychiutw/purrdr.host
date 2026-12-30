@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use purrdr_relay_client::SshSettings;
+use purrdr_relay_client::{SshSettings, TailscaleSignIn, TailscaleSignIns};
 use tempfile::TempDir;
 
 pub const FINGERPRINT: &str = "SHA256:t10N2SG18Zfy+Gs64GmYImqgvput+6RGeimy1XPmwIU";
@@ -45,10 +45,31 @@ elif [ "$recorded" != "$server" ]; then
   echo '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @' >> "$log"
   unverified
 fi
+[ -f "$D/banner" ] && cat "$D/banner" >&2
+if [ -f "$D/sign_in" ] && [ ! -f "$D/signed_in" ]; then
+  case $3 in
+    *"$(cat "$D/sign_in_only_for" 2>/dev/null)"*)
+      cat "$D/sign_in" >&2
+      while [ ! -f "$D/signed_in" ]; do sleep 0.05; done
+      [ -f "$D/silent" ] || echo '# Authentication checked with Tailscale SSH.' >&2 ;;
+  esac
+fi
+[ -f "$D/turned_away" ] && { cat "$D/turned_away" >&2; refuse 'me@studio: Permission denied ().'; }
 [ "$methods" = none ] && refuse 'me@studio: Permission denied (publickey).'
 [ -f "$D/refused" ] && refuse "$(cat "$D/refused")"
 echo "$3" >> "$D/logins"
 cat "$D/greeting"
+[ -f "$D/environment" ] && . "$D/environment"
+if [ -f "$D/cut" ]; then
+  case $3 in
+    *install.sh*)
+      rm "$D/cut"
+      (cd "$D/home" && HOME=$D/home PATH=$D/bin:$PATH sh -c "$3") > /dev/null 2>&1 &
+      sleep 0.5
+      echo 'client_loop: send disconnect: Broken pipe' >> "$log"
+      exit 255 ;;
+  esac
+fi
 cd "$D/home" && HOME=$D/home PATH=$D/bin:$PATH exec sh -c "$3"
 "#;
 
@@ -59,11 +80,15 @@ printf '%s\n' "$script" >> "$D/powershell"
 program=$HOME/.purrdr/host-service/bin/purrdr-host-service
 [ -f "$program" ] || exit 127
 case $script in
+  *"& \$h '--version'"*) exec "$program" --version ;;
   *"& \$h 'bridge'"*) exec "$program" bridge ;;
   *"& \$h 'ssh-pair'"*) exec "$program" ssh-pair ;;
 esac
 exit 64
 "#;
+
+/// Tailscale 的登入頁。
+const SIGN_IN_PAGE: &str = "https://login.tailscale.com/a/l1a2b3c4d5";
 
 pub struct FakeSsh {
     directory: TempDir,
@@ -117,7 +142,7 @@ impl FakeSsh {
     }
 
     /// 由另一個程序寫檔:自己寫的話,同時跑的測試啟動程式時會帶著還開著的檔案,Linux 就不讓它執行(ETXTBSY)。
-    fn script(&self, name: &str, content: &str) {
+    pub fn script(&self, name: &str, content: &str) {
         let content = format!("#!/bin/sh\nD='{}'\n{content}", self.directory.path().display());
         let mut writing = Command::new("sh");
         writing
@@ -142,6 +167,34 @@ impl FakeSsh {
     pub fn is_windows(&self, uname: &str) {
         self.script("bin/uname", uname);
         self.script("bin/powershell.exe", POWERSHELL);
+    }
+
+    /// Tailscale SSH 要使用者先在瀏覽器登入。
+    pub fn wants_a_tailscale_sign_in(&self) {
+        let banner = format!("# Tailscale SSH requires an additional check.\n# To authenticate, visit: {SIGN_IN_PAGE}\n");
+        self.write("sign_in", &banner);
+    }
+
+    /// 只有遠端指令有 `command` 的那幾次要登入。
+    pub fn wants_a_tailscale_sign_in_only_for(&self, command: &str) {
+        self.write("sign_in_only_for", command);
+        self.wants_a_tailscale_sign_in();
+    }
+
+    /// 使用者看到登入頁,在瀏覽器登入完;之後也不必再登入。
+    pub async fn sign_in(&self, sign_ins: &mut TailscaleSignIns) -> TailscaleSignIn {
+        let asked = sign_ins.next().await.unwrap();
+        assert_eq!(asked.url(), SIGN_IN_PAGE);
+        self.write("signed_in", "");
+        asked.over().await;
+        asked
+    }
+
+    /// 網路斷了:停掉最後執行、還開著的那一個 `ssh`,連同它執行的遠端指令;外層的 shell 不一定換成遠端指令,只停它不會斷線。
+    pub fn is_cut_off(&self) {
+        let last = self.processes().pop().unwrap();
+        let group = format!("-{last}");
+        assert!(Command::new("kill").args(["-s", "KILL", "--", &group]).status().unwrap().success());
     }
 
     /// 登入成功的次數。

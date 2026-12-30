@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use purrdr_host_service::device_store::DeviceStore;
 use purrdr_host_service::https;
-use purrdr_relay_client::{ConnectionMethod, Credentials, Error, Pairing, Stage};
+use purrdr_relay_client::{Cancelled, ConnectionMethod, Credentials, Error, Pairing, Stage};
 use purrdr_relay_wire::device_link::{LinkAddress, device_link};
 use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, recorded};
@@ -123,7 +123,7 @@ async fn cancelling_while_waiting_leaves_no_device_behind() {
     assert!(matches!(next(&mut pairing).await, Ok(Stage::WaitingForApproval { .. })));
     assert_eq!(names(&host.service.store()), ["Laptop"]);
 
-    assert!(within(pairing.cancel()).await.is_none());
+    assert!(matches!(within(pairing.cancel()).await, Cancelled::Withdrawn));
 
     assert!(host.service.store().pending_approvals(std::time::SystemTime::now()).unwrap().is_empty());
 }

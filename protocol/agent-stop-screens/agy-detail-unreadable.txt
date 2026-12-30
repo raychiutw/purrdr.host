@@ -1,0 +1,40 @@
+  main › self: alpha nap
+  ● running · Gemini 4 Neon (High) · 11s · 4 steps
+  ID: 96060134-dbfb-4c7a-a29f-7d9a708c1d94
+  ────────────────────────────────────────────────────────────
+
+  Prompt
+  Check it and report back.
+  ────────────────────────────────────────────────────────────
+
+  Tools
+    Bash
+  ────────────────────────────────────────────────────────────
+
+  Trajectory — self: alpha nap (4 steps)
+
+  ● Bash(sleep 600) (ctrl+o to expand)
+    Waiting for the command to finish.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ↑/↓ scroll · pgup/pgdown page · ctrl+end bottom · ctrl+home top · ctrl+o expand             
+  esc back
+                                                        Gemini 4 Neon · high · 2 subagents · /agents

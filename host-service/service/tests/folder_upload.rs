@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service};
 use tempfile::TempDir;
 
+/// 和直接連線時下載的上限相同。
+const MAXIMUM_UPLOAD: usize = 200 << 20;
+
 struct Fixture {
     // 只有 Unix 的 symlink 測試讀它;其他平台只是讓暫存資料夾活到測試結束。
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -266,7 +269,7 @@ async fn declared_size_over_the_maximum_is_rejected_before_anything_is_written()
     let folder = fixture.folder("Documents");
     let mut client = fixture.client().await;
 
-    let reply = client.request(start(&folder, "big.bin", MAXIMUM_FILE_SIZE as usize + 1)).await;
+    let reply = client.request(start(&folder, "big.bin", MAXIMUM_UPLOAD + 1)).await;
 
     assert_error(&reply, "upload_too_large");
     assert!(Fixture::names(&folder).is_empty());
@@ -278,25 +281,27 @@ async fn transfer_size_over_the_maximum_is_rejected_even_when_the_original_size_
     let folder = fixture.folder("Documents");
     let mut client = fixture.client().await;
 
-    let reply = client.request(start_gzip(&folder, "big.bin", 10, MAXIMUM_FILE_SIZE as usize + 1)).await;
+    let reply = client.request(start_gzip(&folder, "big.bin", 10, MAXIMUM_UPLOAD + 1)).await;
 
     assert_error(&reply, "upload_too_large");
     assert!(Fixture::names(&folder).is_empty());
 }
 
 #[tokio::test]
-async fn a_file_of_exactly_the_maximum_size_is_accepted() {
+async fn a_file_up_to_the_maximum_size_is_accepted_and_larger_than_a_chat_attachment() {
     let fixture = Fixture::start().await;
     let folder = fixture.folder("Documents");
-    let contents = vec![7u8; MAXIMUM_FILE_SIZE as usize];
+    let contents = vec![7u8; MAXIMUM_FILE_SIZE as usize + 1];
     let compressed = gzip(&contents);
     let mut client = fixture.client().await;
 
-    client.request(start_gzip(&folder, "max.bin", contents.len(), compressed.len())).await;
+    client.request(start_gzip(&folder, "large.bin", contents.len(), compressed.len())).await;
     let reply = client.request(chunk("u1", 0, &compressed)).await;
+    assert_eq!(reply["path"], json!(folder.join("large.bin").to_string_lossy()), "{reply}");
+    assert_eq!(std::fs::metadata(folder.join("large.bin")).unwrap().len(), MAXIMUM_FILE_SIZE + 1);
 
-    assert_eq!(reply["path"], json!(folder.join("max.bin").to_string_lossy()), "{reply}");
-    assert_eq!(std::fs::metadata(folder.join("max.bin")).unwrap().len(), MAXIMUM_FILE_SIZE);
+    let reply = client.request(start(&folder, "max.bin", MAXIMUM_UPLOAD)).await;
+    assert_eq!(reply["type"], "folder.upload.start.result", "{reply}");
 }
 
 #[tokio::test]
@@ -647,7 +652,7 @@ async fn declared_content_size_over_the_maximum_is_rejected_even_when_the_transf
     let folder = fixture.folder("Documents");
     let mut client = fixture.client().await;
 
-    let reply = client.request(start_gzip(&folder, "big.bin", MAXIMUM_FILE_SIZE as usize + 1, 50)).await;
+    let reply = client.request(start_gzip(&folder, "big.bin", MAXIMUM_UPLOAD + 1, 50)).await;
 
     assert_error(&reply, "upload_too_large");
     assert!(Fixture::names(&folder).is_empty());

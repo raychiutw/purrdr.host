@@ -1,10 +1,10 @@
-//! 中繼設定碼(ADR-0032):`purrdr-relay-v1:<base64url(主機中繼金鑰 32 bytes ∥ 中繼服務網址 ∥ 檢查碼 4 bytes)>`。
+//! 解析中繼設定碼(ADR-0032);格式在 [`purrdr_relay_wire::setup_code`]。
 //! 解析失敗只回固定原因,不含設定碼內容(內容含金鑰)。
 
 use base64::Engine as _;
 use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
-use sha2::{Digest, Sha256};
+use purrdr_relay_wire::setup_code::{CHECKSUM_BYTES, KEY_BYTES, PREFIX, checksum};
 
 use super::pairing::{Pairing, RelayKey};
 use super::pairing_wire::is_relay_url;
@@ -16,10 +16,7 @@ const DECODER: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(DecodePaddingMode::Indifferent)
         .with_decode_allow_trailing_bits(true),
 );
-const PREFIX: &str = "purrdr-relay-v1:";
 const VERSIONED_PREFIX: &str = "purrdr-relay-v";
-const KEY_BYTES: usize = 32;
-const CHECKSUM_BYTES: usize = 4;
 const MINIMUM_URL_LENGTH: usize = "https://x".len();
 
 /// 設定碼解析失敗的原因;`Display` 是給使用者看的固定訊息。
@@ -65,8 +62,8 @@ pub fn parse(text: &str) -> Result<Pairing, SetupCodeError> {
     if bytes.len() < KEY_BYTES + MINIMUM_URL_LENGTH + CHECKSUM_BYTES {
         return Err(SetupCodeError::Damaged);
     }
-    let (signed, checksum) = bytes.split_at(bytes.len() - CHECKSUM_BYTES);
-    if Sha256::digest(signed)[..CHECKSUM_BYTES] != *checksum {
+    let (signed, expected) = bytes.split_at(bytes.len() - CHECKSUM_BYTES);
+    if checksum(signed) != *expected {
         return Err(SetupCodeError::ChecksumMismatch);
     }
     let (key_bytes, url_bytes) = signed.split_at(KEY_BYTES);

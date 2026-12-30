@@ -1,0 +1,1 @@
+{"type":"herdr.update.status.result","request_id":"r98","phase":"failed","from_version":"0.9.4","failure":"network","detail":"update failed: download failed"}

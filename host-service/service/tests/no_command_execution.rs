@@ -15,7 +15,7 @@
 //! Codex 即時層(raychiutw/purrdr.host#206)不執行子行程(不在 PROCESS_ALLOWED,絕不自己開 `codex app-server`),
 //! 唯一的新連線是 Codex 自己開的共用 daemon control socket,只送握手、查已載入的 thread 與加入(見下面的守門測試)。
 //! 代為安裝與啟動 herdr(raychiutw/purrdr.host#432、ADR-0040)執行固定網址下載的 herdr 官方安裝腳本與 `herdr server`
-//! (`herdr_setup.rs`,見下面的守門測試)。
+//! (`herdr_setup.rs`,見下面的守門測試);更新只執行 herdr 自己的 `herdr update`(`herdr_update.rs`)。
 //! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 18] = [
+const PROCESS_ALLOWED: [&str; 19] = [
     // 只在 Windows 測試編譯:以 cmd 建 junction、查 8.3 短名(#303)。
     "file_scope_windows_tests.rs",
     "agent_integration.rs",
@@ -44,6 +44,7 @@ const PROCESS_ALLOWED: [&str; 18] = [
     "claude_cli.rs",
     "codex_usage.rs",
     "herdr_setup.rs",
+    "herdr_update.rs",
     "install/system.rs",
     "login_shell.rs",
     "pane_terminal.rs",
@@ -398,7 +399,22 @@ fn herdr_setup_only_runs_the_official_installer_and_the_herdr_server() {
 
     let schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/host-service.schema.json")).unwrap()).unwrap();
-    for message in ["HerdrSetup", "HerdrSetupStatus", "AdeStatus"] {
+    let update = std::fs::read_to_string(source_directory().join("herdr_update.rs"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let update = update.split("#[cfg(test)]\nmod tests").next().unwrap();
+    assert_eq!(update.matches("Command::new(").count(), 1);
+    assert_eq!(update.matches(".arg(").count(), 1);
+    assert!(update.contains(".args(self.cli.program_arguments())\n            .arg(\"update\")"));
+    assert!(!update.contains("handoff"));
+    for message in [
+        "HerdrSetup",
+        "HerdrSetupStatus",
+        "AdeStatus",
+        "HerdrUpdateCheck",
+        "HerdrUpdate",
+        "HerdrUpdateStatus",
+    ] {
         let mut fields: Vec<&String> = schema["$defs"][message]["properties"].as_object().unwrap().keys().collect();
         fields.sort();
         assert_eq!(fields, ["request_id", "type"], "{message} 不收 app 傳來的參數");

@@ -185,11 +185,17 @@ async fn with_no_other_source_configured_the_flag_only_adds_the_feature_name() {
 
     let old_welcome = old.request(hello(false)).await;
     let mut new_welcome = new
-        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0", "accepts_agent_sources": true}))
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0", "accepts_agent_sources": true, "accepts_agent_source_controls": true}))
         .await;
 
     let features = new_welcome["features"].as_array_mut().unwrap();
-    let added = ["agent_sources", "agent_terminal_fit", "agent_source_usage"];
+    let added = [
+        "agent_sources",
+        "agent_terminal_fit",
+        "agent_source_usage",
+        "agent_source_controls",
+        "agent_source_create",
+    ];
     assert!(added.iter().all(|name| features.contains(&json!(name))));
     features.retain(|feature| !added.iter().any(|name| feature == name));
     assert_eq!(new_welcome, old_welcome);

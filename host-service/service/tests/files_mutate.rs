@@ -184,6 +184,46 @@ async fn delete_refuses_the_allowed_root_itself() {
     assert!(fixture.home.join("a.txt").exists());
 }
 
+/// Windows 會去掉名稱結尾的點,和短檔名一樣是同一個檔案的另一種寫法。
+#[cfg(windows)]
+#[tokio::test]
+async fn a_protected_item_in_another_spelling_is_neither_deleted_nor_renamed() {
+    let fixture = Fixture::start().await;
+    write(&fixture.home.join(".ssh").join("id"), "secret");
+    write(&fixture.home.join(".env"), "TOKEN=1");
+    let mut client = fixture.client().await;
+
+    for name in [".ssh.", ".env.", "host-state."] {
+        let path = fixture.home.join(name);
+        assert!(path.exists(), "{name}");
+        for dry_run in [true, false] {
+            let reply = client
+                .request(json!({"type": "files.delete", "request_id": "d1", "paths": [text(&path)], "dry_run": dry_run}))
+                .await;
+            assert_eq!(reply["results"][0]["error_code"], "files_not_found", "{reply}");
+        }
+        let reply = client
+            .request(json!({"type": "files.rename", "request_id": "r1", "path": text(&path), "new_name": "plain"}))
+            .await;
+        assert_eq!(reply["code"], "files_not_found", "{reply}");
+        assert!(path.exists() && !fixture.home.join("plain").exists());
+    }
+    for name in [".aws.", ".env.local.", ".netrc "] {
+        let path = text(&fixture.home.join(name));
+        let made = client.request(json!({"type": "files.mkdir", "request_id": "m1", "path": path})).await;
+        assert_eq!(made["code"], "files_not_found", "{made}");
+        write(&fixture.home.join("notes.txt"), "n");
+        let renamed = client
+            .request(json!({"type": "files.rename", "request_id": "r2", "path": text(&fixture.home.join("notes.txt")), "new_name": name}))
+            .await;
+        assert_eq!(renamed["code"], "files_not_found", "{renamed}");
+    }
+    let root = client
+        .request(json!({"type": "files.delete", "request_id": "d2", "paths": [format!("{}.", text(&fixture.home))]}))
+        .await;
+    assert_eq!(root["results"][0]["error_code"], "files_out_of_scope", "{root}");
+}
+
 #[tokio::test]
 async fn delete_reports_each_item_of_a_batch_on_its_own() {
     let fixture = Fixture::start().await;

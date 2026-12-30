@@ -180,6 +180,14 @@ impl Chats {
         awaiting.map(|(id, summary)| (id.clone(), asked(id, summary))).collect()
     }
 
+    /// 各對話的 Agent 正在用的權限模式。
+    pub fn running_permission_modes(&self) -> HashMap<String, String> {
+        let summaries = self.summaries.iter();
+        summaries
+            .filter_map(|(id, summary)| Some((id.clone(), text(summary, "runningPermissionMode")?)))
+            .collect()
+    }
+
     pub fn sessions(&self) -> Vec<SourceSession> {
         self.rows
             .iter()
@@ -224,6 +232,17 @@ impl Chats {
             return Err(TranscriptStreamEnd::Replaced);
         }
         terminal.transcript.clone().ok_or(TranscriptStreamEnd::Unreadable)
+    }
+
+    pub fn key_of_chat(&self, session_id: &str) -> Option<String> {
+        self.rows.iter().find(|row| row.session_id == session_id).map(|row| row.key.clone())
+    }
+
+    pub fn key_of_terminal(&self, pane_key: &str) -> Option<String> {
+        self.terminals
+            .iter()
+            .find(|terminal| terminal.pane_key == pane_key)
+            .map(|terminal| terminal.session.key.clone())
     }
 
     pub fn pane_key(&self, key: &str) -> Option<&str> {
@@ -390,7 +409,7 @@ fn short_key(kind: &str, id: &str) -> String {
     format!("{kind}:{}", hex(&Sha256::digest(id)[..16]))
 }
 
-fn text(row: &Value, field: &str) -> Option<String> {
+pub(super) fn text(row: &Value, field: &str) -> Option<String> {
     row[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned)
 }
 

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
-use crate::connection::{error, herdr_error};
+use crate::connection::{change_error, error};
 use crate::herdr_client::HerdrClient;
 use crate::host_policy;
 use crate::http::blocking;
@@ -67,7 +67,7 @@ pub async fn workspace_create(herdr: &HerdrClient, request: WorkspaceCreate) -> 
                 root_pane_id,
             })
         }
-        Err(failure) => herdr_error(request.request_id, "workspace.create", failure),
+        Err(failure) => change_error(request.request_id, "workspace.create", failure),
     }
 }
 
@@ -82,7 +82,7 @@ pub async fn workspace_rename(herdr: &HerdrClient, request: WorkspaceRename) -> 
             request_id: request.request_id,
             label: result["workspace"]["label"].as_str().map(str::to_owned),
         }),
-        Err(failure) => herdr_error(request.request_id, "workspace.rename", failure),
+        Err(failure) => change_error(request.request_id, "workspace.rename", failure),
     }
 }
 
@@ -97,7 +97,7 @@ pub async fn tab_rename(herdr: &HerdrClient, request: TabRename) -> ServerMessag
             request_id: request.request_id,
             label: result["tab"]["label"].as_str().map(str::to_owned),
         }),
-        Err(failure) => herdr_error(request.request_id, "tab.rename", failure),
+        Err(failure) => change_error(request.request_id, "tab.rename", failure),
     }
 }
 
@@ -116,7 +116,7 @@ pub async fn tab_create(herdr: &HerdrClient, request: TabCreate) -> ServerMessag
             tab_id: result["tab"]["tab_id"].as_str().unwrap_or_default().to_owned(),
             root_pane_id: result["root_pane"]["pane_id"].as_str().unwrap_or_default().to_owned(),
         }),
-        Err(failure) => herdr_error(request.request_id, "tab.create", failure),
+        Err(failure) => change_error(request.request_id, "tab.create", failure),
     }
 }
 
@@ -129,7 +129,7 @@ pub async fn tab_close(herdr: &HerdrClient, request: TabClose) -> ServerMessage 
         Ok(_) => ServerMessage::TabCloseResult(TabCloseResult {
             request_id: request.request_id,
         }),
-        Err(failure) => herdr_error(request.request_id, "tab.close", failure),
+        Err(failure) => change_error(request.request_id, "tab.close", failure),
     }
 }
 
@@ -142,7 +142,7 @@ pub async fn workspace_close(herdr: &HerdrClient, request: WorkspaceClose) -> Se
         Ok(_) => ServerMessage::WorkspaceCloseResult(WorkspaceCloseResult {
             request_id: request.request_id,
         }),
-        Err(failure) => herdr_error(request.request_id, "workspace.close", failure),
+        Err(failure) => change_error(request.request_id, "workspace.close", failure),
     }
 }
 
@@ -161,7 +161,7 @@ pub async fn worktree_create(herdr: &HerdrClient, request: WorktreeCreate) -> Se
                 root_pane_id,
             })
         }
-        Err(failure) => herdr_error(request.request_id, "worktree.create", failure),
+        Err(failure) => change_error(request.request_id, "worktree.create", failure),
     }
 }
 
@@ -260,7 +260,7 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, launch: &Laun
                 launch_pending,
             })
         }
-        Err(failure) => herdr_error(request.request_id, "agent.start", failure),
+        Err(failure) => change_error(request.request_id, "agent.start", failure),
     }
 }
 

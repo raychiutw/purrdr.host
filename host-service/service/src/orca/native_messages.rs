@@ -1,6 +1,6 @@
 use serde_json::{Map, Value, json};
 
-use super::messages::Message;
+use super::messages::{Message, is_silent_reply};
 use crate::claude_transcript::{self, InterruptionKind, Role, TranscriptMessage, TranscriptPart, with_full_tool_results};
 use crate::message_text::message_text;
 use crate::transcript_json::date_from_unix_milliseconds;
@@ -9,7 +9,12 @@ const TURN_START: &str = "provider-turn-start";
 const TOO_LARGE: &str = "history-item-too-large";
 const INTERRUPTED: &str = "Conversation interrupted";
 
-pub(super) fn message(row: &Value) -> Option<Message> {
+/// 不送給這個 app 的安靜回覆;它寫到一半的內容可能已經送出過。
+pub(super) fn is_withheld(row: &Value, agent_messages: bool) -> bool {
+    !agent_messages && message(row, true).is_some() && message(row, false).is_none()
+}
+
+pub(super) fn message(row: &Value, agent_messages: bool) -> Option<Message> {
     let id = row["id"].as_str()?;
     let blocks = || row["blocks"].as_array().into_iter().flatten().filter_map(Value::as_object);
     let images = blocks().filter(|block| block.get("type").is_some_and(|kind| kind == "image-ref")).count();
@@ -34,6 +39,12 @@ pub(super) fn message(row: &Value) -> Option<Message> {
     }
     if parts.is_empty() {
         return None;
+    }
+    if is_silent_reply(role, &parts) {
+        if !agent_messages {
+            return None;
+        }
+        parts = vec![TranscriptPart::Quiet];
     }
     let message = TranscriptMessage {
         id: id.to_owned(),

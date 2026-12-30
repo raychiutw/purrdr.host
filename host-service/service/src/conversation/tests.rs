@@ -760,3 +760,18 @@ fn backticks_around_the_model_name_are_dropped() {
         })
     );
 }
+
+/// 子 Agent 的訊息不算:它安靜不代表主 Agent 沒有回覆,它說話也不代表主 Agent 有。
+#[test]
+fn only_the_main_agents_last_reply_says_there_is_nothing_to_say() {
+    let reply = |kind: &str, is_sidechain: bool| json!({"role": "assistant", "isSidechain": is_sidechain, "parts": [{"type": kind, "text": "好"}]}).to_string();
+    let is_quiet = |messages: &[String]| {
+        ends_quietly(&ConversationPage {
+            messages: messages.to_vec(),
+            ..ended_page()
+        })
+    };
+
+    assert!(is_quiet(&[reply("text", false), reply("quiet", false), reply("text", true)]));
+    assert!(!is_quiet(&[reply("text", false), reply("quiet", true)]));
+}

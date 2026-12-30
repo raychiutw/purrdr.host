@@ -55,7 +55,9 @@ mod tests {
     use super::*;
     use crate::connector::{BoxFuture, Connector, Dial, DialError, Place};
     use crate::credentials::Credentials;
+    use crate::deadline::Deadline;
     use crate::error::Error;
+    use crate::tailscale_sign_in::Caller;
     use crate::{Client, Connection};
 
     const TOKEN: &str = "device-token-value";
@@ -73,13 +75,13 @@ mod tests {
             Box::pin(async { panic!("不該經中繼") })
         }
 
-        fn join(&self, place: Place, device_name: String) -> BoxFuture<'_, Result<String, Error>> {
+        fn join(&self, place: Place, device_name: String, _: Caller) -> BoxFuture<'_, Result<String, Error>> {
             assert_eq!((place, device_name.as_str()), (Place::ThisComputer, "Laptop"));
             let joining = self.joining.lock().unwrap().take();
             Box::pin(async { joining.unwrap().await.map_err(|_| Error::HostBusy) })
         }
 
-        fn open(&self, _: Place, device_token: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+        fn open(&self, _: Place, device_token: String, _: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
             assert_eq!(device_token, TOKEN);
             let (to_client, incoming) = mpsc::channel(8);
             let (outgoing, from_client) = mpsc::channel(8);
@@ -135,6 +137,37 @@ mod tests {
         let mut host = dialed.recv().await.unwrap();
         host.welcomes().await;
         (Arc::new(connecting.await.unwrap().unwrap()), dialed, host)
+    }
+
+    /// 要使用者先登入的主機;登入要這麼久,之後說裝置已經移除。
+    struct WantsSignIn(Duration);
+
+    impl Connector for WantsSignIn {
+        fn connect(&self, _: Dial) -> BoxFuture<'_, Result<Wire, DialError>> {
+            Box::pin(async { panic!("不該經中繼") })
+        }
+
+        fn open(&self, _: Place, _: String, deadline: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+            Box::pin(async move {
+                deadline.waits_for_sign_in();
+                sleep(self.0).await;
+                deadline.starts_over();
+                Err(Error::DeviceRevoked)
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connecting_and_revoking_leave_time_for_a_sign_in() {
+        let credentials = Credentials::direct(Place::ThisComputer, TOKEN.to_owned());
+        for (minutes, connected, revoked) in [
+            (5, Error::DeviceRevoked, Ok(())),
+            (20, Error::TailscaleSignInTimedOut, Err(Error::TailscaleSignInTimedOut)),
+        ] {
+            let client = Client::with_connector(Arc::new(WantsSignIn(Duration::from_secs(minutes * 60))));
+            assert_eq!(client.connect(&credentials).await.err(), Some(connected));
+            assert_eq!(client.revoke(&credentials).await, revoked);
+        }
     }
 
     #[tokio::test(start_paused = true)]

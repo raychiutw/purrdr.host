@@ -1,0 +1,5 @@
+{
+  "type": "agent.background",
+  "request_id": "r1",
+  "pane_id": "w1:p1"
+}

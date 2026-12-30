@@ -24,11 +24,16 @@ pub fn is_excluded(path: &Path) -> bool {
     let segments: Vec<String> = path
         .components()
         .filter_map(|component| match component {
-            Component::Normal(segment) => Some(folded(&segment.to_string_lossy())),
+            Component::Normal(segment) => Some(folded(without_ignored_ending(&segment.to_string_lossy()))),
             _ => None,
         })
         .collect();
     is_excluded_segments(&segments)
+}
+
+/// Windows 開檔與建檔時去掉名稱結尾的點與空白,所以 `.ssh.` 就是 `.ssh`。
+fn without_ignored_ending(name: &str) -> &str {
+    if cfg!(windows) { name.trim_end_matches(['.', ' ']) } else { name }
 }
 
 /// 同 `is_excluded`,但看的是文字(`/` 與 `\` 都當分隔):資料夾上傳的存取規則是純字串判斷，Windows 路徑在任何平台都能測。

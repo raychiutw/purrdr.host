@@ -304,12 +304,7 @@ impl<S: HostSystem> InstallLocation for InstalledService<S> {
         let _lock = self.lock()?;
         let now = (self.clock)();
         let mut status = self.update_status();
-        let reserved = status
-            .get(LAUNCH_RESERVED_AT)
-            .and_then(serde_json::Value::as_str)
-            .and_then(|text| humantime::parse_rfc3339(text).ok())
-            .is_some_and(|reserved_at| now.duration_since(reserved_at).is_ok_and(|age| age < LAUNCH_RESERVATION_DURATION));
-        if reserved {
+        if is_reserved(&status, now) {
             return Err(UpdateError::InProgress);
         }
         status.insert(LAUNCH_RESERVED_AT.into(), rfc3339(now).into());
@@ -322,6 +317,11 @@ impl<S: HostSystem> InstallLocation for InstalledService<S> {
         if status.remove(LAUNCH_RESERVED_AT).is_some() {
             self.write_update_status(&status);
         }
+    }
+
+    fn is_updating(&mut self) -> bool {
+        let status = self.update_status();
+        status.contains_key(LAUNCH_RESERVED_AT) && (is_reserved(&status, (self.clock)()) || matches!(self.lock(), Err(UpdateError::InProgress)))
     }
 
     fn rolled_back_version(&mut self) -> Option<Version> {
@@ -396,6 +396,15 @@ fn install_failure(error: InstallError) -> UpdateError {
         InstallError::Autostart(message) | InstallError::Io(message) => UpdateError::Io(message),
         other => UpdateError::Io(other.to_string().lines().next().unwrap_or_default().to_owned()),
     }
+}
+
+/// 立即更新的占位還有效。
+fn is_reserved(status: &serde_json::Map<String, serde_json::Value>, now: SystemTime) -> bool {
+    status
+        .get(LAUNCH_RESERVED_AT)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| humantime::parse_rfc3339(text).ok())
+        .is_some_and(|reserved_at| now.duration_since(reserved_at).is_ok_and(|age| age < LAUNCH_RESERVATION_DURATION))
 }
 
 fn is_listening(address: &SocketAddr) -> bool {

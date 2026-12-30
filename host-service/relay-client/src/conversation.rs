@@ -1,31 +1,90 @@
 //! 一個對話:先給最近的內容,之後推送新的,往前翻用分頁(ADR-0024)。
 
 use purrdr_protocol::{
-    AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationPage, ServerMessage, SessionReference, TranscriptLocate,
-    TranscriptStreamEnd,
+    AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationOpenResult, ConversationPage, ConversationProgress,
+    ConversationSubagent, ErrorCode, ServerMessage, SessionReference, TranscriptLocate, TranscriptLocateResult,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::capability::Capability;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet, Stream};
 use crate::message::{Message, messages};
+use crate::suggestions::Suggestions;
 
 /// 一頁最多幾則訊息。
 const PAGE: i64 = 200;
 
-/// 一個對話;內容不透明,只用來開啟它與比對是不是同一個。
+/// 一個對話;內容不透明,只用來開啟它與比對是不是同一個。[`OtherChat`](crate::OtherChat) 的只在拿到它的那條連線有效。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ConversationId {
-    pub(crate) kind: String,
-    pub(crate) value: String,
+pub struct ConversationId(Identity);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Identity {
+    Session {
+        kind: String,
+        value: String,
+    },
+    /// 主機給這條連線的參照,不解讀。
+    Reference(String),
+    /// `parent` 裡的一次呼叫交代的 Agent。
+    Subagent {
+        parent: Box<ConversationId>,
+        call: String,
+    },
 }
 
 impl ConversationId {
+    /// 這個對話裡的一次 [`Part::Delegation`](crate::Part::Delegation) 交代的 Agent 自己的對話,`call` 是那次呼叫;和一般對話一樣用 [`Connection::conversation`](crate::Connection::conversation) 讀。
+    pub fn of_agent_called_by(&self, call: &str) -> Self {
+        ConversationId(Identity::Subagent {
+            parent: Box::new(self.clone()),
+            call: call.to_owned(),
+        })
+    }
+
+    fn is_subagent(&self) -> bool {
+        matches!(self.0, Identity::Subagent { .. })
+    }
+
     pub(crate) fn of(session: &AgentSession) -> Self {
-        ConversationId {
+        ConversationId(Identity::Session {
             kind: session.kind.clone(),
             value: session.value.clone(),
+        })
+    }
+
+    pub(crate) fn of_reference(reference: String) -> Self {
+        ConversationId(Identity::Reference(reference))
+    }
+
+    /// Agent 的 session;其他來源的沒有。
+    pub(crate) fn session(&self) -> Option<&str> {
+        match &self.0 {
+            Identity::Session { value, .. } => Some(value),
+            Identity::Reference(_) | Identity::Subagent { .. } => None,
+        }
+    }
+}
+
+/// 要讀的對話在主機上是哪一個。
+pub(crate) enum Located {
+    Path(String),
+    Reference(String),
+}
+
+impl Located {
+    fn path(&self) -> Option<String> {
+        match self {
+            Located::Path(path) => Some(path.clone()),
+            Located::Reference(_) => None,
+        }
+    }
+
+    fn reference(&self) -> Option<String> {
+        match self {
+            Located::Path(_) => None,
+            Located::Reference(reference) => Some(reference.clone()),
         }
     }
 }
@@ -35,7 +94,7 @@ impl ConversationId {
 pub enum ConversationChange {
     /// 丟掉手上所有的訊息,換成這些。
     Replaced { messages: Vec<Message>, has_older: bool },
-    /// 接在最後面。先前說過暫時讀不到時,空的表示又跟上了、沒有漏掉的。
+    /// 手上已經有同一個 [`Message::id`] 的就換成這一則(例如還在寫的回覆),其他的接在最後面。先前說過暫時讀不到時,空的表示又跟上了、沒有漏掉的。
     Newer(Vec<Message>),
     /// 接在最前面。
     Older { messages: Vec<Message>, has_older: bool },
@@ -45,21 +104,29 @@ pub enum ConversationChange {
 pub struct Conversation {
     changes: Feed<ConversationChange>,
     older: mpsc::Sender<()>,
+    host: Host,
+    id: ConversationId,
+    suggestion: watch::Receiver<Option<String>>,
 }
 
 impl Conversation {
     pub(crate) fn start(host: Host, id: ConversationId) -> Self {
         let (older, older_wanted) = mpsc::channel(1);
+        let (told, suggestion) = watch::channel(None);
         let reader = Reader {
-            id,
+            id: id.clone(),
             cursor: None,
             older_cursor: None,
             older_wanted,
             loads_older: false,
+            suggestion: told,
         };
         Conversation {
-            changes: Feed::start(host, reader),
+            changes: Feed::start(host.clone(), reader),
             older,
+            host,
+            id,
+            suggestion,
         }
     }
 
@@ -72,6 +139,11 @@ impl Conversation {
     pub fn load_older(&self) {
         let _ = self.older.try_send(());
     }
+
+    /// Agent 建議使用者說的下一句。取得它不會送出任何內容。herdr 的聊天要讀終端機畫面,拿著 [`Suggestions`] 的期間才讀,不需要就放掉。
+    pub fn suggestions(&self) -> Suggestions {
+        Suggestions::start(&self.host, &self.id, self.suggestion.clone())
+    }
 }
 
 struct Reader {
@@ -81,25 +153,43 @@ struct Reader {
     older_cursor: Option<String>,
     older_wanted: mpsc::Receiver<()>,
     loads_older: bool,
+    /// 主機推送的建議提示詞。
+    suggestion: watch::Sender<Option<String>>,
 }
 
 impl Follow for Reader {
     type Update = ConversationChange;
 
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
+        let result = self.read_along(host, outlet).await;
+        self.suggest(None);
+        result
+    }
+}
+
+impl Reader {
+    fn suggest(&self, suggestion: Option<String>) {
+        self.suggestion.send_if_modified(|told| {
+            let is_new = *told != suggestion;
+            *told = suggestion;
+            is_new
+        });
+    }
+
+    async fn read_along(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
         host.require(Capability::Conversations)?;
-        let path = locate(host, &self.id).await?;
-        let (page, ended, mut updates) = self.open(host, &path).await?;
-        self.show(page, outlet).await;
+        let place = locate(host, &self.id).await?;
+        let (opened, mut updates) = open(host, &place, PAGE, self.cursor.clone()).await?;
+        self.show(opened.page, outlet).await;
         if outlet.is_in_trouble() {
             outlet.publish(ConversationChange::Newer(Vec::new())).await;
         }
-        if ended.is_some() {
+        if opened.ended.is_some() {
             return Ok(());
         }
         loop {
             if self.loads_older {
-                if !self.show_older(host, &path, outlet).await? {
+                if !self.show_older(host, &place, outlet).await? {
                     return Ok(());
                 }
                 self.loads_older = false;
@@ -121,11 +211,58 @@ impl Follow for Reader {
     }
 }
 
-/// 主機上這個對話的紀錄在哪裡;要讀它之前,每條連線都得先問過一次。
-pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<String, Error> {
+/// 要讀 herdr 的對話之前,每條連線都得先問過一次紀錄在哪裡。
+pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<Located, Error> {
+    let mut calls = Vec::new();
+    let mut root = id;
+    while let Identity::Subagent { parent, call } = &root.0 {
+        calls.push(call);
+        root = parent;
+    }
+    if let (Identity::Reference(reference), []) = (&root.0, &calls[..]) {
+        return Ok(Located::Reference(reference.clone()));
+    }
+    let mut path = locate_record(host, root).await?.path;
+    for call in calls.into_iter().rev() {
+        path = locate_subagent(host, path, call).await?;
+    }
+    Ok(Located::Path(path))
+}
+
+/// 對話紀錄的路徑;其他來源的對話沒有。
+pub(crate) async fn locate_path(host: &Host, id: &ConversationId) -> Result<String, Error> {
+    match locate(host, id).await? {
+        Located::Path(path) => Ok(path),
+        Located::Reference(_) => Err(Error::ConversationUnavailable),
+    }
+}
+
+async fn locate_subagent(host: &Host, parent: String, call: &str) -> Result<String, Error> {
+    let locate = |request_id| {
+        ClientMessage::ConversationSubagent(ConversationSubagent {
+            request_id,
+            path: parent,
+            call_id: call.to_owned(),
+            agent_id: None,
+            known_checksum: None,
+        })
+    };
+    match host.request(locate).await? {
+        ServerMessage::ConversationSubagentResult(located) => located.subagent_path.ok_or(Error::ConversationUnavailable),
+        ServerMessage::ErrorMessage(error) if error.code == ErrorCode::InvalidMessage => Err(Error::ConversationUnavailable),
+        ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
+        _ => Err(Error::ConnectionFailed),
+    }
+}
+
+/// herdr 的對話的紀錄檔;其他來源的沒有。
+pub(crate) async fn locate_record(host: &Host, id: &ConversationId) -> Result<TranscriptLocateResult, Error> {
+    let Identity::Session { kind, value } = &id.0 else {
+        return Err(Error::ConversationUnavailable);
+    };
     let session = SessionReference {
-        kind: id.kind.clone(),
-        value: id.value.clone(),
+        kind: kind.clone(),
+        value: value.clone(),
     };
     let locate = |request_id| {
         ClientMessage::TranscriptLocate(TranscriptLocate {
@@ -135,36 +272,48 @@ pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<String, E
         })
     };
     match host.request(locate).await? {
-        ServerMessage::TranscriptLocateResult(located) => Ok(located.path),
+        ServerMessage::TranscriptLocateResult(located) => Ok(located),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::ConnectionFailed),
     }
 }
 
-impl Reader {
-    async fn open(&self, host: &Host, path: &str) -> Result<(ConversationPage, Option<TranscriptStreamEnd>, Stream), Error> {
-        let open = |request_id, stream_id| {
-            ClientMessage::ConversationOpen(ConversationOpen {
-                request_id,
-                stream_id,
-                path: Some(path.to_owned()),
-                conversation: None,
-                limit: PAGE,
-                max_bytes: None,
-                cursor: self.cursor.clone(),
-                live: None,
-            })
-        };
-        let close = |request_id, stream_id| ClientMessage::ConversationClose(ConversationClose { request_id, stream_id });
-        match host.open(open, close).await? {
-            (ServerMessage::ConversationOpenResult(opened), updates) => Ok((opened.page, opened.ended, updates)),
-            (ServerMessage::ErrorMessage(error), _) => Err(Error::of_host(&error)),
-            _ => Err(Error::ConnectionFailed),
-        }
+async fn open(host: &Host, place: &Located, limit: i64, cursor: Option<String>) -> Result<(ConversationOpenResult, Stream), Error> {
+    let open = |request_id, stream_id| {
+        ClientMessage::ConversationOpen(ConversationOpen {
+            request_id,
+            stream_id,
+            path: place.path(),
+            conversation: place.reference(),
+            limit,
+            max_bytes: None,
+            cursor,
+            live: None,
+        })
+    };
+    let close = |request_id, stream_id| ClientMessage::ConversationClose(ConversationClose { request_id, stream_id });
+    match host.open(open, close).await? {
+        (ServerMessage::ConversationOpenResult(opened), updates) => Ok((opened, updates)),
+        (ServerMessage::ErrorMessage(error), _) => Err(Error::of_host(&error)),
+        _ => Err(Error::ConnectionFailed),
     }
+}
 
+/// 對話現在的進度;只看一次,不跟著它。
+pub(crate) async fn progress(host: &Host, id: &ConversationId) -> Result<Option<ConversationProgress>, Error> {
+    let (opened, _) = open(host, &locate(host, id).await?, 1, None).await?;
+    if opened.ended.is_some() {
+        return Err(Error::ConversationUnavailable);
+    }
+    Ok(opened.page.progress)
+}
+
+impl Reader {
     async fn show(&mut self, page: ConversationPage, outlet: &mut Outlet<ConversationChange>) {
-        let messages = messages(&page.messages);
+        let messages = messages(&page.messages, self.id.is_subagent());
+        if page.reset || page.suggestion.is_some() {
+            self.suggest(page.suggestion.and_then(|suggestion| suggestion.text).filter(|text| !text.is_empty()));
+        }
         if page.cursor.is_some() {
             self.cursor = page.cursor;
         }
@@ -178,13 +327,13 @@ impl Reader {
     }
 
     /// 往前讀一頁;主機不再接受游標時回 `false`,要重新開啟。
-    async fn show_older(&mut self, host: &Host, path: &str, outlet: &mut Outlet<ConversationChange>) -> Result<bool, Error> {
+    async fn show_older(&mut self, host: &Host, place: &Located, outlet: &mut Outlet<ConversationChange>) -> Result<bool, Error> {
         let Some(cursor) = self.older_cursor.clone() else { return Ok(true) };
         let older = |request_id| {
             ClientMessage::ConversationOlder(ConversationOlder {
                 request_id,
-                path: Some(path.to_owned()),
-                conversation: None,
+                path: place.path(),
+                conversation: place.reference(),
                 cursor,
                 limit: PAGE,
                 max_bytes: None,
@@ -202,7 +351,7 @@ impl Reader {
         }
         self.older_cursor = page.older_cursor;
         let has_older = self.older_cursor.is_some();
-        let messages = messages(&page.messages);
+        let messages = messages(&page.messages, self.id.is_subagent());
         outlet.publish(ConversationChange::Older { messages, has_older }).await;
         Ok(true)
     }

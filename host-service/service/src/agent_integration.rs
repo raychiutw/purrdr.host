@@ -450,6 +450,21 @@ impl AgentIntegration {
         Ok((true, None, after))
     }
 
+    /// 還原安裝紀錄裡的每一種,一種失敗不影響其他的;沒有紀錄就不執行 herdr。回每一個失敗。
+    pub(crate) async fn restore_recorded(&self) -> Vec<Failure> {
+        let agents: Vec<String> = match self.read_journal() {
+            Ok(journal) => journal.entries.into_iter().map(|entry| entry.agent).collect(),
+            Err(failure) => return vec![failure],
+        };
+        let mut failures = Vec::new();
+        for agent in agents {
+            if let Err(failure) = self.restore(&agent).await {
+                failures.push(failure);
+            }
+        }
+        failures
+    }
+
     pub async fn handle(&self, message: ClientMessage) -> ServerMessage {
         match message {
             ClientMessage::AgentIntegrationStatus(request) => match self.status().await {

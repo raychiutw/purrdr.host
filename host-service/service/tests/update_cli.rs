@@ -152,6 +152,7 @@ fn update_when_up_to_date_changes_nothing() {
     let mut after = snapshot(&home.0);
     let recorded = [
         ".purrdr/host-service/update.json",
+        ".purrdr/host-service/update.lock",
         ".purrdr/host-service/logs/",
         ".purrdr/host-service/logs/update.log",
     ];
@@ -193,6 +194,25 @@ fn update_errors_end_with_next_step() {
     assert!(stderr(&not_installed).contains("not installed"), "{not_installed:?}");
     assert!(stderr(&offline).contains("update --check"), "重跑指令要帶原本的選項：{offline:?}");
     assert_eq!(std::fs::read_dir(&empty.0).unwrap().count(), 0);
+}
+
+#[test]
+fn an_update_the_app_started_ends_with_its_reason_when_the_latest_version_cannot_be_read() {
+    let home = installed_home();
+    let record = home.0.join(".purrdr/host-service/update.json");
+    let started = r#"{"checked_at":"2026-07-01T00:00:00Z","result":"update to 9.9.9 started","launch_reserved_at":"2026-07-01T00:00:00Z"}"#;
+    std::fs::write(&record, started).unwrap();
+    let read = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&record).unwrap()).unwrap();
+
+    let checked = run(&home, &unreachable_url(), &["update", "--check"]);
+    let after_check = read();
+    let updated = run(&home, &unreachable_url(), &["update", "--yes"]);
+    let after_update = read();
+
+    assert_eq!((checked.status.code(), updated.status.code()), (Some(1), Some(1)), "{updated:?}");
+    assert_eq!(after_check["result"], "update to 9.9.9 started", "--check 不記");
+    assert!(after_update["result"].as_str().unwrap().starts_with("update failed: "), "{after_update}");
+    assert!(after_update.get("launch_reserved_at").is_none(), "{after_update}");
 }
 
 #[test]

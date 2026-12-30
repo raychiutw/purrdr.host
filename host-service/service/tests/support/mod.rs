@@ -12,6 +12,7 @@ pub mod fake_ssh;
 pub mod frozen_protocol;
 pub mod https_app;
 pub mod memory_source;
+pub mod memory_terminal;
 pub mod orca_usage;
 pub mod relay_app;
 pub mod relay_host;
@@ -38,12 +39,13 @@ use purrdr_host_service::device_store::{ApprovalDecision, DeviceStore, IssuedDev
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_setup::{FetchError, HerdrSetupOptions, InstallerSource};
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
+use purrdr_host_service::herdr_update::{HerdrReleases, ReleaseList};
 use purrdr_host_service::login_shell::LoginShellOptions;
 use purrdr_host_service::protocol::TEMPORARY_FILE_LOCATIONS;
 use purrdr_host_service::remote_management::ServiceManagement;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_host_service::{Heartbeat, HostServiceConfig, RunningHostService};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -239,6 +241,23 @@ impl FakeHerdr {
         self.shared.replies.lock().unwrap().insert(method.to_owned(), (reply, Duration::ZERO));
     }
 
+    /// 之後收到 `method` 就關閉連線,不回應(模擬 herdr 收到之後才停)。
+    pub fn drops(&self, method: &str) {
+        self.shared.replies.lock().unwrap().remove(method);
+    }
+
+    /// 不再接受新的連線(模擬 herdr 停止);開著的連線不動。
+    #[cfg(unix)]
+    pub fn stop_listening(&self) {
+        std::fs::remove_file(self.socket.native_name()).unwrap();
+    }
+
+    /// 停止之後在同一個 socket 重新開始聽。
+    #[cfg(unix)]
+    pub fn listen_again(&self) {
+        listen(&self.socket, self.shared.clone());
+    }
+
     /// 下一個 `method` 請求回 `reply`(只一次),之後回到原本的回應。
     pub fn reply_once(&self, method: &str, reply: Value) {
         self.shared.once.lock().unwrap().entry(method.to_owned()).or_default().push_back(reply);
@@ -399,6 +418,23 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
     }
 }
 
+/// `pane.read` 要求了 `lines` 就只回最下面那幾列,同真的 herdr。
+fn cut_to_requested_lines(request: &Value, reply: &mut Value) {
+    let Some(lines) = request["params"]["lines"].as_u64().filter(|_| request["method"] == "pane.read") else {
+        return;
+    };
+    let Some(text) = reply["result"]["read"]["text"].as_str() else {
+        return;
+    };
+    let rows: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some(cut) = rows.len().checked_sub(lines as usize).filter(|cut| *cut > 0) else {
+        return;
+    };
+    let kept = rows[cut..].concat();
+    reply["result"]["read"]["text"] = Value::String(kept);
+    reply["result"]["read"]["truncated"] = Value::Bool(true);
+}
+
 /// 回應一個請求;回 false 表示這條連線該結束(沒有設定這個 method 的回應)。
 async fn reply_to<W: AsyncWrite + Unpin>(
     request: &Value,
@@ -414,6 +450,7 @@ async fn reply_to<W: AsyncWrite + Unpin>(
         tokio::time::sleep(delay).await;
         let mut reply = serde_json::json!({"result": {"type": "pane_read", "read": {"pane_id": "w1:pB", "source": "visible", "format": "text", "text": text, "truncated": false}}});
         reply["id"] = request["id"].clone();
+        cut_to_requested_lines(request, &mut reply);
         write_line(writing, &reply).await;
         return true;
     }
@@ -431,6 +468,7 @@ async fn reply_to<W: AsyncWrite + Unpin>(
         reply = serde_json::json!({"error": {"code": "invalid_request", "message": "invalid request: missing field `pane_id`"}});
     }
     reply["id"] = request["id"].clone();
+    cut_to_requested_lines(request, &mut reply);
     write_line(writing, &reply).await;
     if let Some(Some(filters)) = filters
         && reply.get("result").is_some()
@@ -1313,9 +1351,18 @@ fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServi
 }
 
 pub async fn start_service_with_orca(herdr_socket: HerdrSocket, orca: purrdr_host_service::orca::OrcaOptions) -> TestHostService {
+    start_service_with_orca_and_herdr_cli(herdr_socket, orca, HerdrCli::search(None)).await
+}
+
+pub async fn start_service_with_orca_and_herdr_cli(
+    herdr_socket: HerdrSocket,
+    orca: purrdr_host_service::orca::OrcaOptions,
+    herdr_cli: HerdrCli,
+) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let config = HostServiceConfig {
         orca,
+        herdr_cli,
         ..test_config(herdr_socket, state_root.path().to_owned())
     };
     start_and_pair(config, state_root).await
@@ -1646,9 +1693,28 @@ impl InstallerSource for NoInstaller {
     }
 }
 
+/// 固定的版本清單;沒給的查不到。測試不連真的網址。
+#[derive(Debug, Default)]
+pub struct FakeReleases {
+    pub herdr: Option<&'static str>,
+    pub homebrew: Option<&'static str>,
+}
+
+impl HerdrReleases for FakeReleases {
+    fn fetch(&self, list: ReleaseList) -> Result<Vec<u8>, FetchError> {
+        let content = match list {
+            ReleaseList::Herdr => self.herdr,
+            ReleaseList::Homebrew => self.homebrew,
+        };
+        let missing = || FetchError::Network("tests never ask for the real releases".into());
+        content.map(|content| content.as_bytes().to_vec()).ok_or_else(missing)
+    }
+}
+
 pub fn no_herdr_installer() -> HerdrSetupOptions {
     HerdrSetupOptions {
         installer: Arc::new(NoInstaller),
+        releases: Arc::new(FakeReleases::default()),
         systemd_run: false,
         ..HerdrSetupOptions::default()
     }
@@ -1703,4 +1769,41 @@ pub async fn settle() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
+}
+
+/// `protocol/agent-stop-screens/codex-menu` 上的兩個子 Agent。
+pub const CODEX_ALPHA: &str = "01a2c420-529e-75c3-ae0b-e80764ab3db1";
+pub const CODEX_BETA: &str = "01a2c420-52f2-72d2-a0dc-7356cfdff577";
+
+/// Codex 的一段對話 `main`,啟動過兩個還在跑的子 Agent。
+pub fn launch_codex_agents(home: &Path, main: &str, version: &str) {
+    let activity = |id: &str, path: &str| {
+        let item = json!({"type": "SubAgentActivity", "kind": "started", "agent_thread_id": id, "agent_path": path});
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": item}})
+    };
+    let started = json!({"type": "event_msg", "payload": {"type": "task_started"}});
+    let write = |id: &str, events: &[Value]| {
+        std::fs::create_dir_all(codex_rollout(home, id).parent().unwrap()).unwrap();
+        std::fs::write(codex_rollout(home, id), "").unwrap();
+        append_line(
+            &codex_rollout(home, id),
+            &json!({"type": "session_meta", "payload": {"id": id, "cli_version": version}}),
+        );
+        for event in events {
+            append_line(&codex_rollout(home, id), event);
+        }
+    };
+    write(main, &[activity(CODEX_ALPHA, "/root/alpha"), activity(CODEX_BETA, "/root/beta")]);
+    write(CODEX_ALPHA, std::slice::from_ref(&started));
+    write(CODEX_BETA, &[started]);
+}
+
+pub fn codex_rollout(home: &Path, id: &str) -> PathBuf {
+    home.join(format!(".codex/sessions/2026/12/30/rollout-2026-12-30T07-26-00-{id}.jsonl"))
+}
+
+pub fn append_line(path: &Path, record: &Value) {
+    use std::io::Write;
+    let mut file = std::fs::File::options().append(true).open(path).unwrap();
+    writeln!(file, "{record}").unwrap();
 }

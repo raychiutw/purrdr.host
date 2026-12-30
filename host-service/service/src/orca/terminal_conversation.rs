@@ -12,7 +12,7 @@ use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
 use super::chats::{Chats, Transcript};
 use super::link::OrcaFeatures;
 use super::messages::Message;
-use super::native_messages::{is_left_out, message};
+use super::native_messages::{is_left_out, is_withheld, message};
 use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
@@ -131,11 +131,12 @@ struct Row {
     order: Value,
     timestamp: Value,
     is_left_out: bool,
+    is_withheld: bool,
     message: Option<Message>,
 }
 
 impl Row {
-    fn read(row: &Value) -> Option<Row> {
+    fn read(row: &Value, agent_messages: bool) -> Option<Row> {
         let offset = row["transcriptOffset"].as_u64();
         Some(Row {
             offset: offset.or_else(|| row["transcriptOrder"].as_u64())?,
@@ -144,7 +145,8 @@ impl Row {
             order: row["transcriptOrder"].clone(),
             timestamp: row["timestamp"].clone(),
             is_left_out: is_left_out(row),
-            message: message(row),
+            is_withheld: is_withheld(row, agent_messages),
+            message: message(row, agent_messages),
         })
     }
 
@@ -158,8 +160,9 @@ impl Row {
     }
 }
 
-fn rows(page: &Value) -> Vec<Row> {
-    page["messages"].as_array().into_iter().flatten().filter_map(Row::read).collect()
+fn rows(page: &Value, agent_messages: bool) -> Vec<Row> {
+    let rows = page["messages"].as_array().into_iter().flatten();
+    rows.filter_map(|row| Row::read(row, agent_messages)).collect()
 }
 
 fn shown(rows: &[Row]) -> Vec<Message> {
@@ -228,6 +231,7 @@ impl Page {
             row: None,
         });
         ConversationPage {
+            suggestion: None,
             reset,
             messages: shown(&self.rows).into_iter().map(|message| message.text).collect(),
             cursor: None,
@@ -383,7 +387,7 @@ impl TerminalConversation {
             let Some(page) = self.page(located, before, limit).await? else {
                 return Ok(finish(read, false));
             };
-            let rows = rows(&page);
+            let rows = rows(&page, bounds.agent_messages);
             let groups: Vec<Vec<Row>> = rows.chunk_by(|first, second| first.offset == second.offset).map(<[Row]>::to_vec).collect();
             for group in groups.into_iter().rev() {
                 let (messages, bytes) = (shown(&group).len(), bytes(&group));
@@ -408,11 +412,11 @@ impl TerminalConversation {
         let Some(page) = self.page(located, None, FOLLOWED_ROWS).await? else {
             return Ok(None);
         };
-        let mut rows = rows(&page);
+        let mut rows = rows(&page, bounds.agent_messages);
         let is_held = |row: &Row| !row.is_mutable && row.offset == position.offset && Some(row.digest()) == position.row;
         let Some(held) = rows.iter().rposition(is_held) else { return Ok(None) };
         let newer = rows.split_off(held + 1);
-        let fits = bytes(&newer) <= bounds.max_bytes;
+        let fits = bytes(&newer) <= bounds.max_bytes && !newer.iter().any(|row| row.is_withheld);
         Ok(rows.pop().filter(|_| fits).map(|held| (held, newer)))
     }
 
@@ -484,12 +488,12 @@ impl Updates {
                 }
                 Err(_) => json!({ "type": "end" }),
             };
-            let rows = rows(&event);
+            let rows = rows(&event, self.bounds.agent_messages);
             let page = match event["type"].as_str() {
                 Some("snapshot") if event["pending"] == true => None,
                 Some("snapshot") if event["error"].is_string() => return Err(BROKEN),
                 Some("snapshot") if !self.follows_on(&rows, event["hasMore"] == true) => Some(self.restart().await?),
-                Some("snapshot" | "appended") if self.leaves_out_a_new_row(&rows) => Some(self.restart().await?),
+                Some("snapshot" | "appended") if self.leaves_out_a_new_row(&rows) || self.withholds_a_sent_row(&rows) => Some(self.restart().await?),
                 Some("snapshot" | "appended") => Some(self.take(rows)).filter(|page| !page.messages.is_empty()),
                 Some("replacement") => Some(self.restart().await?),
                 Some("end") => {
@@ -529,6 +533,7 @@ impl Updates {
 
     fn context_page(&self, progress: ConversationProgress) -> ConversationPage {
         ConversationPage {
+            suggestion: None,
             reset: false,
             messages: Vec::new(),
             cursor: Some(Position::after(self.newest.as_ref(), &self.epoch).cursor()),
@@ -556,6 +561,10 @@ impl Updates {
         rows.iter().any(|row| row.is_left_out && self.is_new(row))
     }
 
+    fn withholds_a_sent_row(&self, rows: &[Row]) -> bool {
+        rows.iter().any(|row| row.is_withheld && self.sent.contains_key(&row.id))
+    }
+
     fn is_new(&self, row: &Row) -> bool {
         self.newest.as_ref().is_none_or(|newest| row.offset > newest.offset)
     }
@@ -576,6 +585,7 @@ impl Updates {
             }
         }
         ConversationPage {
+            suggestion: None,
             reset: false,
             messages,
             cursor: Some(Position::after(self.newest.as_ref(), &self.epoch).cursor()),

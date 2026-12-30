@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use purrdr_protocol::{ClientMessage, ErrorCode, ServerMessage};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::capability::{Capability, Greeting};
 use crate::error::Error;
@@ -21,6 +21,10 @@ const PUSHES: usize = 256;
 const UPDATES: usize = 16;
 /// 還沒送出、不等回應的訊息最多幾則。
 pub(crate) const TELLS: usize = 256;
+/// 主機一條連線最多同時收幾個放進資料夾的上傳。
+pub(crate) const FOLDER_UPLOADS: usize = 8;
+/// 主機一條連線最多同時準備幾個要取代同名的資料夾。
+pub(crate) const FOLDER_REPLACEMENTS: usize = 8;
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_LIMIT: Duration = Duration::from_secs(30);
 
@@ -61,8 +65,8 @@ pub(crate) struct Request {
 #[derive(Clone)]
 pub(crate) struct Subscription {
     pub(crate) pushes: mpsc::Sender<ServerMessage>,
-    /// 不要了時送給主機的訊息。
-    pub(crate) close: String,
+    /// 不要了時送給主機的訊息;協定沒有這種訊息的訂閱是空的,之後送來的不理會。
+    pub(crate) close: Option<String>,
 }
 
 /// 給一個訂閱、不等回應的訊息;主機不記得那個訂閱時就不送了。
@@ -106,7 +110,12 @@ pub(crate) struct Host {
     pub(crate) tells: mpsc::Sender<Tell>,
     pub(crate) next_id: Arc<AtomicU64>,
     pub(crate) trouble: Trouble,
+    /// 收到過主機的東西幾次,包括 ping。
+    pub(crate) heard: Arc<AtomicU64>,
     pub(crate) greeting: Greeting,
+    /// 同時上傳到資料夾的名額;主機一條連線最多收 [`FOLDER_UPLOADS`] 個。
+    pub(crate) uploads: Arc<Semaphore>,
+    pub(crate) replacements: Arc<Semaphore>,
 }
 
 impl Host {
@@ -118,6 +127,14 @@ impl Host {
     /// 唯讀裝置就回錯誤,什麼都不用送。
     pub(crate) fn may_write(&self) -> Result<(), Error> {
         if self.greeting.is_read_only() { Err(Error::ReadOnly) } else { Ok(()) }
+    }
+
+    /// 等到 `due`;連線先不在了就不等了。
+    pub(crate) async fn until(&self, due: Instant) {
+        tokio::select! {
+            () = sleep_until(due) => {}
+            () = self.leaving.closed() => {}
+        }
     }
 
     /// 連線放掉了,或再也連不上。
@@ -150,7 +167,7 @@ impl Host {
         }
     }
 
-    /// 會改變主機的請求:唯讀裝置與沒有這項功能的主機都不送。herdr 不能用時結果不明,主機沒說它是沒收到還是收到後才停。功能有而主機仍說訊息不合格時是 `rejected`。
+    /// 會改變主機的請求:唯讀裝置與沒有這項功能的主機都不送。herdr 不能用時,主機說確定沒送到就回原因,可能送到或主機沒說就是結果不明。功能有而主機仍說訊息不合格時是 `rejected`。
     pub(crate) async fn change(
         &self,
         capability: Capability,
@@ -174,12 +191,12 @@ impl Host {
         self.require(capability).map_err(unsent)?;
         match self.ask(limit, &Arc::default(), message).await.map_err(unsent)? {
             ServerMessage::ErrorMessage(error) => {
-                let reason = match error.code {
+                let reason = Error::of_change(&error, |error| match error.code {
                     ErrorCode::InvalidMessage => rejected,
                     ErrorCode::HerdrUnavailable => Error::OutcomeUnknown,
-                    _ if Error::leaves_doubt(&error) => Error::OutcomeUnknown,
-                    _ => Error::reason(&error),
-                };
+                    _ if Error::leaves_doubt(error) => Error::OutcomeUnknown,
+                    _ => Error::reason(error),
+                });
                 Err((reason, Some(error.message)))
             }
             reply => Ok(reply),
@@ -216,14 +233,27 @@ impl Host {
     }
 
     /// 開一個訂閱,回主機的回應與之後的推送。`open` 與 `close` 收到請求編號與訂閱編號。
-    pub(crate) async fn open(
+    pub(crate) async fn open<C: Into<Option<ClientMessage>>>(
         &self,
         open: impl FnOnce(String, String) -> ClientMessage,
-        close: impl FnOnce(String, String) -> ClientMessage,
+        close: impl FnOnce(String, String) -> C,
     ) -> Result<(ServerMessage, Stream), Error> {
+        let (replies, stream) = self.open_in_parts(open, close).await?;
+        Ok((last(replies)?, stream))
+    }
+
+    /// 同 [`Host::open`],給主機分段回應的;前面是各段,最後一則是回應。
+    pub(crate) async fn open_in_parts<C: Into<Option<ClientMessage>>>(
+        &self,
+        open: impl FnOnce(String, String) -> ClientMessage,
+        close: impl FnOnce(String, String) -> C,
+    ) -> Result<(Vec<ServerMessage>, Stream), Error> {
         let id = self.take_id();
-        let close = close(self.take_id().to_string(), id.to_string());
-        let close = serde_json::to_string(&close).map_err(|_| Error::ConnectionFailed)?;
+        let close: Option<ClientMessage> = close(self.take_id().to_string(), id.to_string()).into();
+        let close = close
+            .map(|close| serde_json::to_string(&close))
+            .transpose()
+            .map_err(|_| Error::ConnectionFailed)?;
         let (sender, pushes) = mpsc::channel(PUSHES);
         let stream = Stream {
             id,
@@ -232,8 +262,8 @@ impl Host {
         };
         let subscription = Subscription { pushes: sender, close };
         let message = |request_id: String| open(request_id.clone(), request_id);
-        let reply = last(self.exchange(id, REQUEST_TIMEOUT, &Arc::default(), Some(subscription), message).await?)?;
-        Ok((reply, stream))
+        let replies = self.exchange(id, REQUEST_TIMEOUT, &Arc::default(), Some(subscription), message).await?;
+        Ok((replies, stream))
     }
 
     fn take_id(&self) -> u64 {
@@ -312,6 +342,11 @@ pub(crate) trait Follow: Send + 'static {
 
     /// 從頭同步並跟著,直到主機那一端的訂閱沒了(回 `Ok`,要重新同步)或出錯(說明原因,過一會兒再試)。
     fn follow(&mut self, host: &Host, outlet: &mut Outlet<Self::Update>) -> impl Future<Output = Result<(), Error>> + Send;
+
+    /// 等著重試時,有人要求現在就試。
+    fn hurried(&mut self) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
 }
 
 /// 在背景跟著主機,放掉就停止。
@@ -340,6 +375,11 @@ impl<T> Drop for Feed<T> {
     }
 }
 
+/// 連續第幾次(從零算起)重試之前等多久。
+pub(crate) fn backoff(retries: u32) -> Duration {
+    (RETRY * (1 << retries.min(5))).min(RETRY_LIMIT)
+}
+
 /// 重新同步直到連線不在了。
 async fn keep_up<F: Follow>(host: Host, mut outlet: Outlet<F::Update>, mut following: F) {
     let mut retries = 0;
@@ -361,7 +401,8 @@ async fn keep_up<F: Follow>(host: Host, mut outlet: Outlet<F::Update>, mut follo
         }
         if failed || retries > 0 {
             tokio::select! {
-                () = sleep((RETRY * (1 << retries.min(5))).min(RETRY_LIMIT)) => {}
+                () = sleep(backoff(retries)) => {}
+                () = following.hurried() => continue,
                 () = host.leaving.closed() => {}
             }
         }

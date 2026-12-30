@@ -1003,7 +1003,7 @@ async fn the_first_device_pairs_over_the_relay_and_the_host_terminal_approves_it
     );
 
     let (mut channel, verification_code) = request_pairing_with_pairing_key(&env, &code).await;
-    screen.wait_for("verification code");
+    screen.wait_for("wants to pair");
     screen.type_line(&verification_code);
 
     let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
@@ -1042,7 +1042,7 @@ async fn closing_pair_while_the_device_is_pending_ends_the_pairing_and_removes_t
     let (screen, code, pairing_app_key) = start_terminal_pair(&env);
     wait_for_app_keys(&env.connection, |keys| keys.iter().any(|(_, scope)| scope == "pairing")).await;
     let (mut channel, _) = request_pairing_with_pairing_key(&env, &code).await;
-    screen.wait_for("verification code");
+    screen.wait_for("wants to pair");
 
     let (result, _) = screen.close();
 
@@ -1063,7 +1063,7 @@ async fn revoking_a_device_removes_its_app_key_from_the_room_list() {
     let (screen, code, _) = start_terminal_pair(&env);
     wait_for_app_keys(&env.connection, |keys| keys.iter().any(|(_, scope)| scope == "pairing")).await;
     let (mut channel, verification_code) = request_pairing_with_pairing_key(&env, &code).await;
-    screen.wait_for("verification code");
+    screen.wait_for("wants to pair");
     screen.type_line(&verification_code);
     let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
     let app_key_hash = sha256_hex_of_key(approved["app_key"].as_str().unwrap());

@@ -6,6 +6,8 @@ use install_support::{FQDN, FakeSystem, LAUNCH_AGENT_LABEL, RUN_VALUE, SYSTEMD_U
 use sha2::Digest;
 use std::time::SystemTime;
 
+#[cfg(unix)]
+use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::install::settings::{Source, Sourced};
 use purrdr_host_service::install::{InstallError, InstallPlatform, Installer};
@@ -631,4 +633,139 @@ fn settings_changed_at_the_same_time_are_both_kept() {
     }
     installer().uninstall().unwrap();
     assert!(!host.service_directory().exists());
+}
+
+#[test]
+fn installing_on_linux_warns_when_the_service_stops_at_logout() {
+    let warnings = |platform, linger| {
+        let host = TestHost::new(platform);
+        let mut system = FakeSystem::ready(&host.home.0);
+        system.linger = linger;
+        Installer::new(host.environment(), system)
+            .install(&host.options(PORT))
+            .unwrap()
+            .warnings
+            .join("\n")
+    };
+
+    let stops = warnings(InstallPlatform::Linux, Some(false));
+
+    assert!(stops.contains("stops when you log out") && stops.contains("loginctl enable-linger"), "{stops}");
+    for (platform, linger) in [
+        (InstallPlatform::Linux, Some(true)),
+        (InstallPlatform::Linux, None),
+        (InstallPlatform::MacOs, Some(false)),
+        (InstallPlatform::Windows, Some(false)),
+    ] {
+        assert!(!warnings(platform, linger).contains("linger"), "{platform:?} {linger:?}");
+    }
+}
+
+/// 假的 herdr:claude 的整合與推播外掛裝著,移除後就不見;每次呼叫記在 `calls`。
+#[cfg(unix)]
+fn herdr_with_what_purrdr_installed(directory: &std::path::Path) -> HerdrCli {
+    use std::os::unix::fs::PermissionsExt;
+    let program = directory.join("herdr");
+    let script = format!(
+        r#"#!/bin/sh
+cd '{}' || exit 1
+echo "$*" >> calls
+case "$*" in
+  "integration status")
+    for agent in claude codex; do
+      if [ -e "removed-$agent" ]; then echo "$agent: not installed (/h/$agent)"; else echo "$agent: current (v11) (/h/$agent)"; fi
+    done ;;
+  "integration uninstall claude") touch removed-claude ;;
+  *"plugin list --plugin purrdr.push --json") echo '{{"result":{{"plugins":[{{"plugin_id":"purrdr.push","version":"0.12.0"}}]}}}}' ;;
+  "plugin uninstall purrdr.push") touch removed-plugin ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+"#,
+        directory.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    HerdrCli::at_path(program, Vec::new())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn uninstall_undoes_the_agent_integrations_the_codex_title_and_the_push_plugin_it_added() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let tools = install_support::TempDirectory::new("herdr");
+    let codex_home = host.home.0.join("codex");
+    let mut environment = host.environment();
+    environment.codex_home = Some(codex_home.clone());
+    let mut installer = Installer::new(environment, FakeSystem::ready(&host.home.0)).with_herdr_cli(herdr_with_what_purrdr_installed(&tools.0));
+    installer.install(&host.options(PORT)).unwrap();
+    let record = |feature: &str, journal: serde_json::Value| {
+        let directory = host.home.0.join(".purrdr").join(feature);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("journal.json"), journal.to_string()).unwrap();
+        directory
+    };
+    let integrations = record(
+        "agent-integration",
+        serde_json::json!({"version": 1, "entries": [{"agent": "claude", "before_state": "not_installed"}, {"agent": "codex", "before_state": "current"}]}),
+    );
+    let title = record(
+        "codex-pane-title",
+        serde_json::json!({"version": 1, "entries": [{"agent": "codex", "before_state": "not_enabled"}]}),
+    );
+    let plugin = record("push-plugin", serde_json::json!({"version": 1, "entries": []}));
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let config = codex_home.join("config.toml");
+    std::fs::write(&config, "[tui]\nterminal_title = [\"spinner\", \"thread-id\"]\n").unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert!(tools.0.join("removed-claude").exists(), "Purrdr 裝的整合要移除");
+    let calls = std::fs::read_to_string(tools.0.join("calls")).unwrap();
+    assert!(!calls.contains("uninstall codex"), "使用者自己裝的不動:{calls}");
+    assert!(tools.0.join("removed-plugin").exists());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "[tui]\nterminal_title = [\"spinner\"]\n");
+    for directory in [integrations, title, plugin] {
+        assert!(!directory.exists(), "{}", directory.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_does_not_run_herdr_when_purrdr_added_nothing_to_it() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let tools = install_support::TempDirectory::new("herdr");
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0)).with_herdr_cli(herdr_with_what_purrdr_installed(&tools.0));
+    installer.install(&host.options(PORT)).unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert!(!tools.0.join("calls").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_says_what_herdr_could_not_undo() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer =
+        Installer::new(host.environment(), FakeSystem::ready(&host.home.0)).with_herdr_cli(HerdrCli::at_path(host.home.0.join("no-herdr"), Vec::new()));
+    installer.install(&host.options(PORT)).unwrap();
+    for (feature, entries) in [
+        ("agent-integration", serde_json::json!([{"agent": "claude", "before_state": "not_installed"}])),
+        ("push-plugin", serde_json::json!([])),
+    ] {
+        let directory = host.home.0.join(".purrdr").join(feature);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("journal.json"),
+            serde_json::json!({"version": 1, "entries": entries}).to_string(),
+        )
+        .unwrap();
+    }
+
+    let warnings = installer.uninstall().unwrap().warnings.join("\n");
+
+    assert!(warnings.contains("herdr agent integration was not removed"), "{warnings}");
+    assert!(warnings.contains("push plugin was not removed"), "{warnings}");
 }

@@ -27,7 +27,7 @@ _Avoid_: 回退(起不來時自動換回舊版才叫「退回舊版」)
 _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機外掛(主機外掛是推播用的另一個元件)
 
 **ADE**(Agent Development Environment):
-使用者在主機上執行 Agent 的工具,目前是 herdr 與 Orca。`ade.status` 回報每個 ADE 有沒有安裝、是否已配對與版本。herdr 指 herdr CLI;herdr 桌面版(herdr-core)不算。
+使用者在主機上執行 Agent 的工具,目前是 herdr 與 Orca。`ade.status` 回報每個 ADE 有沒有安裝、是否已配對、版本與現在能新增什麼。herdr 指 herdr CLI;herdr 桌面版(herdr-core)不算。
 _Avoid_: 對話來源(Agent source,指已經接上、會提供對話的那一邊)、IDE
 
 **herdr 狀態**(herdr readiness):
@@ -55,7 +55,7 @@ _Avoid_: Relay(單獨使用)、轉發、代理
 _Avoid_: Relay server、伺服器(會跟推播後台混淆)
 
 **設定碼**(Relay setup code):
-app 產生、讓使用者貼進主機 `purrdr relay set` 的一行字串，帶版本前綴，內容是中繼服務網址加主機中繼金鑰(不含 Cloudflare 權杖)。只用來啟用主機的中繼，不是配對碼;主機只從 stdin 收，不進 log、行程清單與 shell 歷史(ADR-0032)。
+app 或中繼 client 產生、讓使用者貼進主機 `purrdr relay set` 的一行字串，帶版本前綴，內容是中繼服務網址加主機中繼金鑰(不含 Cloudflare 權杖)。只用來啟用主機的中繼，不是配對碼;主機只從 stdin 收，不進 log、行程清單與 shell 歷史(ADR-0032)。
 _Avoid_: 配對碼(那是裝置配對用的)、中繼配對金鑰(已取代)、token
 
 **房間**(Relay room):
@@ -67,7 +67,7 @@ _Avoid_: 頻道、session、主機 ID(那是主機服務自己的識別碼)
 _Avoid_: 中繼憑證(已廢止)、密碼
 
 **主機中繼金鑰**(Host relay key):
-主機出示給中繼服務、證明「我是這個房間的主機」的房間金鑰。由 app 產生、經設定碼交給主機後只存在主機上(只有本人可讀的設定檔),不進 log、稽核與任何回覆。取代舊的中繼配對金鑰(ADR-0032)。
+主機出示給中繼服務、證明「我是這個房間的主機」的房間金鑰。由 app 或中繼 client 產生、經設定碼交給主機後只存在主機上(只有本人可讀的設定檔),不進 log、稽核與任何回覆。取代舊的中繼配對金鑰(ADR-0032)。
 _Avoid_: 中繼配對金鑰(已取代)、推播配對密鑰(那是推播用的另一把)、API key
 
 **app 金鑰**(App relay key):
@@ -95,7 +95,7 @@ _Avoid_: 新程式碼與文件不再使用這個詞
 _Avoid_: 新程式碼與文件不再使用這個詞
 
 **中繼需要更新**(Relay update required):
-中繼服務的版本比 app 內建的舊，需要由有 Cloudflare 權杖的手機更新。改由 app 判斷(ADR-0032),主機服務不再回報;連線不受影響。
+中繼服務的版本比 app 或中繼 client 內建的舊，需要由有 Cloudflare 權杖的裝置更新。改由它們判斷(ADR-0032、ADR-0046),主機服務不再回報;連線不受影響。
 _Avoid_: 版本不符、連不上(連線不受影響)
 
 **中繼握手**(Relay handshake):
@@ -158,6 +158,10 @@ _Avoid_: 憑證指紋、主機指紋
 以 `purrdr tailscale set` 讓主機服務經 Tailscale Serve 取得 HTTPS 位址的設定，可有可無，與安裝主機服務分開;`purrdr tailscale off` 只移除 Purrdr 自己設的 serve。中繼模式與 SSH 都不需要它(ADR-0035)。
 _Avoid_: 直連設定、Tailscale 安裝
 
+**Tailscale 登入**(Tailscale sign-in):
+主機的 Tailscale SSH 要使用者先在瀏覽器登入 Tailscale,才讓那一次 SSH 繼續(ADR-0045)。使用者打開的那一頁是登入頁。與 Tailscale 設定無關;主機服務不參與。
+_Avoid_: Tailscale 驗證、重新授權
+
 **標準安裝／自訂安裝**(Standard install／Custom install):
 安裝主機服務的兩種走法。標準安裝直接套用建議的設定(預設值，已安裝過時沿用上次的設定);自訂安裝由使用者逐項調整後才安裝。兩種安裝完成後的主機服務沒有差別。
 _Avoid_: 快速安裝／進階安裝、預設安裝
@@ -167,7 +171,7 @@ _Avoid_: 快速安裝／進階安裝、預設安裝
 _Avoid_: API 版本、協定版本(那是 hello 的 `protocol_version` 欄位)
 
 **功能契約**(Feature contract):
-新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。早於這個做法、沒有功能名稱的訊息,連線套件看 `welcome.host_service_version` 判斷。
+新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。早於這個做法、沒有功能名稱的訊息,中繼 client 看 `welcome.host_service_version` 判斷。
 _Avoid_: 能力協商、feature flag
 
 **主機檔案管理**(Host file management):
@@ -207,7 +211,7 @@ _Avoid_: 已配對的裝置(畫面一律用「已配對裝置」)、通知裝置
 ## Agent 與對話
 
 **完整程度**(Approval completeness):
-手機看得到的核准內容是不是全部:完整、被截短(太長,或 Agent 在畫面上收合)、一部分在終端機畫面外、讀不到。只要有任何一行沒讓使用者看到,或無法確定全部看到,就不是完整。由主機判斷,跟著核准請求送出。
+手機與桌面版看得到的核准內容是不是全部:完整、被截短(太長,或 Agent 在畫面上收合)、一部分在終端機畫面外、讀不到。只要有任何一行沒讓使用者看到,或無法確定全部看到,就不是完整。由主機判斷,跟著核准請求送出。
 _Avoid_: 可信度、風險等級
 
 **Bot 群組**(bot group):
@@ -217,9 +221,49 @@ _Avoid_: 團隊、頻道
 **在群組發言**(post to group):
 從成員的對話把訊息貼到它的 Bot 群組,整個群組都看得到;沒有指名時由那個成員回答。與只傳給一個 Agent 的送訊息不同。
 
+**Agent 訊息**(Agent message):
+Agent 之間互相寄的信與交辦,不是使用者說的話。分成收到與寄出,可能帶對方名稱與主旨;是不是 Agent 寄的由來源的寄件者欄位決定,不從文字猜。
+_Avoid_: 使用者訊息、系統訊息、信封(那是 Orca 包在外面的文字)
+
+**安靜回覆**(Quiet reply):
+Agent 表示這一輪沒有要說的話,整則回覆只有 `NO_REPLY`。
+_Avoid_: 空白訊息、沒有回應
+
+**建議提示詞**(Suggested prompt):
+Agent 回完後建議使用者說的下一句,由 Agent 產生。只供使用者放進輸入框,不會自己送出;換掉或拿掉都由主機回報。
+_Avoid_: 自動完成、下一步、草稿
+
+**子 Agent**(Subagent):
+Agent 為了一件工作另外啟動的 Agent,有自己的對話,做完把結果交回。主 Agent 可以等它做完,也可以讓它在背景跑。
+_Avoid_: 子代理、Bot(Orca 裡使用者自己建立的 Agent)
+
+**背景 Agent**(Background Agent):
+主 Agent 不等它做完、還在跑的子 Agent。主回合停下來之後它仍可能繼續,可以全部停止或只停一個。Agent 在背景跑的指令不是背景 Agent。
+_Avoid_: 背景子代理、背景工作(包含背景指令)
+
+**Workflow**:
+Claude Code 依腳本分階段執行的一件工作,一次可以動用許多子 Agent;有自己的進度與結果,不是一段對話。
+_Avoid_: 流程、排程、GitHub Actions 的 workflow
+
+**You Should Know 註記**(You Should Know note):
+Claude Code 的 You Should Know 外掛替一個聊天留下、提醒使用者知道或做決定的一句話,可以略過或進一步了解。內容由外掛產生,主機只交出原文與版本。
+_Avoid_: 通知、提醒、備註
+
 **Agent 來源**(Agent source):
 主機服務取得 Agent 對話的工具:herdr、Orca 等。使用者啟用的來源合成一份 Agent 清單,各來源的狀態(可用、沒有啟動、需要重新連接、版本不支援)分開回報(ADR-0042)。檔案與 Git 變更的資料夾、忙碌檢查、session 清單、通知看的是所有來源,不以 herdr 為前提(#543)。
 _Avoid_: Provider、Backend、整合
+
+**專案**(Project):
+Orca 裡的一個 repo;新增對話時先選它。只列在這台主機上的。Orca 自己也把幾個 repo 的集合叫 project,建立 Bot 時才用到,這裡不叫專案。
+_Avoid_: Workspace(herdr 的)、資料夾
+
+**工作區**(Project workspace):
+專案底下一個可以開對話的資料夾,通常是 repo 本身或它的一個 worktree。可以在新增對話時一起建立。
+_Avoid_: Workspace(herdr 的一組 Tab)、分支
+
+**專案對話**(Project chat):
+在 Orca 某個專案的工作區裡開的對話,打開時是聊天畫面或命令列。與 Bot 的對話、Bot 群組不同。
+_Avoid_: Bot、終端機
 
 **對話參照**(Conversation reference):
 主機發給一條連線、代表其他 Agent 來源一段對話的不透明值。只在那條連線有效,重連後要從清單重新取得;對話換掉或不在清單上就失效(ADR-0042)。

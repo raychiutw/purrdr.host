@@ -1,7 +1,7 @@
 //! 一條 app 連線(WebSocket 或其他通道):解析協定訊息，轉成 herdr 請求。只處理協定定義的訊息種類。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -51,11 +51,12 @@ impl FilesLocation {
         crate::file_scope::FileScope::load(&self.state_directory, self.home.as_deref())
     }
 }
-use crate::files_transfer;
+use crate::file_replacement::FolderReplacement;
+use crate::files_transfer::{self, Transfer};
 use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
-use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
+use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription, Reach};
 use crate::herdr_prompt;
 use crate::herdr_snapshot::{HerdrPane, HerdrRect, HerdrSnapshot};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
@@ -69,17 +70,19 @@ use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
-    AdeStatusResult, Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget,
-    AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult,
-    ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus,
-    FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding,
-    FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult,
-    HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
-    PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
-    PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
-    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
-    ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
-    SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    AdeStatusResult, Agent, AgentActionOutcome, AgentBackgroundResult, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome,
+    AgentStopResult, AgentStopTarget, AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult,
+    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult,
+    FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
+    FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
+    FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
+    HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, HerdrUpdateResult, HerdrUpdateStatusResult, PROTOCOL_VERSION, PairedDevice,
+    PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
+    PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PlanUsageUnavailableReason, PushTestResult, QuestionAnswer,
+    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed,
+    ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection,
+    TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -88,6 +91,8 @@ use crate::request_stream::RequestStreams;
 use crate::session_history;
 use crate::session_title;
 use crate::shell_activity::ShellActivity;
+use crate::source_controls::SourceControls;
+use crate::source_creation::SourceCreation;
 use crate::source_terminal::SourceTerminal;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueue, SubscriptionQueues};
@@ -115,7 +120,7 @@ const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
 const FEATURE_PANE_PRESENCE: &str = "pane_presence";
 const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
 const FEATURE_SLASH_LIST_AGENTS: &str = "slash_list_agents";
-/// slash.list 的 pane_id 也接受其他對話來源的對話。
+/// slash.list 的 pane_id 也接受其他 Agent 來源的對話。
 const FEATURE_SLASH_LIST_SOURCES: &str = "slash_list_sources";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
@@ -126,6 +131,7 @@ const FEATURE_HOST_IDENTITY: &str = "host_identity";
 const FEATURE_SESSIONS_LIST_ALL: &str = "sessions_list_all";
 /// agent.launch_options 與 agent.start 的 model、effort(#413)。
 const FEATURE_AGENT_LAUNCH_OPTIONS: &str = "agent_launch_options";
+const FEATURE_LAUNCH_PERMISSION_MODES: &str = "launch_permission_modes";
 const FEATURE_PAIRED_DEVICE_DETAILS: &str = "paired_device_details";
 const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
@@ -143,10 +149,16 @@ const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 const FEATURE_RELAY_MODE: &str = "relay_mode";
 const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
+/// files.* 與 folder.upload.start 的 on_conflict、folder.replace.*。
+const FEATURE_FILE_CONFLICTS: &str = "file_conflicts";
+/// folder.upload.start 一個檔案最多 200 MiB,不是 `x-maximum-file-size`。
+const FEATURE_LARGE_FOLDER_UPLOAD: &str = "large_folder_upload";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 /// herdr.setup／herdr.setup.status(#432)。
 const FEATURE_HERDR_SETUP: &str = "herdr_setup";
+/// herdr.update.check／herdr.update／herdr.update.status。
+const FEATURE_HERDR_UPDATE: &str = "herdr_update";
 const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
 /// agent.controls 的 ultracode 欄位與 agent.controls.switch 的 ultracode 控制(#360);只有 Claude Code 有。
 const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
@@ -154,11 +166,16 @@ const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 /// 工作中也能以 agent.controls.switch 切 Claude Code 的模型、effort、Ultracode(#428)。
 const FEATURE_AGENT_CONTROLS_SWITCH_WORKING: &str = "agent_controls_switch_working";
 const FEATURE_AGENT_STOP: &str = "agent_stop";
+const FEATURE_AGENT_STOP_ONE: &str = "agent_stop_one";
 const FEATURE_ADE_STATUS: &str = "ade_status";
+const FEATURE_ADE_CREATES: &str = "ade_creates";
+const FEATURE_GIT_RENAMES: &str = "git_renames";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 const FEATURE_PANE_SCREEN_AGENTS_STATUS: &str = "pane_screen_agents_status";
 const FEATURE_UPLOADS: &str = "uploads";
+const FEATURE_AGENT_MESSAGES: &str = "agent_messages";
+const FEATURE_CONVERSATION_SUGGESTION: &str = "conversation_suggestion";
 const FEATURE_TOOL_DISPLAY_NAME: &str = "tool_display_name";
 const FEATURE_MODEL_DISPLAY: &str = "model_display";
 const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
@@ -170,18 +187,23 @@ const FEATURE_AGENT_SOURCES: &str = "agent_sources";
 /// 其他來源的終端機照 app 的格數排,程式處理捲動時捲動也傳得進去(#521)。
 const FEATURE_AGENT_TERMINAL_FIT: &str = "agent_terminal_fit";
 const FEATURE_AGENT_SOURCE_USAGE: &str = "agent_source_usage";
+const FEATURE_AGENT_SOURCE_CONTROLS: &str = "agent_source_controls";
+const FEATURE_AGENT_SOURCE_CREATE: &str = "agent_source_create";
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
         AnswerError::Rejected(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
         AnswerError::Rejected(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
         AnswerError::PaneChanged(reason) => error(request_id, ErrorCode::PaneChanged, &reason),
-        AnswerError::Herdr(reason) => error(request_id, ErrorCode::HerdrError, &reason),
+        AnswerError::Herdr { reason, reach } => telling_reach(error(request_id, ErrorCode::HerdrError, &reason), reach),
     }
 }
 
 /// 一條連線同時進行的資料夾上傳上限(每個佔一個暫存檔)。
 const MAXIMUM_FOLDER_UPLOADS: usize = 8;
+
+/// 一條連線同時準備的資料夾取代上限(每個佔一個暫存資料夾)。
+const MAXIMUM_FOLDER_REPLACEMENTS: usize = 8;
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -311,6 +333,7 @@ pub(crate) async fn serve(
         uploads: context.uploads.clone(),
         pending_uploads: HashMap::new(),
         pending_folder_uploads: HashMap::new(),
+        folder_replacements: HashMap::new(),
         queue_changes: context
             .observer
             .as_ref()
@@ -339,6 +362,7 @@ pub(crate) async fn serve(
         relay: context.relay.clone(),
         agent_setup: context.agent_setup.clone(),
         herdr_setup: context.herdr_setup.clone(),
+        herdr_update: context.herdr_update.clone(),
         herdr_version_deadline: context.herdr_version_deadline.clone(),
         transport,
         live_connections: context.live_connections.clone(),
@@ -522,7 +546,7 @@ struct OutboundSources {
     first_request: crate::first_request_log::FirstRequestProbe,
 }
 
-/// 產生回應那一端的送出口:herdr_unavailable 錯誤在這裡附上 herdr 狀態(只給 hello 帶了
+/// 產生回應那一端的送出口:herdr_unavailable 與確定沒送到 herdr 的錯誤在這裡附上 herdr 狀態(只給 hello 帶了
 /// accepts_herdr_state 的連線)。查狀態可能要等,所以不放在送出迴圈。
 #[derive(Clone)]
 struct Outbox {
@@ -536,7 +560,7 @@ impl Outbox {
     /// 連線已結束(送出段不在了)時回 `Err`。
     async fn send(&self, mut item: Outbound) -> Result<(), ()> {
         if let Outbound::Message(ServerMessage::ErrorMessage(error)) = &mut item
-            && error.code == ErrorCode::HerdrUnavailable
+            && (error.code == ErrorCode::HerdrUnavailable || error.may_have_reached_herdr == Some(false))
             && error.herdr_state.is_none()
             && self.herdr_aware.load(Ordering::Acquire)
         {
@@ -694,6 +718,10 @@ impl Dispatcher {
                 self.herdr_aware.store(accepts_herdr_state, Ordering::Release);
                 let accepts_sources = hello.accepts_agent_sources == Some(true);
                 self.shared.agent_sessions.accept_sources(accepts_sources);
+                self.shared
+                    .agent_sessions
+                    .accept_source_controls(hello.accepts_agent_source_controls == Some(true));
+                self.shared.agent_sessions.accept_agent_messages(hello.accepts_agent_messages == Some(true));
                 self.shared.remember_accepts_sources(device, accepts_sources).await;
                 let reply = self
                     .shared
@@ -736,7 +764,8 @@ impl Dispatcher {
                 let (request_id, idempotency_key) = (request_id.to_owned(), idempotency_key.to_owned());
                 self.dispatch_once(message, request_id, idempotency_key, device).await;
             }
-            Lane::Concurrent(read_cost, pane_turn, _) => {
+            Lane::Concurrent(read_cost, pane_turn, retry) => {
+                let runs_to_the_end = retry == Retry::RunsToTheEnd;
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
                 // 在這裡排隊，順位才會跟收到的順序一致。
                 let pane_turn = self.enqueue(pane_turn);
@@ -752,14 +781,21 @@ impl Dispatcher {
                     } else {
                         None
                     };
-                    let without_herdr = MessageTraits::of(&message).without_herdr;
-                    if let Some(reply) = shared.reply(message, &device).await {
-                        without_herdr.check_reply(&reply);
-                        shared.send(reply).await;
+                    let work = async move {
+                        let without_herdr = MessageTraits::of(&message).without_herdr;
+                        if let Some(reply) = shared.reply(message, &device).await {
+                            without_herdr.check_reply(&reply);
+                            shared.send(reply).await;
+                        }
+                        drop(heavy_read);
+                        drop(pane_turn);
+                        drop(permit);
+                    };
+                    if runs_to_the_end {
+                        tokio::spawn(work);
+                    } else {
+                        work.await;
                     }
-                    drop(heavy_read);
-                    drop(pane_turn);
-                    drop(permit);
                 });
             }
         }
@@ -892,6 +928,7 @@ struct SharedHandlers {
     relay: crate::relay::RelayControl,
     agent_setup: crate::agent_setup::AgentSetup,
     herdr_setup: crate::herdr_setup::HerdrSetup,
+    herdr_update: crate::herdr_update::HerdrUpdate,
     herdr_version_deadline: crate::HerdrVersionDeadline,
     /// 這條連線的入口(`relay.access` 只給 HTTPS／SSH)。
     transport: crate::connection_transport::ConnectionTransport,
@@ -1053,6 +1090,8 @@ struct ClientConnection {
     pending_uploads: HashMap<String, PendingUpload>,
     /// 進行中的資料夾上傳(#174),規則同 `pending_uploads`。
     pending_folder_uploads: HashMap<String, PendingFolderUpload>,
+    /// 準備中的資料夾取代,以暫存資料夾為 key;連線結束時一併刪掉。
+    folder_replacements: HashMap<String, FolderReplacement>,
     /// 把 queue.changed 轉給這條連線的 task。
     queue_changes: Option<JoinHandle<()>>,
     /// Agent 請求訂閱(權限請求)。
@@ -1130,6 +1169,7 @@ impl SharedHandlers {
             PaneScope::None => false,
             PaneScope::HerdrOnly(pane_ids) => pane_ids.iter().any(|pane_id| self.agent_sessions.is_from_source(pane_id)),
             PaneScope::AnySource(pane_id) => !self.agent_sessions.may_see(pane_id),
+            PaneScope::Controls(pane_id) => !self.agent_sessions.reads_source_controls() && self.agent_sessions.is_from_source(pane_id),
         };
         if is_out_of_reach {
             return Err(Box::new(act_error(request_id, ActFailure::Unsupported)));
@@ -1137,8 +1177,13 @@ impl SharedHandlers {
         Ok(message)
     }
 
-    /// Claude 與 Codex 的方案用量;`Ok(None)` 是沒有用量可回報。
-    async fn usage_of_pane(&self, agent: AgentKind, pane_id: Option<&str>, refresh: Option<bool>) -> Result<Option<ServedUsage>, UsageFailure> {
+    /// Claude 與 Codex 的方案用量;`Ok(Err(_))` 是沒有用量可回報與原因。
+    async fn usage_of_pane(
+        &self,
+        agent: AgentKind,
+        pane_id: Option<&str>,
+        refresh: Option<bool>,
+    ) -> Result<Result<ServedUsage, PlanUsageUnavailableReason>, UsageFailure> {
         self.plan_usage.of_pane(&self.agent_sessions, agent, pane_id, refresh == Some(true)).await
     }
 
@@ -1172,10 +1217,73 @@ impl SharedHandlers {
                     detail: progress.detail.filter(|_| !device.read_only),
                 })
             }
+            ClientMessage::HerdrUpdateCheck(request) => {
+                ServerMessage::HerdrUpdateCheckResult(self.herdr_update.check().await.answer(request.request_id, device.read_only))
+            }
+            ClientMessage::HerdrUpdate(request) => {
+                let now = self.herdr_update.begin().await.reported();
+                ServerMessage::HerdrUpdateResult(HerdrUpdateResult {
+                    request_id: request.request_id,
+                    phase: now.phase,
+                    from_version: now.from_version,
+                    to_version: now.to_version,
+                    failure: now.failure,
+                    detail: now.detail,
+                    command: now.command,
+                })
+            }
+            ClientMessage::HerdrUpdateStatus(request) => {
+                let now = self.herdr_update.progress().reported();
+                ServerMessage::HerdrUpdateStatusResult(HerdrUpdateStatusResult {
+                    request_id: request.request_id,
+                    phase: now.phase,
+                    from_version: now.from_version,
+                    to_version: now.to_version,
+                    failure: now.failure,
+                    detail: now.detail.filter(|_| !device.read_only),
+                    command: now.command.filter(|_| !device.read_only),
+                })
+            }
             ClientMessage::AdeStatus(request) => ServerMessage::AdeStatusResult(AdeStatusResult {
                 request_id: request.request_id,
-                ades: crate::ade_status::read(&self.herdr, &self.herdr_cli, &self.agent_sessions).await,
+                ades: self.agent_sessions.ades().await,
             }),
+            ClientMessage::AgentSourceProjects(request) => {
+                let request_id = request.request_id.clone();
+                creation_reply(
+                    request_id,
+                    self.source_creation().projects(request).await,
+                    ServerMessage::AgentSourceProjectsResult,
+                )
+            }
+            ClientMessage::AgentSourceCreateOptions(request) => {
+                let request_id = request.request_id.clone();
+                creation_reply(
+                    request_id,
+                    self.source_creation().options(request).await,
+                    ServerMessage::AgentSourceCreateOptionsResult,
+                )
+            }
+            ClientMessage::AgentSourceAddProject(request) => {
+                let request_id = request.request_id.clone();
+                creation_reply(
+                    request_id,
+                    self.source_creation().add_project(request).await,
+                    ServerMessage::AgentSourceAddProjectResult,
+                )
+            }
+            ClientMessage::AgentSourceCreate(request) => {
+                let request_id = request.request_id.clone();
+                let key = request_key(&device.device_id, Some(&request.idempotency_key));
+                match (crate::source_creation::requested(&request), key) {
+                    (Some(new), Some(key)) => {
+                        let created = self.source_creation().create(request, new, &key).await;
+                        creation_reply(request_id, created, ServerMessage::AgentSourceCreateResult)
+                    }
+                    (None, _) => error(Some(request_id), ErrorCode::InvalidMessage, "give exactly one of project, bot and bot_group"),
+                    (_, None) => error(Some(request_id), ErrorCode::InternalError, "cannot create a request key"),
+                }
+            }
             ClientMessage::AgentsList(request) => self.agents_list(request.request_id).await,
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
@@ -1183,12 +1291,37 @@ impl SharedHandlers {
             ClientMessage::PaneScreenState(request) => {
                 crate::screen_preview::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
             }
+            ClientMessage::AgentControls(request) if self.agent_sessions.is_from_source(&request.pane_id) => {
+                let request_id = request.request_id.clone();
+                match self.source_controls().read(request).await {
+                    Ok(result) => ServerMessage::AgentControlsResult(result),
+                    Err(failure) => act_error(Some(request_id), failure),
+                }
+            }
             ClientMessage::AgentControls(request) => crate::agent_controls::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await,
+            ClientMessage::AgentControlsSwitch(request) if request.control == AgentSwitchControl::Unrecognized => {
+                error(Some(request.request_id), ErrorCode::InvalidMessage, "unknown control")
+            }
+            ClientMessage::AgentControlsSwitch(request) if self.agent_sessions.is_from_source(&request.pane_id) => {
+                let request_id = request.request_id.clone();
+                match self.source_controls().switch(request).await {
+                    Ok(result) => ServerMessage::AgentControlsSwitchResult(result),
+                    Err(failure) => act_error(Some(request_id), failure),
+                }
+            }
             ClientMessage::AgentControlsSwitch(request) => {
                 crate::agent_controls_switch::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
             }
             ClientMessage::AgentStop(request) if self.agent_sessions.is_from_source(&request.pane_id) => self.source_stop(request).await,
-            ClientMessage::AgentStop(request) => crate::agent_stop::handle(&self.agent_state, request).await,
+            ClientMessage::AgentStop(request) => crate::agent_stop::handle(&self.agent_state, &self.transcript_environment, request).await,
+            ClientMessage::AgentBackground(request) if self.agent_sessions.is_from_source(&request.pane_id) => {
+                ServerMessage::AgentBackgroundResult(AgentBackgroundResult {
+                    request_id: request.request_id,
+                    can_stop_one: false,
+                    agents: Vec::new(),
+                })
+            }
+            ClientMessage::AgentBackground(request) => crate::agent_stop::list(&self.agent_state, &self.transcript_environment, request).await,
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::AgentLaunchOptions(request) => self.launch_options(request).await,
@@ -1209,24 +1342,24 @@ impl SharedHandlers {
                 blocking(move || files_api::roots(request.request_id, &state_directory, home.as_deref())).await
             }
             ClientMessage::FilesMove(request) => {
-                self.files_transfer(
-                    files_transfer::Mode::Move,
-                    request.request_id,
-                    request.paths,
-                    request.destination_directory,
-                    device,
-                )
-                .await
+                let transfer = Transfer {
+                    mode: files_transfer::Mode::Move,
+                    request_id: request.request_id,
+                    paths: request.paths,
+                    destination_directory: request.destination_directory,
+                    on_conflict: request.on_conflict,
+                };
+                self.files_transfer(transfer, device).await
             }
             ClientMessage::FilesCopy(request) => {
-                self.files_transfer(
-                    files_transfer::Mode::Copy,
-                    request.request_id,
-                    request.paths,
-                    request.destination_directory,
-                    device,
-                )
-                .await
+                let transfer = Transfer {
+                    mode: files_transfer::Mode::Copy,
+                    request_id: request.request_id,
+                    paths: request.paths,
+                    destination_directory: request.destination_directory,
+                    on_conflict: request.on_conflict,
+                };
+                self.files_transfer(transfer, device).await
             }
             ClientMessage::FilesList(request) => {
                 let scope = FilesLocation::of(&self.files);
@@ -1275,17 +1408,19 @@ impl SharedHandlers {
             ClientMessage::UsageCodex(request) => {
                 let pane = request.pane_id.as_deref();
                 let outcome = self.usage_of_pane(AgentKind::Codex, pane, request.refresh).await;
-                match outcome.transpose() {
-                    Some(outcome) => plan_usage::codex_reply(request.request_id, outcome),
-                    None => plan_usage::codex_none(request.request_id),
+                match outcome {
+                    Ok(Err(reason)) => plan_usage::codex_none(request.request_id, reason),
+                    Ok(Ok(served)) => plan_usage::codex_reply(request.request_id, Ok(served)),
+                    Err(failure) => plan_usage::codex_reply(request.request_id, Err(failure)),
                 }
             }
             ClientMessage::UsageClaude(request) => {
                 let pane = request.pane_id.as_deref();
                 let outcome = self.usage_of_pane(AgentKind::Claude, pane, request.refresh).await;
-                match outcome.transpose() {
-                    Some(outcome) => plan_usage::claude_reply(request.request_id, outcome),
-                    None => plan_usage::claude_none(request.request_id),
+                match outcome {
+                    Ok(Err(reason)) => plan_usage::claude_none(request.request_id, reason),
+                    Ok(Ok(served)) => plan_usage::claude_reply(request.request_id, Ok(served)),
+                    Err(failure) => plan_usage::claude_reply(request.request_id, Err(failure)),
                 }
             }
             message @ (ClientMessage::UsageSessionContext(_)
@@ -1419,6 +1554,8 @@ impl SharedHandlers {
             | ClientMessage::FileUploadChunk(_)
             | ClientMessage::FolderUploadStart(_)
             | ClientMessage::FolderUploadChunk(_)
+            | ClientMessage::FolderReplaceStart(_)
+            | ClientMessage::FolderReplaceFinish(_)
             | ClientMessage::DeviceApprovalsSubscribe(_) => return None,
         };
         Some(reply)
@@ -1482,6 +1619,8 @@ impl ClientConnection {
             ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
             ClientMessage::FolderUploadStart(request) => self.folder_upload_start(request, device).await,
             ClientMessage::FolderUploadChunk(request) => self.folder_upload_chunk(request, device).await,
+            ClientMessage::FolderReplaceStart(request) => self.folder_replace_start(request, device).await,
+            ClientMessage::FolderReplaceFinish(request) => self.folder_replace_finish(request, device).await,
             _ => return None,
         };
         Some(reply)
@@ -1969,10 +2108,10 @@ fn shell_not_found(request_id: String) -> ServerMessage {
 
 impl SharedHandlers {
     /// `files.move`／`files.copy`(#302):邏輯與逐項稽核在 `files_transfer`。
-    async fn files_transfer(&self, mode: files_transfer::Mode, request_id: String, paths: Vec<String>, destination: String, device: &Device) -> ServerMessage {
+    async fn files_transfer(&self, transfer: Transfer, device: &Device) -> ServerMessage {
         let scope = FilesLocation::of(&self.files);
         let (audit, device_id) = (self.audit.clone(), device.device_id.clone());
-        blocking(move || files_transfer::handle(mode, request_id, &paths, &destination, &scope.load(), &audit, &device_id)).await
+        blocking(move || files_transfer::handle(transfer, &scope.load(), &audit, &device_id)).await
     }
 
     fn queue_list(&self, request: QueueList) -> ServerMessage {
@@ -2046,7 +2185,16 @@ impl SharedHandlers {
             }
             None => None,
         };
-        ServerMessage::AgentLaunchOptionsResult(crate::launch_options::reply(request.request_id, request.kind, launcher, options))
+        let environment = self.transcript_environment.clone();
+        let state_directory = self.files.state_directory.clone();
+        let permission_modes = blocking(move || crate::launch_options::permission_modes(launcher?, &environment, &state_directory)).await;
+        ServerMessage::AgentLaunchOptionsResult(crate::launch_options::reply(
+            request.request_id,
+            request.kind,
+            launcher,
+            options,
+            permission_modes,
+        ))
     }
 
     /// 過去的 session(在 blocking 執行緒讀檔):帶 cwd 列那個資料夾的,省略 cwd 列整台主機的(#412)。
@@ -2058,7 +2206,7 @@ impl SharedHandlers {
                 let Some(agent_kind) = request.agent_kind else {
                     return error(Some(request.request_id), ErrorCode::InvalidMessage, "agent_kind is required with cwd");
                 };
-                if !std::path::Path::new(&cwd).is_absolute() {
+                if !Path::new(&cwd).is_absolute() {
                     return error(Some(request.request_id), ErrorCode::InvalidMessage, "cwd must be an absolute path");
                 }
                 blocking(move || session_history::list(&environment, &cwd, agent_kind)).await
@@ -2108,6 +2256,7 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 branch: changes.branch,
                 files: changes.files,
+                incomplete: changes.is_incomplete.then_some(true),
             }),
             Err(failure) => git_error(request.request_id, failure),
         }
@@ -2120,10 +2269,11 @@ impl SharedHandlers {
         };
         let only = request.path.clone();
         match blocking(move || git_changes::diff(&cwd, only.as_deref())).await {
-            Ok((files, truncated)) => ServerMessage::GitDiffResult(GitDiffResult {
+            Ok(diffs) => ServerMessage::GitDiffResult(GitDiffResult {
                 request_id: request.request_id,
-                files,
-                truncated,
+                files: diffs.files,
+                truncated: diffs.truncated,
+                incomplete: diffs.is_incomplete.then_some(true),
             }),
             Err(failure) => git_error(request.request_id, failure),
         }
@@ -2164,7 +2314,7 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 outcome: None,
             }),
-            Err(failure) => herdr_error(request.request_id, "pane.send_text", failure),
+            Err(failure) => change_error(request.request_id, "pane.send_text", failure),
         }
     }
 
@@ -2217,6 +2367,22 @@ impl SharedHandlers {
         }
     }
 
+    fn source_creation(&self) -> SourceCreation<'_> {
+        SourceCreation {
+            sessions: &self.agent_sessions,
+            home: self.transcript_environment.home.as_deref(),
+            state_directory: &self.files.state_directory,
+        }
+    }
+
+    fn source_controls(&self) -> SourceControls<'_> {
+        SourceControls {
+            sessions: &self.agent_sessions,
+            environment: &self.transcript_environment,
+            state_directory: &self.files.state_directory,
+        }
+    }
+
     async fn source_stop(&self, request: AgentStop) -> ServerMessage {
         if request.target != AgentStopTarget::Turn {
             return act_error(Some(request.request_id), ActFailure::Unsupported);
@@ -2239,6 +2405,8 @@ impl SharedHandlers {
                 },
                 background_agents: None,
                 background_shells: None,
+                leaves_shells: None,
+                is_left_on_agent: None,
             }),
             Err(failure) => act_error(Some(request.request_id), failure),
         }
@@ -2271,7 +2439,7 @@ impl SharedHandlers {
                 enter_sent: submitted.enter_sent,
                 outcome: None,
             }),
-            Err(failure) => herdr_error(request.request_id, "agent.prompt", failure),
+            Err(failure) => change_error(request.request_id, "agent.prompt", failure),
         }
     }
 }
@@ -2389,7 +2557,7 @@ impl ClientConnection {
                         ended.herdr_code = Some(code);
                         break;
                     }
-                    Err(HerdrFailure::Unavailable(message) | HerdrFailure::UnexpectedResponse(message)) => {
+                    Err(HerdrFailure::Unreachable(message) | HerdrFailure::Unavailable(message) | HerdrFailure::UnexpectedResponse(message)) => {
                         ended.code = Some(ErrorCode::HerdrUnavailable);
                         ended.message = Some(message);
                         break;
@@ -2798,24 +2966,33 @@ impl ClientConnection {
             }
         }
         let started = blocking(move || {
-            PendingFolderUpload::begin(
+            let pending = PendingFolderUpload::begin(
                 &FolderUploadRequest {
                     folder: &declaration.folder,
                     name: &declaration.name,
                     size,
                     transfer_size,
                     encoding: declaration.encoding.unwrap_or(FolderUploadEncoding::Identity),
+                    on_conflict: declaration.on_conflict,
                 },
                 &state_directory,
-            )
+            )?;
+            Ok::<_, FolderUploadFailure>((!pending.check_same_name()?).then_some(pending))
         })
         .await;
         match started {
             Ok(pending) => {
-                self.pending_folder_uploads.insert(request.request_id.clone(), pending);
+                let conflict = pending.is_none().then_some(FileConflictResult::Skipped);
+                match pending {
+                    Some(pending) => {
+                        self.pending_folder_uploads.insert(request.request_id.clone(), pending);
+                    }
+                    None => self.audit_files_upload(device, request.folder, size, files_transfer::audit_result(None, conflict)),
+                }
                 ServerMessage::FolderUploadStartResult(FolderUploadStartResult {
                     upload_id: request.request_id.clone(),
                     request_id: request.request_id,
+                    conflict,
                 })
             }
             Err(failure) => {
@@ -2849,18 +3026,37 @@ impl ClientConnection {
                     received: received as i64,
                     path: None,
                     renamed: None,
+                    conflict: None,
                 })
             }
-            Ok(FolderChunkOutcome::Stored { received, path, renamed }) => {
+            Ok(FolderChunkOutcome::Skipped { received }) => {
+                let conflict = Some(FileConflictResult::Skipped);
+                self.audit_files_upload(device, pending.folder_display(), pending.size(), files_transfer::audit_result(None, conflict));
+                ServerMessage::FolderUploadChunkResult(FolderUploadChunkResult {
+                    request_id: request.request_id,
+                    upload_id: request.upload_id,
+                    received: received as i64,
+                    path: None,
+                    renamed: None,
+                    conflict,
+                })
+            }
+            Ok(FolderChunkOutcome::Stored {
+                received,
+                path,
+                renamed,
+                conflict,
+            }) => {
                 let path = path.to_string_lossy().into_owned();
                 self.audit_upload(device, Some(path.clone()), pending.size(), "stored");
-                self.audit_files_upload(device, path.clone(), pending.size(), "ok".to_owned());
+                self.audit_files_upload(device, path.clone(), pending.size(), files_transfer::audit_result(None, conflict));
                 ServerMessage::FolderUploadChunkResult(FolderUploadChunkResult {
                     request_id: request.request_id,
                     upload_id: request.upload_id,
                     received: received as i64,
                     path: Some(path),
                     renamed: renamed.then_some(true),
+                    conflict,
                 })
             }
             Err(failure) => {
@@ -2869,6 +3065,70 @@ impl ClientConnection {
                 folder_upload_error(request.request_id, failure)
             }
         }
+    }
+
+    /// 上傳的資料夾要取代同名的:先給一個暫存資料夾。
+    async fn folder_replace_start(&mut self, request: FolderReplaceStart, device: &Device) -> ServerMessage {
+        self.folder_replacements.retain(|stage, _| Path::new(stage).exists());
+        if self.folder_replacements.len() >= MAXIMUM_FOLDER_REPLACEMENTS {
+            return error(Some(request.request_id), ErrorCode::InvalidMessage, "too many folders are being replaced");
+        }
+        let files = FilesLocation::of(&self.files);
+        let (folder, name) = (request.folder.clone(), request.name.clone());
+        match blocking(move || FolderReplacement::begin(&files.load(), &folder, &name)).await {
+            Ok(replacement) => {
+                let path = replacement.stage().to_string_lossy().into_owned();
+                self.folder_replacements.insert(path.clone(), replacement);
+                ServerMessage::FolderReplaceStartResult(FolderReplaceStartResult {
+                    request_id: request.request_id,
+                    path,
+                })
+            }
+            Err((code, message)) => {
+                self.audit_folder_replacement(device, Path::new(&request.folder).join(&request.name), Some(code), None);
+                error(Some(request.request_id), code, message)
+            }
+        }
+    }
+
+    async fn folder_replace_finish(&mut self, request: FolderReplaceFinish, device: &Device) -> ServerMessage {
+        let stage = Path::new(&request.path);
+        if self.pending_folder_uploads.values().any(|upload| upload.folder().starts_with(stage)) {
+            return error(
+                Some(request.request_id),
+                ErrorCode::InvalidMessage,
+                "a file is still being uploaded into this folder",
+            );
+        }
+        let Some(replacement) = self.folder_replacements.remove(&request.path) else {
+            return error(
+                Some(request.request_id),
+                ErrorCode::FilesNotFound,
+                "this connection has no such folder to put in place",
+            );
+        };
+        let target = replacement.target().to_owned();
+        let files = FilesLocation::of(&self.files);
+        match blocking(move || replacement.finish(&files.load())).await {
+            Ok((path, replaced)) => {
+                let conflict = replaced.then_some(FileConflictResult::Replaced);
+                self.audit_folder_replacement(device, target, None, conflict);
+                ServerMessage::FolderReplaceFinishResult(FolderReplaceFinishResult {
+                    request_id: request.request_id,
+                    path: path.to_string_lossy().into_owned(),
+                    conflict,
+                })
+            }
+            Err((code, message)) => {
+                self.audit_folder_replacement(device, target, Some(code), None);
+                error(Some(request.request_id), code, message)
+            }
+        }
+    }
+
+    fn audit_folder_replacement(&self, device: &Device, target: PathBuf, code: Option<ErrorCode>, conflict: Option<FileConflictResult>) {
+        let (target, result) = (target.to_string_lossy().into_owned(), files_transfer::audit_result(code, conflict));
+        files_api::record_action(&self.audit, &device.device_id, "upload_folder", target, None, result, None);
     }
 
     /// 對話紀錄只能依 herdr 目前回報的 agent_session 定位(#59)。
@@ -2931,7 +3191,7 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 outcome: None,
             }),
-            Err(failure) => herdr_error(request.request_id, "pane.send_keys", failure),
+            Err(failure) => change_error(request.request_id, "pane.send_keys", failure),
         }
     }
 
@@ -3096,14 +3356,20 @@ impl SharedHandlers {
             FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
             // files.* 全部可用才宣告(#303);沒有任何情境會讓主機服務關掉整個 files 功能,所以無條件宣告。
             FEATURE_FILE_MANAGEMENT.to_owned(),
+            FEATURE_FILE_CONFLICTS.to_owned(),
+            FEATURE_LARGE_FOLDER_UPLOAD.to_owned(),
             // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
             FEATURE_QUESTION_ANSWERS.to_owned(),
             FEATURE_AGENT_CONTROLS.to_owned(),
             FEATURE_HERDR_SETUP.to_owned(),
+            FEATURE_HERDR_UPDATE.to_owned(),
             FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
+            FEATURE_AGENT_STOP_ONE.to_owned(),
             FEATURE_ADE_STATUS.to_owned(),
+            FEATURE_ADE_CREATES.to_owned(),
+            FEATURE_GIT_RENAMES.to_owned(),
             FEATURE_AGENT_CONTROLS_SWITCH_WORKING.to_owned(),
             // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。
             FEATURE_SCREEN_REQUESTS.to_owned(),
@@ -3113,6 +3379,8 @@ impl SharedHandlers {
             FEATURE_PANE_SCREEN_AGENTS_STATUS.to_owned(),
             // conversation.* 的使用者訊息多帶 uploads(圖片與檔案清單,#349);看不懂回 unknown。
             FEATURE_UPLOADS.to_owned(),
+            FEATURE_AGENT_MESSAGES.to_owned(),
+            FEATURE_CONVERSATION_SUGGESTION.to_owned(),
             // conversation.* 的 toolCall 片段多帶 displayName(#349)。
             FEATURE_TOOL_DISPLAY_NAME.to_owned(),
             // 有模型 id 的地方一律帶顯示名稱(#349)。
@@ -3126,6 +3394,7 @@ impl SharedHandlers {
             FEATURE_PANE_TERMINAL_CLOSE_CODES.to_owned(),
             FEATURE_SESSIONS_LIST_ALL.to_owned(),
             FEATURE_AGENT_LAUNCH_OPTIONS.to_owned(),
+            FEATURE_LAUNCH_PERMISSION_MODES.to_owned(),
             FEATURE_PAIRED_DEVICE_DETAILS.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
@@ -3141,6 +3410,10 @@ impl SharedHandlers {
             features.push(FEATURE_AGENT_SOURCES.to_owned());
             features.push(FEATURE_AGENT_TERMINAL_FIT.to_owned());
             features.push(FEATURE_AGENT_SOURCE_USAGE.to_owned());
+            features.push(FEATURE_AGENT_SOURCE_CREATE.to_owned());
+        }
+        if self.agent_sessions.reads_source_controls() {
+            features.push(FEATURE_AGENT_SOURCE_CONTROLS.to_owned());
         }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));
@@ -3385,7 +3658,7 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
         );
     }
     match failure {
-        HerdrFailure::Unavailable(message) => error(Some(request_id), ErrorCode::HerdrUnavailable, &message),
+        HerdrFailure::Unreachable(message) | HerdrFailure::Unavailable(message) => error(Some(request_id), ErrorCode::HerdrUnavailable, &message),
         HerdrFailure::UnexpectedResponse(message) => error(Some(request_id), ErrorCode::HerdrError, &message),
         HerdrFailure::Herdr { code, message } => {
             let mut herdr_error = error_message(Some(request_id), ErrorCode::HerdrError, &message);
@@ -3393,6 +3666,29 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
             ServerMessage::ErrorMessage(herdr_error)
         }
     }
+}
+
+/// 會改變主機的請求交給 herdr 時失敗;連同有沒有可能已經送到 herdr。
+pub(crate) fn change_error(request_id: String, method: &str, failure: HerdrFailure) -> ServerMessage {
+    let reach = failure.reach();
+    telling_reach(herdr_error(request_id, method, failure), reach)
+}
+
+/// 在錯誤註明這次的改變有沒有可能已經送到 herdr。
+pub(crate) fn telling_reach(mut reply: ServerMessage, reach: Reach) -> ServerMessage {
+    if let ServerMessage::ErrorMessage(error) = &mut reply {
+        error.may_have_reached_herdr = match reach {
+            Reach::Never => Some(false),
+            Reach::Maybe => Some(true),
+            Reach::Refused => None,
+        };
+    }
+    reply
+}
+
+/// 新增失敗一律是什麼都還沒送出。
+fn creation_reply<T>(request_id: String, result: Result<T, ActFailure>, reply: impl FnOnce(T) -> ServerMessage) -> ServerMessage {
+    result.map_or_else(|failure| telling_reach(act_error(Some(request_id), failure), Reach::Never), reply)
 }
 
 fn action_outcome(outcome: Outcome) -> AgentActionOutcome {
@@ -3425,7 +3721,7 @@ fn answer_act_error(request_id: String, failure: ActFailure) -> ServerMessage {
 pub(crate) fn guard_error(request_id: String, failure: GuardFailure) -> ServerMessage {
     match failure {
         GuardFailure::Changed(message) => error(Some(request_id), ErrorCode::PaneChanged, &message),
-        GuardFailure::Herdr { method, failure } => herdr_error(request_id, method, failure),
+        GuardFailure::Herdr { method, failure } => telling_reach(herdr_error(request_id, method, failure), Reach::Never),
     }
 }
 
@@ -3580,7 +3876,14 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
         FolderUploadFailure::Invalid(message) => error(Some(request_id), ErrorCode::InvalidMessage, &message),
         FolderUploadFailure::NotFound => error(Some(request_id), ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"),
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
-        FolderUploadFailure::Storage(storage_error) => error(Some(request_id), ErrorCode::InternalError, &format!("cannot write the upload: {storage_error}")),
+        FolderUploadFailure::KindMismatch => error(Some(request_id), ErrorCode::FilesKindMismatch, "a folder with the same name is there"),
+        FolderUploadFailure::Storage(storage_error) => {
+            let code = match files_api::io_code(&storage_error) {
+                code @ (ErrorCode::FilesDiskFull | ErrorCode::FilesInUse) => code,
+                _ => ErrorCode::InternalError,
+            };
+            error(Some(request_id), code, &format!("cannot write the upload: {storage_error}"))
+        }
     }
 }
 

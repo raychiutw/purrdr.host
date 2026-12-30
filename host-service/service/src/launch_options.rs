@@ -1,19 +1,25 @@
-//! 新增聊天可選的模型與推理強度(raychiutw/purrdr.host#413):清單、預設與啟動旗標。
+//! 新增聊天可選的模型、推理強度與權限模式(raychiutw/purrdr.host#413):清單、預設與啟動旗標。
 //!
-//! 清單只來自主機自己:Claude = Claude Code 的模型目錄快取;Codex = `models_cache.json` 裡 `visibility` 為 `list` 的模型;
+//! 模型與推理強度的清單只來自主機自己:Claude = Claude Code 的模型目錄快取;Codex = `models_cache.json` 裡 `visibility` 為 `list` 的模型;
 //! Antigravity = `agy models`。預設讀使用者在主機上的設定檔(唯讀),讀不到就不給。
 //! 值一律要是單純名稱(英數字、`.`、`_`、`-`):herdr 把旗標值交給 shell,不需要加引號才安全。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::agent_arguments::BYPASS_PERMISSIONS;
 use crate::antigravity_models::AntigravityModels;
+use crate::host_policy;
 use crate::protocol::{AgentLaunchOptionsResult, LaunchEffort, LaunchModel, LaunchResumeSupport};
 use crate::transcript::{self, TranscriptEnvironment};
 
 /// 清單裡的值與旗標值的長度上限。
 const MAXIMUM_VALUE_LENGTH: usize = 64;
+
+const AUTO: &str = "auto";
+/// `agent.start` 的 `permission_mode` 收得到的值。
+const CLAUDE_PERMISSION_MODES: [&str; 5] = ["manual", "acceptEdits", "plan", AUTO, BYPASS_PERMISSIONS];
 
 /// 值可以直接放在命令列、不必加引號:英數字、`.`、`_`、`-`,不能以 `-` 開頭。
 pub(crate) fn is_plain_value(value: &str) -> bool {
@@ -104,8 +110,57 @@ pub(crate) async fn read(
     }
 }
 
+/// 這台主機上 Claude Code 的模型目錄;沒有快取時是 `None`。
+pub(crate) async fn claude_models(environment: &TranscriptEnvironment) -> Option<Vec<LaunchModel>> {
+    let environment = environment.clone();
+    let options = crate::http::blocking(move || read_claude(&environment, false)).await?;
+    Some(options.models)
+}
+
+/// 啟動時可以選的權限模式,與使用者設定的預設。
+pub(crate) struct PermissionModes {
+    offered: Vec<String>,
+    default: Option<String>,
+}
+
+/// 這種 Agent 沒有權限模式的設定時是 `None`。
+pub(crate) fn permission_modes(launcher: Launcher, environment: &TranscriptEnvironment, state_directory: &Path) -> Option<PermissionModes> {
+    if launcher != Launcher::Claude {
+        return None;
+    }
+    let user = claude_directory(environment).map(|directory| directory.join("settings.json"));
+    let layers: Vec<Value> = [environment.claude_managed_settings.clone(), user]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| read_json(&path))
+        .collect();
+    let turned_off = layers
+        .iter()
+        .any(|settings| settings["permissions"]["disableBypassPermissionsMode"] == "disable");
+    let offers_bypass = !turned_off && host_policy::allows_bypass_permissions(state_directory);
+    let turned_off_auto = layers
+        .iter()
+        .any(|settings| settings["disableAutoMode"] == "disable" || settings["permissions"]["disableAutoMode"] == "disable");
+    let is_offered = |mode: &str| (offers_bypass || mode != BYPASS_PERMISSIONS) && !(turned_off_auto && mode == AUTO);
+    let configured = layers.iter().find_map(|settings| settings["permissions"]["defaultMode"].as_str());
+    let default = configured.map(|mode| if mode == "default" { "manual" } else { mode });
+    Some(PermissionModes {
+        offered: CLAUDE_PERMISSION_MODES.into_iter().filter(|mode| is_offered(mode)).map(str::to_owned).collect(),
+        default: default
+            .filter(|mode| CLAUDE_PERMISSION_MODES.contains(mode) && !(turned_off && *mode == BYPASS_PERMISSIONS) && !(turned_off_auto && *mode == AUTO))
+            .map(str::to_owned),
+    })
+}
+
 /// 組成回覆。
-pub(crate) fn reply(request_id: String, kind: String, launcher: Option<Launcher>, options: Option<Options>) -> AgentLaunchOptionsResult {
+pub(crate) fn reply(
+    request_id: String,
+    kind: String,
+    launcher: Option<Launcher>,
+    options: Option<Options>,
+    permission_modes: Option<PermissionModes>,
+) -> AgentLaunchOptionsResult {
+    let (permission_modes, default_permission_mode) = permission_modes.map_or((None, None), |modes| (Some(modes.offered), modes.default));
     match (launcher, options) {
         (Some(launcher), Some(options)) => AgentLaunchOptionsResult {
             request_id,
@@ -115,6 +170,8 @@ pub(crate) fn reply(request_id: String, kind: String, launcher: Option<Launcher>
             default_model: options.default_model,
             resume: launcher.resume_support(),
             effort_may_be_ignored: options.effort_may_be_ignored,
+            permission_modes,
+            default_permission_mode,
         },
         _ => AgentLaunchOptionsResult {
             request_id,
@@ -124,6 +181,8 @@ pub(crate) fn reply(request_id: String, kind: String, launcher: Option<Launcher>
             default_model: None,
             resume: LaunchResumeSupport { model: false, effort: false },
             effort_may_be_ignored: false,
+            permission_modes,
+            default_permission_mode,
         },
     }
 }
@@ -201,7 +260,7 @@ fn claude_directory(environment: &TranscriptEnvironment) -> Option<PathBuf> {
         .or_else(|| environment.home.as_ref().map(|home| home.join(".claude")))
 }
 
-fn read_json(path: &std::path::Path) -> Option<Value> {
+fn read_json(path: &Path) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }

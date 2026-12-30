@@ -8,6 +8,7 @@ ADR-0010 的主機服務只在 app 連線時轉送請求：沒有連線就什麼
   - **Send When Done 佇列**:每個 pane 一條佇列(上限 20 則，每則沿用輸入上限),項目帶文字與 `expected_session`(必填)。Agent 從 `working` 轉 `idle`／`done` 時送出第一則，送出前與即時送出一樣比對 session;`blocked` 時暫停，session 對不上時暫停並保留項目，不送進別的對話。佇列存在狀態資料夾的 `send-queue.json`,重啟後還原。新增項目不會解除暫停。
   - **卡住**:`working` 的 Agent 定期讀畫面指紋(畫面文字的 SHA-256),10 分鐘不變就推播一次。
   - **仍在等你**:`blocked` 持續 15 分鐘就推播一次。兩種提醒都是每個「狀態期間」最多一次。
+  - **和 app 的寫入排同一個 Pane 順位**:主機正在操作畫面(只停一個背景 Agent、切換設定)時送出的字會被當成按鍵。等過的,輪到時再看一次 Agent 是不是還閒著,又在忙就等它下次做完。其他來源的佇列也一樣。
 - **斷線處理**:訂閱斷線以退避重連;重連後讀一次 `session.snapshot` 對帳，斷線期間做完的 Agent 照樣送出佇列下一則。
 - **界線**:
   - 只呼叫 herdr 本機 socket 已有的操作(`events.subscribe`、`session.snapshot`、`pane.read`、`agent.prompt`),與 app 經協定能做的事相同;**不執行任意指令**,`no_command_execution` 不放寬，維持 ADR-0010 的窄 API。

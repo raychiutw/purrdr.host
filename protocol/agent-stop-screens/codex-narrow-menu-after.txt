@@ -1,0 +1,40 @@
+
+  >_ OpenAI Codex (v0.173.0)
+     ~/Projects/demo
+  permissions: YOLO mode
+
+■ Conversation interrupted - use /feedback if something went
+wrong
+
+/subagents
+Sub-agents running
+
+  • `/root/beta`
+    $ /bin/zsh -lc 'sleep 600'
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Subagents
+  Select an agent to watch. ⌥← previous, ⌥→ next.
+
+
+  1. • Main [default]         01a2c420-3c22-75d2-b614-
+                              8b47770779a4
+› 2. • /root/alpha (current)  01a2c420-529b-7b20-b8dc-
+                              f52202d82d0e
+  3. • /root/beta             01a2c420-52ef-7ef1-9c33-
+                              4af590fca144
+  4. • /root/gamma            01a2c420-53b0-7ac0-b517-
+                              79f0a86fc729
+
+  enter select · esc back

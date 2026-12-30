@@ -874,6 +874,45 @@ async fn a_queued_prompt_is_sent_when_an_agent_of_another_source_finishes() {
 }
 
 #[tokio::test]
+async fn a_queued_prompt_waits_until_the_settings_of_another_source_are_switched() {
+    let working = SourceSession {
+        status: AgentStatus::Working,
+        ..chat()
+    };
+    let fixture = Fixture::start(working).await;
+    let mut client = fixture.app().await;
+    queue(&mut client, "跑測試").await;
+    let mut switching = TestClient::connect(&fixture.service).await;
+    let hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "accepts_agent_sources": true, "accepts_agent_source_controls": true});
+    switching.request(hello).await;
+    let known = |value: &str| json!({"state": "known", "value": value});
+    let controls = json!({
+        "agent": "claude",
+        "model": known("m"),
+        "effort": known("medium"),
+        "permission_mode": {"state": "unsupported"},
+        "permission_mode_options": [],
+        "effort_options": ["medium", "high"],
+    });
+    fixture.orca.manage_controls(serde_json::from_value(controls).unwrap());
+    let results = fixture.orca.hold_results();
+    let switch = json!({"type": "agent.controls.switch", "request_id": "s1", "pane_id": CHAT, "control": "effort", "value": "high"});
+    switching.send(switch).await;
+    fixture.listed(|_| !fixture.orca.switched().is_empty()).await;
+
+    fixture.change(chat()).await;
+    request(&mut client, json!({"type": "queue.list", "request_id": "list"})).await;
+    assert_eq!(fixture.orca.done(), [], "還在切換");
+
+    results.notify_one();
+    fixture.listed(|_| !fixture.orca.done().is_empty()).await;
+    results.notify_one();
+    let sent = queue_change(&mut client, |change| change.get("sent_item_id").is_some()).await;
+    assert_eq!(sent["queue"]["items"], json!([]));
+    assert_eq!(fixture.orca.done(), [send("跑測試")]);
+}
+
+#[tokio::test]
 async fn a_queued_prompt_is_posted_to_the_group_when_the_member_finishes() {
     let member = |status| SourceSession {
         status,

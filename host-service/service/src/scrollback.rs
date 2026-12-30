@@ -68,7 +68,7 @@ impl From<&HerdrFailure> for ScrollFailure {
         // 連不上、逾時(herdr 沒在跑或忙碌)重試可能就好;herdr 回錯誤或回應格式不對(不支援、不認得這個 id)不會自己好。
         let message = format!("{failure:?}");
         match failure {
-            HerdrFailure::Unavailable(_) => ScrollFailure::transient(message),
+            HerdrFailure::Unreachable(_) | HerdrFailure::Unavailable(_) => ScrollFailure::transient(message),
             HerdrFailure::Herdr { .. } | HerdrFailure::UnexpectedResponse(_) => ScrollFailure::permanent(message),
         }
     }

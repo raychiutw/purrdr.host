@@ -29,6 +29,17 @@ pub(crate) enum GitFailure {
 pub(crate) struct Changes {
     pub branch: Option<String>,
     pub files: Vec<GitFileChange>,
+    /// 還沒加進 index 的檔案沒有找完。
+    pub is_incomplete: bool,
+}
+
+/// 變更檔案的 diff。
+pub(crate) struct Diffs {
+    pub files: Vec<GitFileDiff>,
+    /// 因總量上限截斷。
+    pub truncated: bool,
+    /// 還沒加進 index 的檔案沒有找完。
+    pub is_incomplete: bool,
 }
 
 /// 一個變更與它 diff 需要的兩邊。
@@ -36,6 +47,9 @@ struct Change {
     path: String,
     change: GitChangeKind,
     head: Option<ObjectId>,
+    /// 工作目錄那一邊;沒有加進 index 的不先算。
+    worktree: Option<ObjectId>,
+    renamed_from: Option<String>,
 }
 
 struct Repository {
@@ -43,34 +57,40 @@ struct Repository {
     workdir: PathBuf,
     /// cwd 相對 repo 根目錄的路徑(以 / 分隔;cwd 就是根目錄時是空的):只回這底下的變更。
     scope: String,
+    /// 找還沒加進 index 的檔案時最多看幾個項目。
+    walk_limit: usize,
 }
 
 /// 變更清單。
 pub(crate) fn status(cwd: &Path) -> Result<Changes, GitFailure> {
     let repository = open(cwd)?;
     let branch = repository.repo.head_name().ok().flatten().map(|name| name.shorten().to_string());
-    let files = changes(&repository)?
+    let (changes, is_incomplete) = changes(&repository)?;
+    let files = changes
         .into_iter()
         .map(|change| GitFileChange {
             path: change.path,
             change: change.change,
+            renamed_from: change.renamed_from,
         })
         .collect();
-    Ok(Changes { branch, files })
+    Ok(Changes { branch, files, is_incomplete })
 }
 
-/// 每個變更檔案的 unified diff;`only` 只回這個路徑。回傳 (檔案, 是否因總量上限截斷)。
-pub(crate) fn diff(cwd: &Path, only: Option<&str>) -> Result<(Vec<GitFileDiff>, bool), GitFailure> {
+/// 每個變更檔案的 unified diff;`only` 只回這個路徑。
+pub(crate) fn diff(cwd: &Path, only: Option<&str>) -> Result<Diffs, GitFailure> {
     let repository = open(cwd)?;
+    let (changes, is_incomplete) = changes(&repository)?;
     let mut budget = MAXIMUM_FILE_SIZE;
     let mut truncated = false;
     let mut files = Vec::new();
-    for change in changes(&repository)?.into_iter().filter(|change| only.is_none_or(|path| path == change.path)) {
+    for change in changes.into_iter().filter(|change| only.is_none_or(|path| path == change.path)) {
         let mut file = GitFileDiff {
             path: change.path.clone(),
             change: change.change,
             diff: None,
             omitted: None,
+            renamed_from: change.renamed_from.clone(),
         };
         match file_diff(&repository, &change)? {
             Ok(text) if text.len() as u64 <= budget => {
@@ -85,7 +105,11 @@ pub(crate) fn diff(cwd: &Path, only: Option<&str>) -> Result<(Vec<GitFileDiff>, 
         }
         files.push(file);
     }
-    Ok((files, truncated))
+    Ok(Diffs {
+        files,
+        truncated,
+        is_incomplete,
+    })
 }
 
 fn open(cwd: &Path) -> Result<Repository, GitFailure> {
@@ -101,14 +125,20 @@ fn open(cwd: &Path) -> Result<Repository, GitFailure> {
             .join("/"),
         _ => return Err(GitFailure::NotRepository),
     };
-    Ok(Repository { repo, workdir, scope })
+    Ok(Repository {
+        repo,
+        workdir,
+        scope,
+        walk_limit: MAXIMUM_WALKED_ENTRIES,
+    })
 }
 
 fn read_failure(error: impl std::fmt::Display) -> GitFailure {
     GitFailure::Read(error.to_string())
 }
 
-fn changes(repository: &Repository) -> Result<Vec<Change>, GitFailure> {
+/// 變更,以及是不是還有沒找到的(還沒加進 index 的檔案太多)。
+fn changes(repository: &Repository) -> Result<(Vec<Change>, bool), GitFailure> {
     let repo = &repository.repo;
     let head = head_blobs(repo)?;
     let index = repo.index_or_empty().map_err(read_failure)?;
@@ -134,20 +164,59 @@ fn changes(repository: &Repository) -> Result<Vec<Change>, GitFailure> {
             path: path.to_string(),
             change,
             head: head_id,
+            worktree: worktree_id,
+            renamed_from: None,
         });
     }
-    for path in untracked(repository, &index, &tracked)? {
+    let (untracked, is_incomplete) = untracked(repository, &index, &tracked)?;
+    for path in untracked {
         changes.push(Change {
             path,
             change: GitChangeKind::Untracked,
             head: None,
+            worktree: None,
+            renamed_from: None,
         });
     }
     // diff 只限 Agent 的工作目錄:cwd 是 repo 裡的子資料夾時，不回它以外的變更。
     let scope = &repository.scope;
     changes.retain(|change| scope.is_empty() || change.path == *scope || change.path.starts_with(&format!("{scope}/")));
     changes.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(changes)
+    find_renames(repository, &mut changes)?;
+    Ok((changes, is_incomplete))
+}
+
+/// 內容和一個不見了的檔案完全相同的新檔是改名;大小一樣才讀內容,每個不見的檔案只對一個。空檔案不算。
+fn find_renames(repository: &Repository, changes: &mut [Change]) -> Result<(), GitFailure> {
+    let mut gone = Vec::new();
+    for change in changes.iter().filter(|change| change.change == GitChangeKind::Deleted) {
+        let Some(id) = change.head else { continue };
+        let size = repository.repo.find_header(id).map_err(read_failure)?.size();
+        if (1..=MAXIMUM_FILE_SIZE).contains(&size) {
+            gone.push((size, id, change.path.clone()));
+        }
+    }
+    for change in changes
+        .iter_mut()
+        .filter(|change| matches!(change.change, GitChangeKind::Added | GitChangeKind::Untracked))
+    {
+        let id = match change.worktree {
+            Some(id) => id,
+            None => {
+                let full = repository.workdir.join(&change.path);
+                let Ok(metadata) = std::fs::symlink_metadata(&full) else { continue };
+                if !gone.iter().any(|(size, ..)| *size == metadata.len()) {
+                    continue;
+                }
+                let Ok(Some(id)) = worktree_id(&repository.repo, &full, None) else { continue };
+                id
+            }
+        };
+        if let Some(same) = gone.iter().position(|(_, gone, _)| *gone == id) {
+            change.renamed_from = Some(gone.remove(same).2);
+        }
+    }
+    Ok(())
 }
 
 /// HEAD tree 底下所有檔案(含 symlink,不含 submodule)的 blob id;還沒有 commit 時是空的。
@@ -208,8 +277,8 @@ fn worktree_bytes(full: &Path, metadata: &std::fs::Metadata) -> std::io::Result<
     std::fs::read(full)
 }
 
-/// 沒有加入 index、也沒被排除的檔案(依 .gitignore 等;被排除的資料夾整個略過，巢狀 repo 也略過)。
-fn untracked(repository: &Repository, index: &gix::worktree::Index, tracked: &BTreeSet<&BString>) -> Result<Vec<String>, GitFailure> {
+/// 沒有加入 index、也沒被排除的檔案(依 .gitignore 等;被排除的資料夾整個略過，巢狀 repo 也略過),以及是不是到了上限、沒有找完。
+fn untracked(repository: &Repository, index: &gix::worktree::Index, tracked: &BTreeSet<&BString>) -> Result<(Vec<String>, bool), GitFailure> {
     let mut excludes = repository
         .repo
         .excludes(index, None, gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped)
@@ -223,8 +292,8 @@ fn untracked(repository: &Repository, index: &gix::worktree::Index, tracked: &BT
         };
         for entry in entries.filter_map(Result::ok) {
             walked += 1;
-            if walked > MAXIMUM_WALKED_ENTRIES {
-                return Ok(found);
+            if walked > repository.walk_limit {
+                return Ok((found, true));
             }
             let name = entry.file_name();
             if relative.as_os_str().is_empty() && name == ".git" {
@@ -257,7 +326,7 @@ fn untracked(repository: &Repository, index: &gix::worktree::Index, tracked: &BT
             }
         }
     }
-    Ok(found)
+    Ok((found, false))
 }
 
 /// 一個變更的 diff 文字，或不給 diff 的原因。
@@ -320,5 +389,29 @@ fn hunk_range(start: u32, len: u32) -> String {
         0 => format!("{start},0"),
         1 => format!("{}", start + 1),
         _ => format!("{},{len}", start + 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_too_large_to_walk_is_reported_as_incomplete() {
+        let folder = tempfile::TempDir::new().unwrap();
+        gix::init(folder.path()).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(folder.path().join(name), name).unwrap();
+        }
+        let mut repository = open(folder.path()).unwrap();
+
+        // .git 也算一個項目。
+        repository.walk_limit = 4;
+        let (all, is_incomplete) = changes(&repository).unwrap();
+        assert_eq!((all.len(), is_incomplete), (3, false));
+
+        repository.walk_limit = 2;
+        let (some, is_incomplete) = changes(&repository).unwrap();
+        assert!(some.len() < 3 && is_incomplete);
     }
 }

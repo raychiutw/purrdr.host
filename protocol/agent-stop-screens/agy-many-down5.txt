@@ -1,0 +1,39 @@
+    Waiting for the command to finish.
+
+
+
+
+
+      ▄▀▀▄        Antigravity CLI 1.6.5
+     ▀▀▀▀▀▀       Gemini API key
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
+   ▄▀▀    ▀▀▄     ~/Projects/demo
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Look into the parts.
+
+● Spawned 3 subagents (ctrl+o to expand)
+
+  OK
+
+  OK
+
+────────────────────────────────────────────────────────────
+> More of the same.
+
+● Spawned 6 subagents (ctrl+o to expand)
+
+  OK
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑ 1 more
+  ● Agent(self: foxtrot nap) · Gemini 4 Neon  Waiting for 1 background task · 13s
+  ● Agent(self: echo nap) · Gemini 4 Neon  Waiting for 1 background task · 13s
+  ● Agent(self: delta nap) · Gemini 4 Neon  Waiting for 1 background task · 14s
+> ● Agent(self: same nap) · Gemini 4 Neon  Waiting for 1 background task · 14s
+  ↓ 1 more
+────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                         Gemini 4 Neon · high · 6 subagents · /agents

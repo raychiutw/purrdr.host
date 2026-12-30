@@ -16,7 +16,9 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// herdr 請求失敗的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrFailure {
-    /// 連不到 socket、沒回應就斷線或逾時(herdr 沒在跑)。
+    /// 連不到 socket(herdr 沒在跑);請求沒有送出。
+    Unreachable(String),
+    /// 連上之後沒回應就斷線或逾時;herdr 可能已經做了。
     Unavailable(String),
     /// herdr 的錯誤 envelope。
     Herdr { code: String, message: String },
@@ -30,6 +32,34 @@ impl HerdrFailure {
         match self {
             HerdrFailure::Herdr { code, message } => code == "invalid_request" && message.contains(&format!("unknown variant `{method}`")),
             _ => false,
+        }
+    }
+
+    pub(crate) fn reach(&self) -> Reach {
+        match self {
+            HerdrFailure::Unreachable(_) => Reach::Never,
+            HerdrFailure::Unavailable(_) | HerdrFailure::UnexpectedResponse(_) => Reach::Maybe,
+            HerdrFailure::Herdr { .. } => Reach::Refused,
+        }
+    }
+}
+
+/// 會改變主機的請求有沒有可能已經送到 herdr。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// 確定沒有。
+    Never,
+    Maybe,
+    /// herdr 以錯誤回應,由錯誤碼說明。
+    Refused,
+}
+
+impl Reach {
+    /// 一個改變分好幾次送時,再送一次之後的情況。
+    pub(crate) fn after<T>(self, sent: &Result<T, HerdrFailure>) -> Self {
+        match (self, sent) {
+            (Reach::Maybe, _) | (_, Ok(_)) => Reach::Maybe,
+            (_, Err(failure)) => failure.reach(),
         }
     }
 }
@@ -104,7 +134,7 @@ impl HerdrClient {
     async fn exchange(&self, line: &[u8]) -> Result<(BufReader<Box<dyn Duplex>>, String), HerdrFailure> {
         let stream = connect(&self.socket.native_name())
             .await
-            .map_err(|error| HerdrFailure::Unavailable(format!("cannot connect to herdr socket: {error}")))?;
+            .map_err(|error| HerdrFailure::Unreachable(format!("cannot connect to herdr socket: {error}")))?;
         read_first_line(Box::new(stream), line)
             .await
             .map_err(|error| HerdrFailure::Unavailable(format!("herdr socket closed: {error}")))

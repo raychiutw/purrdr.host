@@ -267,6 +267,87 @@ async fn a_missing_source_is_unsupported_and_so_is_an_unknown_agent() {
     }
 }
 
+#[tokio::test]
+async fn claude_offers_the_permission_modes_with_the_users_default() {
+    let schema: Value = serde_json::from_str(include_str!("../../../protocol/host-service.schema.json")).unwrap();
+    let modes = &schema["$defs"]["ClaudePermissionMode"]["enum"];
+    for (configured, expected) in [
+        (json!("plan"), Some("plan")),
+        (json!("default"), Some("manual")),
+        (json!("bypassPermissions"), Some("bypassPermissions")),
+        (json!("dontAsk"), None),
+        (json!(1), None),
+    ] {
+        let home = claude_home(&json!({"permissions": {"defaultMode": configured}}));
+        let herdr = herdr().await;
+        let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+        let reply = client.request(options("claude")).await;
+
+        assert_eq!(&reply["permission_modes"], modes, "agent.start 收得到的都列出來:{configured}");
+        assert_eq!(reply.get("default_permission_mode").and_then(Value::as_str), expected, "{configured}");
+    }
+}
+
+#[tokio::test]
+async fn the_organizations_claude_settings_come_before_the_users() {
+    let home = claude_home(&json!({"permissions": {"defaultMode": "bypassPermissions"}}));
+    let managed = home.path().join("managed-settings.json");
+    let environment = TranscriptEnvironment {
+        claude_managed_settings: Some(managed.clone()),
+        ..environment(&home)
+    };
+    let herdr = herdr().await;
+    let service = start_service_with_launch_sources(herdr.socket.clone(), environment, no_agy()).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello("r1")).await;
+
+    std::fs::write(&managed, json!({"permissions": {"disableBypassPermissionsMode": "disable"}}).to_string()).unwrap();
+    let turned_off = client.request(options("claude")).await;
+    assert_eq!(turned_off["permission_modes"], json!(["manual", "acceptEdits", "plan", "auto"]));
+    assert!(turned_off.get("default_permission_mode").is_none(), "{turned_off}");
+
+    std::fs::write(&managed, json!({"permissions": {"defaultMode": "plan"}}).to_string()).unwrap();
+    assert_eq!(client.request(options("claude")).await["default_permission_mode"], "plan");
+}
+
+#[tokio::test]
+async fn claude_does_not_offer_auto_when_the_settings_turn_it_off() {
+    for settings in [
+        json!({"permissions": {"disableAutoMode": "disable", "defaultMode": "auto"}}),
+        json!({"disableAutoMode": "disable", "permissions": {"defaultMode": "auto"}}),
+    ] {
+        let home = claude_home(&settings);
+        let herdr = herdr().await;
+        let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+        let reply = client.request(options("claude")).await;
+
+        assert_eq!(
+            reply["permission_modes"],
+            json!(["manual", "acceptEdits", "plan", "bypassPermissions"]),
+            "{settings}"
+        );
+        assert!(reply.get("default_permission_mode").is_none(), "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn permission_modes_do_not_need_the_model_catalog_and_other_agents_have_none() {
+    let home = TempDir::new().unwrap();
+    let herdr = herdr().await;
+    let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+    let claude = client.request(options("claude")).await;
+
+    assert_eq!(claude["support"], "unsupported");
+    assert_eq!(claude["permission_modes"].as_array().unwrap().len(), 5);
+    assert!(claude.get("default_permission_mode").is_none());
+    for kind in ["codex", "agy", "opencode"] {
+        assert!(client.request(options(kind)).await.get("permission_modes").is_none(), "{kind}");
+    }
+}
+
 // ---- agent.start ----
 
 #[tokio::test]

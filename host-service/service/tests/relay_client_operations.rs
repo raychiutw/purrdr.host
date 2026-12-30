@@ -8,8 +8,8 @@ use std::sync::Arc;
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
-    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, LastMessage, Message, OutgoingMessage, Part,
-    Role, StopOutcome, StopReport, TabId,
+    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, ForceStopOutcome, LastMessage, Message,
+    OutgoingMessage, Part, Role, StopOutcome, StopReport, TabId,
 };
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, Way, within};
@@ -48,7 +48,7 @@ async fn a_connection_tells_what_the_host_supports_and_whether_the_device_is_rea
 }
 
 /// 每個 (Pane, 狀態) 一個 Tab,名稱就是 Pane。
-fn panes(agents: &[(&str, &str)]) -> Value {
+pub(crate) fn panes(agents: &[(&str, &str)]) -> Value {
     let tabs: Vec<Value> = agents
         .iter()
         .map(|(pane, _)| json!({"tab_id": format!("{pane}-tab"), "workspace_id": "w1", "label": pane}))
@@ -217,6 +217,93 @@ async fn watched_chats_catch_up_after_the_connection_drops(way: Way) {
     }
 }
 
+/// 跑完一輪又回到原來的狀態:兩個事件一起到,列表和之前一樣。
+fn a_whole_turn(herdr: &FakeHerdr, pane: &str) {
+    for status in ["working", "idle"] {
+        herdr.push_event(json!({"event": "pane_agent_status_changed", "data": {"pane_id": pane, "agent_status": status}}));
+    }
+}
+
+async fn a_turn_that_ended_as_it_began_still_updates_the_last_message(way: Way) {
+    let home = Home::new();
+    home.write(&user("u1", "一"));
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect(way).await;
+    let mut updates = connection.watch_chats();
+    next_chats(&mut updates).await;
+    next_chats(&mut updates).await;
+    watching(&host.herdr, &["w1:p1"]).await;
+
+    home.append(&user("u2", "二"));
+    a_whole_turn(&host.herdr, "w1:p1");
+    assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "二");
+
+    host.drop_client().await;
+    home.append(&user("u3", "三"));
+    a_whole_turn(&host.herdr, "w1:p1");
+    assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "三");
+    if way == Way::Relay {
+        assert!(host.log().contains("relay app resumed"), "{}", host.log());
+    }
+}
+
+async fn a_chat_closed_while_the_connection_was_away_is_gone_and_the_others_go_on(way: Way) {
+    let host = RelayHost::start(herdr_with(&[("w1:p1", "idle"), ("w1:p2", "working")]).await).await;
+    let connection = host.connect(way).await;
+    let mut updates = connection.watch_chats();
+    next_chats(&mut updates).await;
+    watching(&host.herdr, &["w1:p1", "w1:p2"]).await;
+
+    host.drop_client().await;
+    host.herdr.set_reply("session.snapshot", panes(&[("w1:p2", "working")]));
+    host.herdr.push_event(json!({"event": "pane_exited", "data": {"pane_id": "w1:p1"}}));
+    assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p2", ChatStatus::Working)]);
+
+    host.herdr
+        .wait_until(|herdr| !herdr.last_subscription().iter().any(|(_, pane)| pane.as_deref() == Some("w1:p1")))
+        .await;
+    status_changes(&host.herdr, &[("w1:p2", "done")], "w1:p2");
+    assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p2", ChatStatus::Done)]);
+}
+
+async fn a_chat_that_closes_before_the_subscription_is_not_a_herdr_failure(way: Way) {
+    let herdr = herdr_with(&[("w1:p1", "idle"), ("w1:p2", "idle")]).await;
+    let host = RelayHost::start(herdr).await;
+    let connection = host.connect(way).await;
+    let gate = host.herdr.hold_next("events.subscribe");
+    let gone = json!({"id": "", "error": {"code": "pane_not_found", "message": "pane w1:p1 not found"}});
+    let mut updates = connection.watch_chats();
+    next_chats(&mut updates).await;
+    host.herdr.reply_once("events.subscribe", gone);
+    host.herdr.set_reply("session.snapshot", panes(&[("w1:p2", "idle")]));
+    gate.release();
+
+    assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p2", ChatStatus::Idle)]);
+    watching(&host.herdr, &["w1:p2"]).await;
+    status_changes(&host.herdr, &[("w1:p2", "blocked")], "w1:p2");
+    assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p2", ChatStatus::NeedsYou)]);
+}
+
+async fn chats_are_read_again_when_asked_even_without_herdr_events(way: Way) {
+    let home = Home::new();
+    home.write(&user("u1", "一"));
+    let host = host_with_conversation(&home).await;
+    let unknown = json!({"id": "", "error": {"code": "invalid_request", "message": "invalid request: unknown variant `events.subscribe`"}});
+    host.herdr.set_reply("events.subscribe", unknown);
+    let connection = host.connect(way).await;
+    let mut updates = connection.watch_chats();
+    next_chats(&mut updates).await;
+    next_chats(&mut updates).await;
+
+    home.append(&user("u2", "二"));
+    host.herdr.set_reply("session.snapshot", panes(&[("w1:p1", "done")]));
+    assert_eq!(within(updates.refresher().refresh()).await, Ok(()));
+
+    assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "一");
+    let read = next_chats(&mut updates).await.remove(0);
+    assert_eq!((read.status, read.last_message.unwrap().text.as_str()), (ChatStatus::Done, "二"));
+}
+
 async fn watched_chats_start_over_when_the_host_forgot_the_session(way: Way) {
     let host = RelayHost::start(herdr_with(&[("w1:p1", "working")]).await).await;
     let connection = host.connect(way).await;
@@ -247,14 +334,14 @@ async fn watching_ends_with_the_connection(way: Way) {
 }
 
 /// 主機的家目錄;`w1:p1` 的對話紀錄在這裡。
-struct Home(TempDir);
+pub(crate) struct Home(TempDir);
 
 impl Home {
-    fn new() -> Home {
+    pub(crate) fn new() -> Home {
         Home(tempfile::tempdir().unwrap())
     }
 
-    fn configure(&self) -> impl Fn(HostServiceConfig) -> HostServiceConfig + Send + Sync + 'static {
+    pub(crate) fn configure(&self) -> impl Fn(HostServiceConfig) -> HostServiceConfig + Send + Sync + 'static {
         let home = self.0.path().to_owned();
         move |config| HostServiceConfig {
             transcripts: TranscriptEnvironment {
@@ -265,11 +352,15 @@ impl Home {
         }
     }
 
-    fn transcript(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    pub(crate) fn transcript(&self) -> PathBuf {
         self.0.path().join(".claude/projects/-Users-demo-Projects-ledger/session-w1-p1.jsonl")
     }
 
-    fn write(&self, lines: &str) {
+    pub(crate) fn write(&self, lines: &str) {
         self.write_for("w1:p1", lines);
     }
 
@@ -279,7 +370,7 @@ impl Home {
         std::fs::write(folder.join(format!("session-{}.jsonl", pane.replace(':', "-"))), lines).unwrap();
     }
 
-    fn append(&self, lines: &str) {
+    pub(crate) fn append(&self, lines: &str) {
         append(&self.transcript(), lines);
     }
 }
@@ -290,7 +381,7 @@ fn append(path: &Path, lines: &str) {
     file.write_all(lines.as_bytes()).unwrap();
 }
 
-fn user(id: &str, text: &str) -> String {
+pub(crate) fn user(id: &str, text: &str) -> String {
     json!({"type": "user", "uuid": id, "timestamp": "2026-12-03T01:00:00.000Z", "message": {"role": "user", "content": text}}).to_string() + "\n"
 }
 
@@ -298,7 +389,7 @@ fn user_lines(ids: std::ops::Range<usize>) -> String {
     ids.map(|id| user(&format!("m{id}"), "一句")).collect()
 }
 
-fn ids(messages: &[Message]) -> Vec<&str> {
+pub(crate) fn ids(messages: &[Message]) -> Vec<&str> {
     messages.iter().map(|message| message.id.as_str()).collect()
 }
 
@@ -306,14 +397,14 @@ async fn next_change(conversation: &mut Conversation) -> ConversationChange {
     within(conversation.next()).await.expect("還連著").unwrap()
 }
 
-async fn replaced(conversation: &mut Conversation) -> (Vec<Message>, bool) {
+pub(crate) async fn replaced(conversation: &mut Conversation) -> (Vec<Message>, bool) {
     match next_change(conversation).await {
         ConversationChange::Replaced { messages, has_older } => (messages, has_older),
         other => panic!("應該整份換掉:{other:?}"),
     }
 }
 
-async fn newer(conversation: &mut Conversation) -> Vec<Message> {
+pub(crate) async fn newer(conversation: &mut Conversation) -> Vec<Message> {
     match next_change(conversation).await {
         ConversationChange::Newer(messages) => messages,
         other => panic!("應該接在後面:{other:?}"),
@@ -327,11 +418,11 @@ async fn older(conversation: &mut Conversation) -> (Vec<Message>, bool) {
     }
 }
 
-async fn host_with_conversation(home: &Home) -> RelayHost {
+pub(crate) async fn host_with_conversation(home: &Home) -> RelayHost {
     RelayHost::start_with(herdr_with(&[("w1:p1", "idle")]).await, home.configure()).await
 }
 
-async fn open_first(connection: &Connection) -> Conversation {
+pub(crate) async fn open_first(connection: &Connection) -> Conversation {
     let chats = within(connection.chats()).await.unwrap();
     connection.conversation(chats[0].conversation.as_ref().unwrap())
 }
@@ -427,7 +518,7 @@ async fn herdr_for_prompts() -> FakeHerdr {
     herdr
 }
 
-async fn first_chat(connection: &Connection) -> Chat {
+pub(crate) async fn first_chat(connection: &Connection) -> Chat {
     within(connection.chats()).await.unwrap().remove(0)
 }
 
@@ -516,9 +607,11 @@ async fn a_message_that_was_not_sent_says_why(way: Way) {
 }
 
 /// `w1:p1` 正在工作;`screens` 是主機依序讀到的畫面。
-async fn herdr_for_stopping(agent: &str, screens: &[&str]) -> FakeHerdr {
+pub(crate) async fn herdr_for_stopping(agent: &str, screens: &[&str]) -> FakeHerdr {
     let mut snapshot = panes(&[("w1:p1", "working")]);
-    snapshot["result"]["snapshot"]["agents"][0]["agent"] = json!(agent);
+    let entry = &mut snapshot["result"]["snapshot"]["agents"][0];
+    entry["agent"] = json!(agent);
+    entry["agent_session"]["agent"] = json!(agent);
     let herdr = herdr_with(&[]).await;
     herdr.set_reply("session.snapshot", snapshot);
     herdr.set_reply("pane.send_keys", json!({"id": "", "result": {"type": "ok"}}));
@@ -532,7 +625,7 @@ async fn herdr_for_stopping(agent: &str, screens: &[&str]) -> FakeHerdr {
     herdr
 }
 
-fn sent_keys(herdr: &FakeHerdr) -> Vec<Value> {
+pub(crate) fn sent_keys(herdr: &FakeHerdr) -> Vec<Value> {
     let requests = herdr.requests().into_iter();
     requests
         .filter(|request| request["method"] == "pane.send_keys")
@@ -591,10 +684,93 @@ async fn a_stop_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     assert_eq!(host.herdr.count("pane.send_keys"), 1);
 }
 
+async fn a_working_agent_is_force_stopped_with_one_ctrl_c(way: Way) {
+    for agent in ["claude", "codex"] {
+        let host = RelayHost::start(herdr_for_stopping(agent, &[]).await).await;
+        let connection = host.connect(way).await;
+        let chat = first_chat(&connection).await;
+
+        assert_eq!(within(connection.force_stop(&chat)).await, Ok(ForceStopOutcome::Requested));
+        assert_eq!(sent_keys(&host.herdr), [json!(["ctrl+c"])]);
+
+        let watcher = host.connect_read_only(way).await;
+        assert_eq!(within(watcher.force_stop(&chat)).await, Err(Error::ReadOnly));
+        assert_eq!(sent_keys(&host.herdr).len(), 1);
+    }
+}
+
+async fn an_agent_that_stopped_waits_or_changed_is_not_force_stopped(way: Way) {
+    let host = RelayHost::start(herdr_for_stopping("claude", &[]).await).await;
+    let connection = host.connect(way).await;
+    let chat = first_chat(&connection).await;
+    for (status, expected) in [
+        ("idle", ForceStopOutcome::NothingRunning),
+        ("done", ForceStopOutcome::NothingRunning),
+        ("blocked", ForceStopOutcome::NeedsAnswer),
+        ("unknown", ForceStopOutcome::Unclear),
+    ] {
+        host.herdr.set_reply("session.snapshot", panes(&[("w1:p1", status)]));
+        assert_eq!(within(connection.force_stop(&chat)).await, Ok(expected), "{status}");
+    }
+
+    let mut another_session = panes(&[("w1:p1", "working")]);
+    another_session["result"]["snapshot"]["agents"][0]["agent_session"]["value"] = json!("another-session");
+    let mut another_agent = panes(&[("w1:p1", "working")]);
+    another_agent["result"]["snapshot"]["agents"][0]["agent"] = json!("codex");
+    for changed in [another_session, another_agent, panes(&[("w1:p2", "working")])] {
+        host.herdr.set_reply("session.snapshot", changed);
+        assert_eq!(within(connection.force_stop(&chat)).await, Err(Error::ChatChanged));
+    }
+
+    let mut unnamed = panes(&[("w1:p1", "working")]);
+    unnamed["result"]["snapshot"]["agents"][0].as_object_mut().unwrap().remove("agent_session");
+    host.herdr.set_reply("session.snapshot", unnamed);
+    let without_session = first_chat(&connection).await;
+    assert_eq!(within(connection.force_stop(&without_session)).await, Ok(ForceStopOutcome::Unclear));
+    host.herdr.set_reply("session.snapshot", panes(&[("w1:p1", "working")]));
+    assert_eq!(within(connection.force_stop(&without_session)).await, Err(Error::ChatChanged));
+    assert_eq!(sent_keys(&host.herdr), Vec::<Value>::new());
+}
+
+async fn an_agent_replaced_while_it_is_force_stopped_does_not_get_the_key(way: Way) {
+    let host = RelayHost::start(herdr_for_stopping("claude", &[]).await).await;
+    let connection = Arc::new(host.connect(way).await);
+    let chat = first_chat(&connection).await;
+    let mut replaced = panes(&[("w1:p1", "working")]);
+    replaced["result"]["snapshot"]["agents"][0]["agent_session"]["value"] = json!("another-session");
+    host.herdr.reply_once("session.snapshot", panes(&[("w1:p1", "working")]));
+    host.herdr.set_reply("session.snapshot", replaced);
+
+    assert_eq!(within(connection.force_stop(&chat)).await, Err(Error::ChatChanged));
+    assert_eq!(sent_keys(&host.herdr), Vec::<Value>::new());
+}
+
+async fn a_force_stop_whose_outcome_is_unknown_is_not_repeated(way: Way) {
+    let host = RelayHost::start(herdr_for_stopping("claude", &[]).await).await;
+    let connection = Arc::new(host.connect(way).await);
+    let chat = first_chat(&connection).await;
+    let _gate = host.herdr.hold_next("pane.send_keys");
+    let stopping = tokio::spawn({
+        let connection = connection.clone();
+        async move { connection.force_stop(&chat).await }
+    });
+    host.herdr.wait_until(|herdr| herdr.count("pane.send_keys") == 1).await;
+
+    let host = host.restart().await;
+
+    assert_eq!(within(stopping).await.unwrap(), Err(Error::OutcomeUnknown));
+    within(connection.chats()).await.unwrap();
+    assert_eq!(host.herdr.count("pane.send_keys"), 1);
+}
+
 crate::each_way! {
     a_connection_tells_what_the_host_supports_and_whether_the_device_is_read_only
     a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_again
     watched_chats_get_the_last_message_of_each_conversation
+    a_turn_that_ended_as_it_began_still_updates_the_last_message
+    a_chat_closed_while_the_connection_was_away_is_gone_and_the_others_go_on
+    a_chat_that_closes_before_the_subscription_is_not_a_herdr_failure
+    chats_are_read_again_when_asked_even_without_herdr_events
     the_host_judges_whether_a_last_message_may_hold_a_secret
     watched_chats_follow_status_changes_and_new_agents
     watched_chats_catch_up_after_the_connection_drops
@@ -612,4 +788,8 @@ crate::each_way! {
     an_agent_is_stopped_and_what_still_runs_is_reported
     an_agent_the_host_cannot_stop_is_interrupted_only_while_it_works
     a_stop_whose_outcome_is_unknown_is_not_repeated
+    a_working_agent_is_force_stopped_with_one_ctrl_c
+    an_agent_that_stopped_waits_or_changed_is_not_force_stopped
+    an_agent_replaced_while_it_is_force_stopped_does_not_get_the_key
+    a_force_stop_whose_outcome_is_unknown_is_not_repeated
 }

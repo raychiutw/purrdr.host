@@ -7,6 +7,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::agent_source::{ActFailure, ActResult, ActTarget, Outcome};
+use crate::protocol::AgentStatus;
 use crate::terminal_keys;
 use crate::terminal_model::{Replay, TerminalModel};
 
@@ -25,9 +26,30 @@ pub trait AgentTerminals: Send + Sync {
     /// `size` 是在看的人要的格數(欄、列),只有 `Control` 算數;沒給就不動終端機的尺寸。
     fn attach(&self, target: ActTarget, access: TerminalAccess, viewport: Option<Viewport>) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>>;
 
+    /// 等別的動作在這個終端機做完,之後的由拿著的人先做。
+    fn turn(&self, _target: ActTarget) -> BoxFuture<'static, Result<TerminalTurn, ActFailure>> {
+        std::future::ready(Ok(TerminalTurn::holding((), None))).boxed()
+    }
+
     /// 把為了在看的人改過的尺寸還原;主機服務結束前呼叫,做完才回來。
     fn restore_sizes(&self) -> BoxFuture<'static, ()> {
         std::future::ready(()).boxed()
+    }
+}
+
+/// 在一個終端機打字的順位;放開就輪到下一個。
+pub struct TerminalTurn {
+    /// 輪到時重新看的 Agent 狀態;不必重看的來源是 `None`,用清單上的。
+    pub status: Option<AgentStatus>,
+    _holding: Box<dyn Send>,
+}
+
+impl TerminalTurn {
+    pub fn holding(turn: impl Send + 'static, status: Option<AgentStatus>) -> Self {
+        TerminalTurn {
+            status,
+            _holding: Box::new(turn),
+        }
     }
 }
 

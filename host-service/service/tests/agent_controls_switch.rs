@@ -2,16 +2,19 @@
 //! 規則的案例表在 protocol/agent-controls-switch-cases.json(src/agent_controls_switch/tests.rs 讀);
 //! 這裡驗接線:herdr 請求的順序、結果帶的狀態、被拒的情境(唯讀、session 不符、忙碌、不支援)什麼都不送。
 
+use std::time::Duration;
+
 use crate::support;
 
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_transcripts};
+use support::{FakeHerdr, HANG_LIMIT, TestClient, TestHostService, recorded, start_service_with_transcripts};
 use tempfile::TempDir;
+use tokio::time::timeout;
 
-const SESSION: &str = "00000000-0000-0000-0000-0000000000c1";
+pub(crate) const SESSION: &str = "00000000-0000-0000-0000-0000000000c1";
 
-fn snapshot(status: &str, agent: &str) -> Value {
+pub(crate) fn snapshot(status: &str, agent: &str) -> Value {
     json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {
         "workspaces": [{"workspace_id": "w1", "label": "demo"}],
         "agents": [{"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": agent, "agent_status": status,
@@ -20,11 +23,11 @@ fn snapshot(status: &str, agent: &str) -> Value {
     }}})
 }
 
-fn screen_reply() -> Value {
+pub(crate) fn screen_reply() -> Value {
     json!({"id": "", "result": {"type": "pane_read", "read": {"pane_id": "w1:p1", "source": "visible", "format": "text", "text": "", "truncated": false}}})
 }
 
-fn mode_screen(marker: &str) -> String {
+pub(crate) fn mode_screen(marker: &str) -> String {
     format!("╭──╮\n│ > │\n╰──╯\n  {marker}\n")
 }
 
@@ -113,6 +116,30 @@ async fn permission_mode_is_switched_with_shift_tab_and_confirmed_by_the_screen(
     assert_eq!(reply["controls"]["permission_mode_options"], json!(["normal", "acceptEdits", "plan"]));
     let press = json!({"method": "pane.send_keys", "params": {"pane_id": "w1:p1", "keys": ["shift+tab"]}});
     assert_eq!(fixture.sent(), vec![press.clone(), press]);
+}
+
+/// 停在半途會停在別的模式,或把打開的選單留在畫面上。
+#[tokio::test]
+async fn a_switch_that_has_begun_is_finished_even_when_the_app_is_gone() {
+    let modes = [
+        "? for shortcuts",
+        "⏵⏵ accept edits on (shift+tab to cycle)",
+        "⏸ plan mode on (shift+tab to cycle)",
+    ];
+    let fixture = Fixture::start("idle", "claude", modes.map(mode_screen).to_vec()).await;
+    let mut client = TestClient::connect(&fixture.service).await;
+    client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+
+    client.send(request("permission_mode", "plan")).await;
+    let sent = async |count: usize| {
+        while fixture.sent().len() < count {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    timeout(HANG_LIMIT, sent(1)).await.expect("沒有開始切換");
+    drop(client);
+
+    timeout(HANG_LIMIT, sent(2)).await.expect("斷線後停在半途");
 }
 
 #[tokio::test]
@@ -240,7 +267,7 @@ async fn the_welcome_announces_agent_controls_switch() {
 }
 
 /// 空輸入框打上 `command` 後的畫面。
-fn typed(idle: &str, command: &str) -> String {
+pub(crate) fn typed(idle: &str, command: &str) -> String {
     assert!(idle.contains("\n❯\n"), "錄製畫面沒有空的輸入框(換行被轉成 CRLF?)");
     idle.replace("\n❯\n", &format!("\n❯ {command}\n"))
 }
@@ -308,16 +335,16 @@ async fn the_welcome_announces_agent_controls_ultracode() {
 
 // MARK: - 切換後的讀取(raychiutw/purrdr.host#437):工作中的切換不寫紀錄,紀錄出現更新的相同欄位之前以切換為準。
 
-const PANEL_EFFORT: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-panel-effort.txt");
-const PANEL_MODEL: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-panel-model.txt");
-const IDLE: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-idle.txt");
+pub(crate) const PANEL_EFFORT: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-panel-effort.txt");
+pub(crate) const PANEL_MODEL: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-panel-model.txt");
+pub(crate) const IDLE: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-idle.txt");
 
-fn composer(text: &str) -> String {
+pub(crate) fn composer(text: &str) -> String {
     let rule = "─".repeat(60);
     format!("{rule}\n❯\u{a0}{text}\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n")
 }
 
-fn output(line: &str) -> String {
+pub(crate) fn output(line: &str) -> String {
     format!("❯ /command\n  ⎿  {line}\n\n{IDLE}")
 }
 

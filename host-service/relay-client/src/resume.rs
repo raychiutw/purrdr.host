@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::connector::{Connector, DialError, Incoming, Wire};
 use crate::credentials::{Access, Credentials, RelayAccess};
+use crate::deadline::Deadline;
 use crate::direct::DirectWire;
 use crate::error::Error;
 use crate::secure_wire::SecureWire;
@@ -104,6 +105,7 @@ impl From<Error> for Loss {
             | Error::CertificateUntrusted
             | Error::RelayUnreachable
             | Error::SshUnreachable
+            | Error::TailscaleOffline
             | Error::RelayBusy
             | Error::DeviceLimit
             | Error::HostBusy => Loss::Dropped(error),
@@ -201,18 +203,32 @@ impl ResumableSession {
 pub(crate) struct Route {
     pub(crate) connector: Arc<dyn Connector>,
     pub(crate) credentials: Credentials,
+    pub(crate) accepts: Accepts,
+}
+
+/// 連線時告訴主機這個使用端看得懂什麼。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Accepts {
+    /// herdr 以外來源的聊天。
+    pub(crate) other_sources: bool,
+    /// Agent 訊息與安靜回覆。
+    pub(crate) agent_messages: bool,
 }
 
 impl Route {
     /// 連上主機並接回 `kept`;接不回(或沒有要接的)就開新的 session 並打過招呼。失敗時 `kept` 留著還接得回的 session。
     /// 直接連線沒有接回,總是新的 session。
-    pub(crate) async fn link(&self, kept: &mut Option<ResumableSession>) -> Result<Link, Loss> {
+    /// 途中要等使用者登入時移動 `deadline`;期限由呼叫端看。
+    pub(crate) async fn link(&self, kept: &mut Option<ResumableSession>, deadline: &Deadline) -> Result<Link, Loss> {
         match &self.credentials.access {
             Access::Relay(relay) => self.link_through_relay(relay, kept).await,
             Access::Direct(place) => {
-                let wire = self.connector.open(place.clone(), self.credentials.device_token.clone()).await?;
+                let wire = self
+                    .connector
+                    .open(place.clone(), self.credentials.device_token.clone(), deadline.clone())
+                    .await?;
                 let mut link = Link::new(Line::Direct(DirectWire(wire)), false);
-                link.greet().await?;
+                link.greet(self.accepts).await?;
                 Ok(link)
             }
         }
@@ -236,7 +252,7 @@ impl Route {
                 ..ResumableSession::new()?
             };
             let mut link = Link::new(Line::resumable(host, session, VecDeque::new()), false);
-            link.greet().await?;
+            link.greet(self.accepts).await?;
             return Ok(link);
         }
         let missing = kept.as_mut().and_then(|session| session.missing_after(reply.last_received_seq));
@@ -278,6 +294,12 @@ pub(crate) enum Event {
     AckDue,
     /// 直接連線送來訊息;心跳是 `None`。
     Direct(Option<String>),
+}
+
+impl Event {
+    pub(crate) fn is_from_host(&self) -> bool {
+        !matches!(self, Event::AckDue)
+    }
 }
 
 /// 接得回的一條連線,與它承載的 session。
@@ -383,14 +405,16 @@ impl Link {
         }
     }
 
-    async fn greet(&mut self) -> Result<(), Loss> {
+    async fn greet(&mut self, accepts: Accepts) -> Result<(), Loss> {
         let hello = ClientMessage::Hello(Hello {
             request_id: HELLO_ID.to_string(),
             protocol_version: PROTOCOL_VERSION,
             app_version: Some(UNDERSTOOD_ERRORS.to_owned()),
             challenge: None,
             accepts_herdr_state: Some(true),
-            accepts_agent_sources: None,
+            accepts_agent_sources: accepts.other_sources.then_some(true),
+            accepts_agent_source_controls: accepts.other_sources.then_some(true),
+            accepts_agent_messages: accepts.agent_messages.then_some(true),
             device_name: None,
         });
         self.send(serde_json::to_string(&hello).map_err(|_| Loss::DROPPED)?).await?;
@@ -441,7 +465,7 @@ impl Link {
 
     /// 處理一件事;主機送來新的文字訊息時回傳。會加密送出,不可取消。
     pub(crate) async fn handle(&mut self, event: Event) -> Result<Option<String>, Loss> {
-        if !matches!(event, Event::AckDue) {
+        if event.is_from_host() {
             self.heard_at = Instant::now();
         }
         match (&mut self.line, event) {

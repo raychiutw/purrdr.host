@@ -164,6 +164,69 @@ async fn the_first_queued_prompt_is_sent_when_the_agent_finishes() {
     assert_eq!(prompts(&herdr)[1]["text"], "then commit");
 }
 
+/// `session.snapshot.ndjson`,w1:pA 是這個狀態。
+fn snapshot_with(agent_status: &str) -> Value {
+    let mut snapshot = recorded("session.snapshot.ndjson");
+    let mut changed = 0;
+    let agents = snapshot["result"]["snapshot"]["agents"].as_array_mut().unwrap();
+    for agent in agents.iter_mut().filter(|agent| agent["pane_id"] == "w1:pA") {
+        agent["agent_status"] = json!(agent_status);
+        changed += 1;
+    }
+    assert_eq!(changed, 1);
+    snapshot
+}
+
+#[tokio::test]
+async fn a_queued_prompt_waits_for_what_the_host_is_typing_and_for_an_agent_that_went_on() {
+    let herdr = herdr().await;
+    herdr.set_reply("pane.send_keys", recorded("pane.send_keys.ndjson"));
+    let service = observing(&herdr, None).await;
+    let mut client = connect(&service).await;
+    let mut typing = connect(&service).await;
+    let typed = |request_id: &str| json!({"type": "pane.send_keys", "request_id": request_id, "pane_id": "w1:pA", "keys": ["esc"]});
+    add(&mut client, "w1:pA", "first", PA_SESSION).await;
+    add(&mut client, "w1:pA", "second", PA_SESSION).await;
+    let texts = || -> Vec<String> { prompts(&herdr).iter().map(|prompt| prompt["text"].as_str().unwrap().to_owned()).collect() };
+
+    // 主機的按鍵還沒做完:別的 Pane 照常送,這個 Pane 的不插進去;途中又做完一輪也只送一則。
+    let keys = herdr.hold_next("pane.send_keys");
+    typing.send(typed("k1")).await;
+    herdr.wait_until(|herdr| herdr.methods().contains(&"pane.send_keys".to_owned())).await;
+    herdr.push_event(status("w1:pA", "idle"));
+    herdr.push_event(status("w1:pA", "working"));
+    herdr.push_event(status("w1:pA", "idle"));
+    add(&mut client, "w1:pB", "elsewhere", PB_SESSION).await;
+    herdr.push_event(status("w1:pB", "idle"));
+    change_where(&mut client, is_sent).await;
+    assert_eq!(texts(), ["elsewhere"]);
+    herdr.set_reply("session.snapshot", snapshot_with("idle"));
+    keys.release();
+    earlier_events_settled(&service, &herdr).await;
+    assert_eq!(texts(), ["elsewhere", "first"]);
+
+    // 輪到時 Agent 又在忙:留著等它下次做完。
+    let keys = herdr.hold_next("pane.send_keys");
+    typing.send(typed("k2")).await;
+    herdr
+        .wait_until(|herdr| herdr.methods().iter().filter(|method| *method == "pane.send_keys").count() == 2)
+        .await;
+    herdr.push_event(status("w1:pA", "working"));
+    herdr.push_event(status("w1:pA", "idle"));
+    herdr.push_event(status("w1:pA", "working"));
+    herdr.set_reply("session.snapshot", snapshot_with("working"));
+    add(&mut client, "w1:pB", "elsewhere again", PB_SESSION).await;
+    herdr.push_event(status("w1:pB", "working"));
+    herdr.push_event(status("w1:pB", "idle"));
+    change_where(&mut client, |change| is_sent(change) && change["queue"]["pane_id"] == "w1:pB").await;
+    keys.release();
+    earlier_events_settled(&service, &herdr).await;
+    assert_eq!(texts(), ["elsewhere", "first", "elsewhere again"]);
+    herdr.push_event(status("w1:pA", "idle"));
+    earlier_events_settled(&service, &herdr).await;
+    assert_eq!(texts(), ["elsewhere", "first", "elsewhere again", "second"]);
+}
+
 #[tokio::test]
 async fn nothing_is_sent_while_the_agent_needs_you() {
     let herdr = herdr().await;

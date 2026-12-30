@@ -979,6 +979,189 @@
    "basis": "主機新增(#406):窗格標頭之後的列只能是 agent 列或「↓ N more」,出現別的文字就不給 bottom_rows(窗格範圍認定不了)"
   },
   {
+   "name": "pane-waiting-on-its-own-background-work",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  waiting on 1 shell · Review sign-in flow · since 7:07 AM\n  ◯ general-purpose  Check links                                                                  11s · ↓ 23.5k tokens\n  ◯ general-purpose  waiting on 2 shells · Collect every place in the project that mentions the old name · since 7:0…",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Review sign-in flow",
+      "elapsed_seconds": 0,
+      "waiting_on": "1 shell"
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Check links",
+      "elapsed_seconds": 11,
+      "tokens": 23500
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Collect every place in the project that mentions the old name",
+      "elapsed_seconds": 0,
+      "waiting_on": "2 shells"
+     }
+    ]
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#578):Claude Code 2.1.358 真實錄製,在等自己開的指令的列沒有經過時間與 tokens,仍算執行中"
+  },
+  {
+   "name": "pane-waiting-cut-by-a-narrow-screen",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  waiting on 1 shell, 1 monitor · a rather long description number 5 for the listing panel · sinc…\n  ◯ general-purpose  waiting on 2 shells · Collect every place in th…\n  ◯ general-purpose  Item 1 of the l… 21s · ↓ 23.6k tokens",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "a rather long description number 5 for the listing panel",
+      "elapsed_seconds": 0,
+      "waiting_on": "1 shell, 1 monitor"
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Collect every place in th…",
+      "elapsed_seconds": 0,
+      "waiting_on": "2 shells"
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Item 1 of the l…",
+      "elapsed_seconds": 21,
+      "tokens": 23600
+     }
+    ]
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#578):Claude Code 2.1.358 真實錄製,放不下時截成 …;一般的列任務被截斷後只剩一個空白"
+  },
+  {
+   "name": "pane-queued-message-after-tokens",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  Sleeping 400 seconds in foreground                   stopped · 3m 24s · ↓ 28.8k tokens · 1 queued\n  ◯ general-purpose  Sleeping 400 seconds in foreground                             3m 23s · ↓ 28.8k tokens · 1 queued",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "failed",
+      "kind": "general-purpose",
+      "task": "Sleeping 400 seconds in foreground",
+      "elapsed_seconds": 204,
+      "tokens": 28800
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Sleeping 400 seconds in foreground",
+      "elapsed_seconds": 203,
+      "tokens": 28800
+     }
+    ]
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#578):Claude Code 2.1.358 真實錄製,有還沒交給它的訊息時 tokens 後面多一段"
+  },
+  {
+   "name": "pane-task-that-starts-like-waiting",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  waiting on 1 shell · since yesterday                                    27s · ↓ 23.6k tokens",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "waiting on 1 shell · since yesterday",
+      "elapsed_seconds": 27,
+      "tokens": 23600
+     }
+    ]
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#578):有經過時間與 tokens 的是一般的列,任務剛好這樣開頭也一樣"
+  },
+  {
+   "name": "pane-waiting-cut-before-the-task",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  waiting on 1 sh…\n  ◯ general-purpose  waiting on 1 shell, 2 mo…\n  ◯ general-purpose  waiting on …",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "",
+      "elapsed_seconds": 0,
+      "waiting_on": "1 sh…"
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "",
+      "elapsed_seconds": 0,
+      "waiting_on": "1 shell, 2 mo…"
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "",
+      "elapsed_seconds": 0,
+      "waiting_on": "…"
+     }
+    ]
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#578):手機寬度時連任務都放不下,仍算還在跑"
+  },
+  {
+   "name": "pane-waiting-with-a-queued-message",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  waiting on 1 shell · Review sign-in flow · since 7:07 AM · 1 queued",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Review sign-in flow",
+      "elapsed_seconds": 0,
+      "waiting_on": "1 shell"
+     }
+    ]
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#578):有還沒交給它的訊息時多一段,和一般的列相同"
+  },
+  {
+   "name": "pane-waiting-cut-that-is-not-a-count-is-unknown",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  waiting on the build…",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#578):不是數量開頭的不猜"
+  },
+  {
+   "name": "pane-waiting-on-something-unreadable-is-unknown",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  waiting on 1 shell · Review sign-in flow · until 7:07 AM",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#578):看不懂的結尾不猜"
+  },
+  {
    "name": "pane-stopped-row",
    "kind": "agents_pane",
    "agent": "claude",

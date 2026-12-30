@@ -11,6 +11,7 @@ pub(super) const UNREADABLE: SourceFailure = SourceFailure::Conversation(Transcr
 pub(super) struct Bounds {
     pub limit: usize,
     pub max_bytes: u64,
+    pub agent_messages: bool,
 }
 
 impl Bounds {
@@ -18,6 +19,7 @@ impl Bounds {
         Bounds {
             limit: request.limit.clamp(1, MAX_PAGE_MESSAGES),
             max_bytes: snapshot_max_bytes(request.max_bytes),
+            agent_messages: request.agent_messages,
         }
     }
 }

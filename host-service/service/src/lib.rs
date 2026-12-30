@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod accepted_requests;
-mod ade_status;
 mod agent_activation;
 pub mod agent_activity;
 mod agent_answers;
@@ -22,6 +21,7 @@ mod agent_sessions;
 pub mod agent_setup;
 pub mod agent_source;
 mod agent_stop;
+mod agent_stop_one;
 pub mod agent_terminal;
 mod antigravity_flow;
 pub mod antigravity_hook;
@@ -29,6 +29,7 @@ pub(crate) mod antigravity_hooks;
 pub mod antigravity_models;
 mod antigravity_question;
 pub mod antigravity_statusline;
+mod antigravity_subagents;
 pub mod antigravity_transcript;
 pub mod antigravity_usage;
 pub mod approval_completeness;
@@ -38,6 +39,7 @@ pub mod attention;
 pub mod audit_log;
 mod authorized_key;
 pub mod auto_update;
+mod background_agents;
 mod claude_branch;
 pub mod claude_cli;
 mod claude_composer;
@@ -54,6 +56,7 @@ pub mod codex_live;
 mod codex_pane_title;
 pub(crate) mod codex_profile;
 mod codex_requests;
+mod codex_subagents;
 mod codex_title_setting;
 pub mod codex_transcript;
 pub mod codex_usage;
@@ -64,6 +67,7 @@ pub mod device_approval;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
+pub mod file_replacement;
 pub mod file_roots;
 pub mod file_scope;
 mod files_api;
@@ -88,6 +92,7 @@ pub mod herdr_socket;
 pub mod herdr_source;
 mod herdr_state;
 pub(crate) mod herdr_theme;
+pub mod herdr_update;
 mod hook_events;
 pub mod host_bridge;
 pub mod host_files;
@@ -157,7 +162,9 @@ pub mod service_log;
 pub mod shutdown;
 mod slash_list;
 mod source_attention;
+mod source_controls;
 mod source_conversations;
+mod source_creation;
 mod source_requests;
 mod source_terminal;
 mod source_updates;
@@ -491,6 +498,10 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
             .collect();
         (!directories.is_empty()).then(|| uploads::spawn_cleanup(directories, log.clone(), std::time::SystemTime::now))
     };
+    let unfinished = file_replacement::Unfinished::under(&config.state_directory);
+    if !unfinished.is_empty() {
+        tokio::task::spawn_blocking(move || unfinished.tidy());
+    }
     let socket_path = config.herdr_socket.path().to_owned();
     let herdr = HerdrClient::new(config.herdr_socket).with_request_timeout(config.herdr_request_timeout);
     let agent_state = herdr_state::HerdrState::new(herdr.clone())
@@ -540,12 +551,14 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         .as_ref()
         .zip(config.transcripts.home.clone())
         .map(|(options, home)| source_attention::SourcePushes::new(home, DeviceStore::new(&config.state_directory), options));
+    let pane_locks = pane_lock::PaneLocks::default();
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
         let task = agent_observer::spawn(
             agent_state.clone(),
             observer.clone(),
+            pane_locks.clone(),
             options,
             config.transcripts.home.clone(),
             direct,
@@ -609,6 +622,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     );
     // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
     agent_setup.reconcile_in_background(&devices);
+    let herdr_update = herdr_update::HerdrUpdate::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup.clone());
     let herdr_setup = herdr_setup::HerdrSetup::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup, config.state_directory.clone());
     let (orca, orca_task) = orca::supervisor::spawn(&config.state_directory, config.orca, log.clone());
     let (orca_source, orca_source_task) = orca::OrcaSource::start(&orca, &config.state_directory);
@@ -617,12 +631,14 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         herdr_source,
         config.agent_sources,
         observer.as_ref().map(|(observer, _)| observer.clone()),
+        pane_locks.clone(),
         source_pushes,
     );
     let agent_answers = agent_answers::AgentAnswers::new(agent_state.clone(), agent_requests.clone(), screen_requests, config.question_confirmation_wait);
     let context = http::ServiceContext {
         agent_setup,
         herdr_setup,
+        herdr_update,
         herdr,
         agent_state,
         agent_sessions,
@@ -650,7 +666,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         transcripts: config.transcripts,
         codex_live: config.codex_live,
         service_management: config.service_management,
-        pane_locks: pane_lock::PaneLocks::default(),
+        pane_locks,
         terminal_models,
         login_shells,
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),

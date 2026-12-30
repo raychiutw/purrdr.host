@@ -70,8 +70,18 @@ pub enum ClientMessage {
     AgentControlsSwitch(AgentControlsSwitch),
     #[serde(rename = "agent.stop")]
     AgentStop(AgentStop),
+    #[serde(rename = "agent.background")]
+    AgentBackground(AgentBackground),
     #[serde(rename = "ade.status")]
     AdeStatus(AdeStatus),
+    #[serde(rename = "agent_source.projects")]
+    AgentSourceProjects(AgentSourceProjects),
+    #[serde(rename = "agent_source.create_options")]
+    AgentSourceCreateOptions(AgentSourceCreateOptions),
+    #[serde(rename = "agent_source.add_project")]
+    AgentSourceAddProject(AgentSourceAddProject),
+    #[serde(rename = "agent_source.create")]
+    AgentSourceCreate(AgentSourceCreate),
     #[serde(rename = "pane.send_text")]
     PaneSendText(PaneSendText),
     #[serde(rename = "agent.prompt")]
@@ -270,6 +280,10 @@ pub enum ClientMessage {
     FolderUploadStart(FolderUploadStart),
     #[serde(rename = "folder.upload.chunk")]
     FolderUploadChunk(FolderUploadChunk),
+    #[serde(rename = "folder.replace.start")]
+    FolderReplaceStart(FolderReplaceStart),
+    #[serde(rename = "folder.replace.finish")]
+    FolderReplaceFinish(FolderReplaceFinish),
     #[serde(rename = "pane.report_presence")]
     PaneReportPresence(PaneReportPresence),
     #[serde(rename = "devices.list")]
@@ -312,12 +326,18 @@ pub enum ClientMessage {
     HerdrSetup(HerdrSetup),
     #[serde(rename = "herdr.setup.status")]
     HerdrSetupStatus(HerdrSetupStatus),
+    #[serde(rename = "herdr.update.check")]
+    HerdrUpdateCheck(HerdrUpdateCheck),
+    #[serde(rename = "herdr.update")]
+    HerdrUpdate(HerdrUpdate),
+    #[serde(rename = "herdr.update.status")]
+    HerdrUpdateStatus(HerdrUpdateStatus),
 }
 
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::AgentControlsSwitch(_) | ClientMessage::AgentStop(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::ShellOpen(_) | ClientMessage::ShellAttach(_) | ClientMessage::ShellDetach(_) | ClientMessage::ShellInput(_) | ClientMessage::ShellResize(_) | ClientMessage::ShellClose(_) | ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_) | ClientMessage::FilesMove(_) | ClientMessage::FilesCopy(_) | ClientMessage::FilesTextWrite(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::RelayAccess(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::AgentActivationEnable(_) | ClientMessage::AgentActivationDisable(_) | ClientMessage::AgentActivationRegister(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::DeviceApprovalAnswer(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::HerdrSetup(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::AgentControlsSwitch(_) | ClientMessage::AgentStop(_) | ClientMessage::AgentSourceAddProject(_) | ClientMessage::AgentSourceCreate(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::ShellOpen(_) | ClientMessage::ShellAttach(_) | ClientMessage::ShellDetach(_) | ClientMessage::ShellInput(_) | ClientMessage::ShellResize(_) | ClientMessage::ShellClose(_) | ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_) | ClientMessage::FilesMove(_) | ClientMessage::FilesCopy(_) | ClientMessage::FilesTextWrite(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::RelayAccess(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::AgentActivationEnable(_) | ClientMessage::AgentActivationDisable(_) | ClientMessage::AgentActivationRegister(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::FolderReplaceStart(_) | ClientMessage::FolderReplaceFinish(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::DeviceApprovalAnswer(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::HerdrSetup(_) | ClientMessage::HerdrUpdate(_))
     }
 }
 
@@ -377,8 +397,18 @@ pub enum ServerMessage {
     AgentControlsSwitchResult(AgentControlsSwitchResult),
     #[serde(rename = "agent.stop.result")]
     AgentStopResult(AgentStopResult),
+    #[serde(rename = "agent.background.result")]
+    AgentBackgroundResult(AgentBackgroundResult),
     #[serde(rename = "ade.status.result")]
     AdeStatusResult(AdeStatusResult),
+    #[serde(rename = "agent_source.projects.result")]
+    AgentSourceProjectsResult(AgentSourceProjectsResult),
+    #[serde(rename = "agent_source.create_options.result")]
+    AgentSourceCreateOptionsResult(AgentSourceCreateOptionsResult),
+    #[serde(rename = "agent_source.add_project.result")]
+    AgentSourceAddProjectResult(AgentSourceAddProjectResult),
+    #[serde(rename = "agent_source.create.result")]
+    AgentSourceCreateResult(AgentSourceCreateResult),
     #[serde(rename = "pane.send_text.result")]
     PaneSendTextResult(PaneSendTextResult),
     #[serde(rename = "agent.prompt.result")]
@@ -587,6 +617,10 @@ pub enum ServerMessage {
     FolderUploadStartResult(FolderUploadStartResult),
     #[serde(rename = "folder.upload.chunk.result")]
     FolderUploadChunkResult(FolderUploadChunkResult),
+    #[serde(rename = "folder.replace.start.result")]
+    FolderReplaceStartResult(FolderReplaceStartResult),
+    #[serde(rename = "folder.replace.finish.result")]
+    FolderReplaceFinishResult(FolderReplaceFinishResult),
     #[serde(rename = "pane.report_presence.result")]
     PaneReportPresenceResult(PaneReportPresenceResult),
     #[serde(rename = "devices.list.result")]
@@ -637,6 +671,12 @@ pub enum ServerMessage {
     HerdrSetupResult(HerdrSetupResult),
     #[serde(rename = "herdr.setup.status.result")]
     HerdrSetupStatusResult(HerdrSetupStatusResult),
+    #[serde(rename = "herdr.update.check.result")]
+    HerdrUpdateCheckResult(HerdrUpdateCheckResult),
+    #[serde(rename = "herdr.update.result")]
+    HerdrUpdateResult(HerdrUpdateResult),
+    #[serde(rename = "herdr.update.status.result")]
+    HerdrUpdateStatusResult(HerdrUpdateStatusResult),
 }
 
 /// 握手：連線後第一個請求，帶 app 使用的協定版本。
@@ -657,6 +697,12 @@ pub struct Hello {
     /// app 看得懂多個 Agent 來源(raychiutw/purrdr.host#446、ADR-0042;不認得的舊主機會忽略)。為 true 時 welcome.features 才會有 agent_sources,agents.list 才會帶 herdr 以外來源的 Agent;沒給或 false 時只有 herdr,回應與事件都和以前相同。要在沒有 herdr 的主機上使用其他來源,請同時帶 accepts_herdr_state。選填,舊 app 不送。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepts_agent_sources: Option<bool>,
+    /// app 看得懂其他 Agent 來源的設定:agent.controls.switch 的 next_turn 結果與 model_options(不認得的舊主機會忽略)。和 accepts_agent_sources 一起為 true 時,welcome.features 才會有 agent_source_controls;沒給或 false 時,對其他來源的對話送 agent.controls 與 agent.controls.switch 都回 agent_action_unsupported,什麼都不做。選填,舊 app 不送。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepts_agent_source_controls: Option<bool>,
+    /// app 看得懂訊息裡的 agentMessages 與 quiet 片段(不認得的舊主機會忽略)。沒給或 false 時,Agent 互相寄的訊息改用 note 片段(名稱、主旨、內文,不含信封),quiet 整則不送。選填,舊 app 不送。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepts_agent_messages: Option<bool>,
     /// 這支裝置現在的名稱(raychiutw/purrdr.host#480;不認得的舊主機會忽略)。握手成功時,主機以它更新這支裝置自己在已配對裝置清單上的名稱,唯讀裝置也可以;清理規則和配對時相同(去掉控制字元與頭尾空白、限制長度),清理後是空的或和現在相同就不改。選填,沒帶時名稱不變。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
@@ -695,7 +741,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// slash_list_sources(slash.list 的 pane_id 也接受其他對話來源的對話,Agent 種類與工作資料夾取自那個來源,#511);herdr_setup(herdr.setup／herdr.setup.status,#432);主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。pane_terminal_close_codes(raychiutw/purrdr.host#350、purrdr.ios#1401:pane.terminal.closed 多帶 code,ending 是 closed 時主機把 herdr terminal.closed 的原文分類成 detached／taken_over／already_attached／not_found／exited,ending 是 failed 時分類成 herdr_not_installed(主機上找不到 herdr),其他沒跑起來的原因是 unknown,認不得的是 unknown 並記診斷,app 不比對 reason 與 message 的文字,見 protocol/terminal-close-cases.json)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。pane_screen_agents_status(raychiutw/purrdr.host#348、purrdr.ios#1401:pane.screen_state 的 agents_pane 與 status_bar 項目,由主機判讀 Claude Code 的背景 agents 窗格(列、狀態、token 數)與輸入框下方的狀態列警告,app 不讀畫面文字;看不懂回 state unknown 並記診斷,Agent 沒有這項回 unsupported,見 protocol/screen-agents-status-cases.json)。uploads(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的使用者訊息多帶 uploads{state,text?,image_count?,items?[{kind:image|file,path}]},主機認出 Claude 的 [Image #N] 標記、[Image: source: 路徑] 註記與上傳資料夾底下的路徑行(圖片或檔案),給拿掉這些之後的使用者文字、圖片張數與上傳清單,app 不比對 [Image #N] 與上傳路徑行;格式見 protocol/claude-transcript-cases.json 的 messageFormat 與 protocol/upload-list-cases.json,看不懂回 state unknown 並記診斷)。tool_display_name(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的 toolCall 片段多帶 displayName,mcp__X__Y 顯示為「X Y」,見 protocol/tool-display-name-cases.json)。model_display(raychiutw/purrdr.host#349、purrdr.ios#1401:有模型 id 的地方一律帶顯示名稱:agent.controls 的 model.display(來源是對話紀錄時)與委派片段的 modelDisplay,只在主機的一個函式產生,查不到原樣,見 protocol/model-display-cases.json)。title_is_default(raychiutw/purrdr.host#349、purrdr.ios#1401:agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title,主機判斷終端機標題是不是 Agent 的預設標題(Claude Code、Codex、resume 指令、session id 片段),Codex 另去掉結尾的「 | 資料夾」;app 不比對預設標題字串,見 protocol/session-title-cases.json)。approval_preview(raychiutw/purrdr.host#349、purrdr.ios#1401:agent_requests 的 permission 多帶 preview{state,kind?,text?,working_directory?},主機把工具輸入排成預覽(指令、路徑、網址、套用修改的檔案清單、原文),app 不自行排版 tool_input_json,見 protocol/approval-preview-cases.json)。slash_list_agents(raychiutw/purrdr.host#385、purrdr.ios#1509:slash.list 的請求帶 per_agent: true 且帶 pane_id、那個 Pane 是 Codex 或 Antigravity(agy)時,回那個 Agent 自己的 skill(不再回 Claude 的清單),結果多帶 agent,Codex 的項目 prefix 是 $;沒帶 per_agent(舊版 app)一律維持回 Claude 的清單;plugin 的 skill 尚無真實錄製,先不列;見 protocol/slash-list-agents-cases.json 與 fixtures 的 slash-menu 錄製)。agent_activation(raychiutw/purrdr.host#378、spec #377、ADR-0033:agent_activation.status／enable／disable／register,啟用 Agent 由主機記錄啟用裝置,第一支啟用才裝設定、最後一支停用或撤銷才還原)。agent_stop(raychiutw/purrdr.host#429、purrdr.ios#1577:agent.stop 由主機判斷並停止主回合或背景子代理,見 AgentStop)。agent_controls_switch_working(raychiutw/purrdr.host#428:Claude Code 工作中也能以 agent.controls.switch 切 model、effort、ultracode)。agent_sources(raychiutw/purrdr.host#446、ADR-0042:agents.list 帶其他 Agent 來源的對話、能力清單與來源狀態,conversation.open／older／previews 可用 conversation 讀,events.subscribe 可訂 agent_sources.changed;只在 hello 帶 accepts_agent_sources 時出現)。paired_device_details(raychiutw/purrdr.host#480:devices.list 每筆的 last_connected_at 與 authorized_transport,以及 hello 的選填 device_name;有旗標而沒有 last_connected_at 就是從未連線)。ade_status(raychiutw/purrdr.host#509:ade.status 一次回報 herdr 與其他 ADE 的狀態與版本)。approval_completeness(raychiutw/purrdr.host#520:agent_requests 的 permission 多帶 completeness,畫面來源另帶 screen_details{question?,summary?,content?,note?},見 protocol/approval-completeness-cases.json)。agent_terminal_fit(raychiutw/purrdr.host#521:其他 Agent 來源的終端機,可輸入的 pane.terminal.open 與 pane.terminal.resize 的格數會讓終端機排成那個大小,全部離開後還原,唯讀裝置不改;pane.terminal.scroll 在程式處理捲動時(alternate screen 或開了滑鼠回報)傳給它,其他情況由 app 自己捲;只在 hello 帶 accepts_agent_sources 時出現)。agent_source_usage(raychiutw/purrdr.host#522:usage.claude 與 usage.codex 可帶 pane_id 問其他 Agent 來源的對話所用帳號的方案用量,來源的對話也有 context 用量;只在 hello 帶 accepts_agent_sources 時出現)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// slash_list_sources(slash.list 的 pane_id 也接受其他 Agent 來源的對話,Agent 種類與工作資料夾取自那個來源,#511);herdr_setup(herdr.setup／herdr.setup.status,#432);herdr_update(herdr.update.check／herdr.update／herdr.update.status);主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。pane_terminal_close_codes(raychiutw/purrdr.host#350、purrdr.ios#1401:pane.terminal.closed 多帶 code,ending 是 closed 時主機把 herdr terminal.closed 的原文分類成 detached／taken_over／already_attached／not_found／exited,ending 是 failed 時分類成 herdr_not_installed(主機上找不到 herdr),其他沒跑起來的原因是 unknown,認不得的是 unknown 並記診斷,app 不比對 reason 與 message 的文字,見 protocol/terminal-close-cases.json)。agent_messages(hello 可帶 accepts_agent_messages,其他 Agent 來源的對話裡 Agent 互相寄的訊息是 agentMessages 片段、只回 NO_REPLY 的回覆是 quiet 片段,見 protocol/agent-message-cases.json)。conversation_suggestion(其他 Agent 來源的對話頁可以帶 suggestion,也就是 Agent 建議的下一句提示詞;herdr 的聊天照舊用 pane.screen_state)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。pane_screen_agents_status(raychiutw/purrdr.host#348、purrdr.ios#1401:pane.screen_state 的 agents_pane 與 status_bar 項目,由主機判讀 Claude Code 的背景 agents 窗格(列、狀態、token 數)與輸入框下方的狀態列警告,app 不讀畫面文字;看不懂回 state unknown 並記診斷,Agent 沒有這項回 unsupported,見 protocol/screen-agents-status-cases.json)。uploads(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的使用者訊息多帶 uploads{state,text?,image_count?,items?[{kind:image|file,path}]},主機認出 Claude 的 [Image #N] 標記、[Image: source: 路徑] 註記與上傳資料夾底下的路徑行(圖片或檔案),給拿掉這些之後的使用者文字、圖片張數與上傳清單,app 不比對 [Image #N] 與上傳路徑行;格式見 protocol/claude-transcript-cases.json 的 messageFormat 與 protocol/upload-list-cases.json,看不懂回 state unknown 並記診斷)。tool_display_name(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的 toolCall 片段多帶 displayName,mcp__X__Y 顯示為「X Y」,見 protocol/tool-display-name-cases.json)。model_display(raychiutw/purrdr.host#349、purrdr.ios#1401:有模型 id 的地方一律帶顯示名稱:agent.controls 的 model.display(來源是對話紀錄時)與委派片段的 modelDisplay,只在主機的一個函式產生,查不到原樣,見 protocol/model-display-cases.json)。title_is_default(raychiutw/purrdr.host#349、purrdr.ios#1401:agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title,主機判斷終端機標題是不是 Agent 的預設標題(Claude Code、Codex、resume 指令、session id 片段),Codex 另去掉結尾的「 | 資料夾」;app 不比對預設標題字串,見 protocol/session-title-cases.json)。approval_preview(raychiutw/purrdr.host#349、purrdr.ios#1401:agent_requests 的 permission 多帶 preview{state,kind?,text?,working_directory?},主機把工具輸入排成預覽(指令、路徑、網址、套用修改的檔案清單、原文),app 不自行排版 tool_input_json,見 protocol/approval-preview-cases.json)。slash_list_agents(raychiutw/purrdr.host#385、purrdr.ios#1509:slash.list 的請求帶 per_agent: true 且帶 pane_id、那個 Pane 是 Codex 或 Antigravity(agy)時,回那個 Agent 自己的 skill(不再回 Claude 的清單),結果多帶 agent,Codex 的項目 prefix 是 $;沒帶 per_agent(舊版 app)一律維持回 Claude 的清單;plugin 的 skill 尚無真實錄製,先不列;見 protocol/slash-list-agents-cases.json 與 fixtures 的 slash-menu 錄製)。agent_activation(raychiutw/purrdr.host#378、spec #377、ADR-0033:agent_activation.status／enable／disable／register,啟用 Agent 由主機記錄啟用裝置,第一支啟用才裝設定、最後一支停用或撤銷才還原)。agent_stop(raychiutw/purrdr.host#429、purrdr.ios#1577:agent.stop 由主機判斷並停止主回合或背景 Agent,見 AgentStop)。agent_stop_one(agent.background 列出還在跑的背景 Agent,agent.stop 的 target 可以是 agent,只停一個)。agent_controls_switch_working(raychiutw/purrdr.host#428:Claude Code 工作中也能以 agent.controls.switch 切 model、effort、ultracode)。agent_sources(raychiutw/purrdr.host#446、ADR-0042:agents.list 帶其他 Agent 來源的對話、能力清單與來源狀態,conversation.open／older／previews 可用 conversation 讀,events.subscribe 可訂 agent_sources.changed;只在 hello 帶 accepts_agent_sources 時出現)。paired_device_details(raychiutw/purrdr.host#480:devices.list 每筆的 last_connected_at 與 authorized_transport,以及 hello 的選填 device_name;有旗標而沒有 last_connected_at 就是從未連線)。git_renames(git.status 與 git.diff 的檔案帶 renamed_from)、ade_status(raychiutw/purrdr.host#509:ade.status 一次回報 herdr 與其他 ADE 的狀態與版本)。approval_completeness(raychiutw/purrdr.host#520:agent_requests 的 permission 多帶 completeness,畫面來源另帶 screen_details{question?,summary?,content?,note?},見 protocol/approval-completeness-cases.json)。launch_permission_modes(agent.launch_options.result 多帶 permission_modes 與 default_permission_mode)。agent_terminal_fit(raychiutw/purrdr.host#521:其他 Agent 來源的終端機,可輸入的 pane.terminal.open 與 pane.terminal.resize 的格數會讓終端機排成那個大小,全部離開後還原,唯讀裝置不改;pane.terminal.scroll 在程式處理捲動時(alternate screen 或開了滑鼠回報)傳給它,其他情況由 app 自己捲;只在 hello 帶 accepts_agent_sources 時出現)。agent_source_usage(raychiutw/purrdr.host#522:usage.claude 與 usage.codex 可帶 pane_id 問其他 Agent 來源的對話所用帳號的方案用量,來源的對話也有 context 用量;只在 hello 帶 accepts_agent_sources 時出現)。ade_creates(ade.status.result 的每個 ADE 帶 setup,能用的另外帶 creates 與 cannot_create)。agent_source_controls(agent.controls 與 agent.controls.switch 也接受其他 Agent 來源的 Pane,切換結果可能是 next_turn;只在 hello 帶 accepts_agent_sources 與 accepts_agent_source_controls 時出現)。agent_source_create(agent_source.projects／create_options／add_project／create,在其他 Agent 來源新增專案對話、Bot 與 Bot 群組;能新增哪些種類看 ade.status 的 creates;只在 hello 帶 accepts_agent_sources 時出現)。file_conflicts(files.move、files.copy、files.rename 與 folder.upload.start 收 on_conflict,也有 folder.replace.*;沒有這個旗標的主機會忽略 on_conflict,照原本的規則)、large_folder_upload(folder.upload.start 一個檔案最多 200 MiB;沒有這個旗標的主機最多 25 MiB)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1738,6 +1784,16 @@ pub struct ConversationPage {
     pub metadata: Option<ConversationMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ConversationProgress>,
+    /// Agent 建議的下一句提示詞(welcome.features 有 conversation_suggestion 的主機才會帶)。有 text 是換成這一句,物件裡沒有 text 是拿掉,整個欄位缺席是沒變。只有建議變動時也會推送沒有訊息的頁。conversation.older 的結果不帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<ConversationSuggestion>,
+}
+
+/// 建議提示詞目前的值。text 缺席表示沒有建議。機密遮蔽與訊息相同。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationSuggestion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// 對話目前的設定(最新值,由對話紀錄讀出)。model:Claude 取非 sidechain、非 <synthetic>、非 API 錯誤的 assistant 行與 /model 的輸出,Codex 取 turn_context,Pi/OMP 取 model_change 與 assistant,Antigravity 取 PLANNER_RESPONSE,Grok 取 _meta.modelId;effort:Claude 的行與 /effort 的輸出、Codex 的 turn_context、Pi/OMP 的 thinking_level_change;approval_policy 只有 Codex(turn_context.approval_policy)。
@@ -1960,7 +2016,7 @@ pub struct ConversationAwayResult {
     pub work_minutes: i64,
 }
 
-/// 讀一個 Pane 的 Agent 控制狀態(raychiutw/purrdr.host#344、purrdr.ios#1401,0.60.0 起;welcome.features 有 agent_controls 才能用):目前模型、effort、權限模式與各自的可選項。來源優先序只在主機:(1)status line 檔(Antigravity 裝了 status line 包裝時)、(2)對話紀錄 metadata(模型、effort、Codex 核准政策;Claude 的權限模式)、(3)畫面判讀(Antigravity 的畫面狀態列;Claude 的權限模式標示,只有畫面有明確標示時才蓋過對話紀錄,畫面只能推測一般模式時以對話紀錄為準)。主機自己讀這個 Pane 目前的 Agent 與 session,app 不必帶路徑。唯讀，唯讀裝置也可用。pane_id 規則同 Pane 終端機;Pane 不在 herdr 回報的 Agent 裡回 herdr_error。這項只讀取;切換由別的訊息負責。
+/// 讀一個 Pane 的 Agent 控制狀態(raychiutw/purrdr.host#344、purrdr.ios#1401,0.60.0 起;welcome.features 有 agent_controls 才能用):目前模型、effort、權限模式與各自的可選項。來源優先序只在主機:(1)status line 檔(Antigravity 裝了 status line 包裝時)、(2)對話紀錄 metadata(模型、effort、Codex 核准政策;Claude 的權限模式)、(3)畫面判讀(Antigravity 的畫面狀態列;Claude 的權限模式標示,只有畫面有明確標示時才蓋過對話紀錄,畫面只能推測一般模式時以對話紀錄為準)。主機自己讀這個 Pane 目前的 Agent 與 session,app 不必帶路徑。唯讀，唯讀裝置也可用。pane_id 規則同 Pane 終端機;Pane 不在 herdr 回報的 Agent 裡回 herdr_error。這項只讀取;切換由別的訊息負責。welcome.features 有 agent_source_controls 時，pane_id 也可以是其他 Agent 來源的 Pane:來源自己回報目前值與可選項時照它的(這時模型與推理強度是下一則訊息會用的值，不帶 source);終端機裡的 Agent 由主機照上面的方式讀，對話紀錄讀不到就只看畫面。這種 Pane 讀不到時回 agent_source_unavailable 或 agent_action_unsupported。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentControls {
     pub request_id: String,
@@ -1993,9 +2049,12 @@ pub struct AgentControlsResult {
     /// Ultracode(Claude Code 的 /effort ultracode 開關,raychiutw/purrdr.host#360;welcome.features 有 agent_controls_ultracode 才有這欄)。value 是 on 或 off。只有 Claude Code 有:其他 Agent 是 unsupported;Claude Code 讀不出來是 unknown。來源依序:閒置畫面的狀態列(認得出狀態列時,沒有 ultracode 字樣就是 off)、本 session 最後一筆 /effort ultracode 的指令輸出。舊版主機服務沒有這欄,app 當不支援。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultracode: Option<AgentControlValue>,
+    /// 可以選的模型;value 原樣放進 agent.controls.switch。只有其他 Agent 來源的 Pane 會帶;空的是不能切換模型，省略是主機沒有清單，app 只顯示目前的模型。這種 Pane 不能切換的項目，effort_options 與 permission_mode_options 也是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_options: Option<Vec<AgentModelOption>>,
 }
 
-/// 由主機切換一個 Pane 的 Agent 控制(raychiutw/purrdr.host#345、purrdr.ios#1401;welcome.features 有 agent_controls_switch 才能用):主機送按鍵或 slash 指令、讀畫面確認,回報實際結果,app 不必自己送 /model、/effort、Shift+Tab 再讀畫面驗證。切換依 agent.controls 同一張 Agent 設定表:permission_mode 的 value 必須在 permission_mode_options 裡(Claude Code、Antigravity,以 Shift+Tab 輪替到目標);effort 的 value 必須在 effort_options 裡(Claude Code,經 /effort 面板,只用於這個 session);model 的 value 是模型名稱(Claude Code 面板上的名稱,例 Sonnet 5.5,不分大小寫;模型識別碼 claude-sonnet-5-5 也認得),經 /model 面板選取,只用於這個 session。不能切換的(Agent 沒有這項控制或這個值不在可選項)直接回 unsupported、一個鍵都不送;唯一的例外是 model、effort 在面板上找不到該模型或該級時(value_not_offered):已送 /model 或 /effort 開面板,看過後按 Esc 取消、不改任何設定。effort 與 model 的確認鍵用 s(只用於這個 session),不用 Enter(Enter 會存成預設);唯一例外是 effort 面板的提示列明寫 enter to use this session only(2.1.356 滑桿停在 max 時沒有 s)才按 Enter,事後仍要讀到 this session only 才算切到。Agent 在等回覆(blocked)時不送(Shift+Tab 會變成核准),回 busy;工作中時 Antigravity 的權限模式也回 busy。Claude Code 工作中可切 model、effort、ultracode(welcome.features 有 agent_controls_switch_working 才能;舊版主機仍回 busy,app 照舊停用):面板立刻打開、不中斷目前這一輪;主機先確認輸入框只有自己打的指令才按 Enter,失敗時只關認得出的面板(不盲送 Esc)。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。
+/// 由主機切換一個 Pane 的 Agent 控制(raychiutw/purrdr.host#345、purrdr.ios#1401;welcome.features 有 agent_controls_switch 才能用):主機送按鍵或 slash 指令、讀畫面確認,回報實際結果,app 不必自己送 /model、/effort、Shift+Tab 再讀畫面驗證。切換依 agent.controls 同一張 Agent 設定表:permission_mode 的 value 必須在 permission_mode_options 裡(Claude Code、Antigravity,以 Shift+Tab 輪替到目標);effort 的 value 必須在 effort_options 裡(Claude Code,經 /effort 面板,只用於這個 session);model 的 value 是模型名稱(Claude Code 面板上的名稱,例 Sonnet 5.5,不分大小寫;模型識別碼 claude-sonnet-5-5 也認得),經 /model 面板選取,只用於這個 session。不能切換的(Agent 沒有這項控制或這個值不在可選項)直接回 unsupported、一個鍵都不送;唯一的例外是 model、effort 在面板上找不到該模型或該級時(value_not_offered):已送 /model 或 /effort 開面板,看過後按 Esc 取消、不改任何設定。effort 與 model 的確認鍵用 s(只用於這個 session),不用 Enter(Enter 會存成預設);唯一例外是 effort 面板的提示列明寫 enter to use this session only(2.1.356 滑桿停在 max 時沒有 s)才按 Enter,事後仍要讀到 this session only 才算切到。Agent 在等回覆(blocked)時不送(Shift+Tab 會變成核准),回 busy;工作中時 Antigravity 的權限模式也回 busy。Claude Code 工作中可切 model、effort、ultracode(welcome.features 有 agent_controls_switch_working 才能;舊版主機仍回 busy,app 照舊停用):面板立刻打開、不中斷目前這一輪;主機先確認輸入框只有自己打的指令才按 Enter,失敗時只關認得出的面板(不盲送 Esc)。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。welcome.features 有 agent_source_controls 時，pane_id 也可以是其他 Agent 來源的 Pane:來源自己有設定介面時由來源改,value 必須在 model_options、effort_options 或 permission_mode_options 裡;終端機裡的 Agent 與上面相同。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentControlsSwitch {
     pub request_id: String,
@@ -2021,12 +2080,15 @@ pub struct AgentControlsSwitchResult {
     pub controls: AgentControlsState,
 }
 
-/// 由主機停止一個 Pane 裡 Agent 正在做的事(raychiutw/purrdr.host#429、purrdr.ios#1577;welcome.features 有 agent_stop 才能用):主機自己讀畫面判斷、送按鍵、確認結果,app 不讀畫面。target turn 停目前這一輪(主回合);主回合沒有在跑而只剩背景子代理時一個鍵都不送,回 background_only 與個數,由 app 詢問使用者後再送 target background。target background 停掉背景子代理(Claude Code:ctrl+x ctrl+k,看到確認提示才送第二次)。背景指令(run_in_background 的 shell)停不掉,只回報 background_shells。只有 Claude Code;其他 Agent 回 unsupported、什麼都不送(app 照舊送 Esc)。Agent 在等回覆(blocked)時一律不送鍵。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。舊版 app 直接送 Esc 的路徑不受影響。其他 Agent 來源的對話(raychiutw/purrdr.host#447)以 pane_id 指定,capabilities 要有 stop,只有 target turn(background 回 agent_action_unsupported),expected_session 同 agent.prompt。
+/// 由主機停止一個 Pane 裡 Agent 正在做的事(raychiutw/purrdr.host#429、purrdr.ios#1577;welcome.features 有 agent_stop 才能用):主機自己讀畫面判斷、送按鍵、確認結果,app 不讀畫面。target turn 停目前這一輪(主回合);主回合沒有在跑而只剩背景 Agent 時一個鍵都不送,回 background_only 與個數,由 app 詢問使用者後再送 target background。target background 停掉背景 Agent(Claude Code:ctrl+x ctrl+k,看到確認提示才送第二次)。背景指令(run_in_background 的 shell)停不掉,只回報 background_shells。只有 Claude Code;其他 Agent 回 unsupported、什麼都不送(app 照舊送 Esc)。Agent 在等回覆(blocked)時一律不送鍵。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。舊版 app 直接送 Esc 的路徑不受影響。target agent 只停 agent_id 指定的那一個(見 AgentStopTarget):主機打開 Agent 自己的背景工作清單,確認名稱與種類都是它才停,之後回到原本的畫面。其他 Agent 來源的對話(raychiutw/purrdr.host#447)以 pane_id 指定,capabilities 要有 stop,只有 target turn(background 與 agent 回 agent_action_unsupported),expected_session 同 agent.prompt。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentStop {
     pub request_id: String,
     pub pane_id: String,
     pub target: AgentStopTarget,
+    /// target 是 agent 時必填:agent.background.result 給的 agent_id。其他 target 忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     /// 同 pane.send_keys 的 expected_session。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_session: Option<String>,
@@ -2041,24 +2103,62 @@ pub struct AgentStopResult {
     /// 還在跑的背景子代理數。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_agents: Option<i64>,
-    /// 還在跑的背景指令數;主機停不掉它們,大於 0 時 app 不得顯示「全部已停止」。
+    /// 還在跑的背景指令數;主機停不掉它們,大於 0 時 app 不得顯示「全部已停止」。leaves_shells 是 true 時是停掉的那一個留下、還在跑的個數;沒有這欄是不知道。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_shells: Option<i64>,
+    /// 停掉的那一個開的背景指令不會跟著停(只有 target agent,目前是 Codex);沒有就是 false。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves_shells: Option<bool>,
+    /// 主機切到它的對話去停它,之後沒能確認切回原本的對話(只有 target agent,目前是 Codex)。之後送的訊息可能進不去,要請使用者到終端機以 /subagents 切回;沒有就是 false。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_left_on_agent: Option<bool>,
 }
 
-/// agent.stop 要停的對象:turn = 目前這一輪(主回合);background = 背景子代理。
+/// agent.stop 要停的對象:turn = 目前這一輪(主回合);background = 全部背景 Agent;agent = agent_id 指定的那一個背景 Agent(welcome.features 有 agent_stop_one 才能用),主回合與其他子 Agent 照常。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentStopTarget {
     #[serde(rename = "turn")]
     Turn,
     #[serde(rename = "background")]
     Background,
+    #[serde(rename = "agent")]
+    Agent,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,
 }
 
-/// agent.stop 的結果。stopped = 要停的對象已確認停下;background_only = target turn 時主回合沒有在跑、只剩背景子代理,沒送任何鍵;nothing_running = 沒有可停的東西,沒送任何鍵;blocked = Agent 在等回覆,沒送任何鍵;not_stopped = 送了鍵但沒確認停下;unreadable = 畫面判不出來,沒送任何鍵(app 可退回自己送 Esc);unsupported = 這個 Agent 不由主機停,沒送任何鍵(app 照舊送 Esc)。accepted = 其他 Agent 來源收下了停止要求,還沒確認停下(#447);其他來源的對話只會回 stopped、accepted、not_stopped。app 遇到未知的值當 not_stopped。
+/// 一段對話還在跑的背景 Agent,以及能不能只停一個(welcome.features 有 agent_stop_one 才能用)。只讀對話紀錄,不碰終端機;讀不到時回 transcript_* 錯誤,不回空的清單。主機不推送,要重新整理就再問一次。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentBackground {
+    pub request_id: String,
+    pub pane_id: String,
+}
+
+/// agent.background 的結果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentBackgroundResult {
+    pub request_id: String,
+    /// 主機能不能只停這段對話的一個背景 Agent:Claude Code、Codex(0.173.0 起)與 Antigravity。false 時 agents 是空的,不代表沒有背景 Agent。
+    pub can_stop_one: bool,
+    /// 還在跑的背景 Agent,依啟動順序。
+    pub agents: Vec<BackgroundAgent>,
+}
+
+/// 一個還在跑的背景 Agent,包含自己這一輪做完、在等自己開的背景工作的。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundAgent {
+    /// 拿來停止這一個(agent.stop 的 agent_id),與委派結果的 agentId 相同,這個子 Agent 還在跑時不變。沒有這欄就是主機在畫面上分不出是哪一個(例如同時有兩個同名的),或它正在等自己開的背景工作(Agent 的清單上沒有它),不能單獨停止。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// 啟動時給的說明,與 Agent 自己的清單顯示的相同。
+    pub name: String,
+    /// 子 Agent 的種類名(general-purpose、自訂類型名);不知道時沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// agent.stop 的結果。stopped = 要停的對象已確認停下;background_only = target turn 時主回合沒有在跑、只剩背景 Agent,沒送任何鍵;nothing_running = 沒有可停的東西,沒送任何鍵;blocked = Agent 在等回覆,沒送任何鍵;not_stopped = 送了鍵但沒確認停下;unreadable = 畫面判不出來,沒送任何鍵(app 可退回自己送 Esc);unsupported = 這個 Agent 不由主機停,沒送任何鍵(app 照舊送 Esc;target agent 時不可以)。accepted = 其他 Agent 來源收下了停止要求,還沒確認停下(#447);其他來源的對話只會回 stopped、accepted、not_stopped。target agent 時:stopped = 指定的那一個停了;gone = 它已經不在執行,沒有停任何東西;ambiguous = 分不出是哪一個,沒有停任何東西;input_not_empty = 終端機的輸入框裡有還沒送出的字,沒有停任何東西(剛好同時打字時,主機打的 /tasks 或 /subagents 可能留在後面);unsupported 也包含 Codex 版本太舊與認不得 Codex、Antigravity 的畫面;unreadable = 沒有找到它或認不出畫面,沒有停任何東西,app 不可改送 Esc(會中斷主回合);not_stopped = 要求停止了,但對話紀錄還沒說它停下。app 遇到未知的值當 not_stopped。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentStopOutcome {
     #[serde(rename = "stopped")]
@@ -2077,6 +2177,12 @@ pub enum AgentStopOutcome {
     Unsupported,
     #[serde(rename = "accepted")]
     Accepted,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "ambiguous")]
+    Ambiguous,
+    #[serde(rename = "input_not_empty")]
+    InputNotEmpty,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -2098,7 +2204,7 @@ pub enum AgentSwitchControl {
     Unrecognized,
 }
 
-/// agent.controls.switch 的結果:switched、unsupported、busy、not_applied(見 AgentControlsSwitchResult)。app 遇到未知的值當 not_applied。
+/// agent.controls.switch 的結果:switched、next_turn、unsupported、busy、not_applied(見 AgentControlsSwitchResult)。next_turn(只有其他 Agent 來源的 Pane 會回):設定已經改好，但 Agent 還沒回報生效,從下一輪開始用;controls 的那一項仍是切換前的值。app 遇到未知的值當 not_applied。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentSwitchOutcome {
     #[serde(rename = "switched")]
@@ -2109,12 +2215,14 @@ pub enum AgentSwitchOutcome {
     Busy,
     #[serde(rename = "not_applied")]
     NotApplied,
+    #[serde(rename = "next_turn")]
+    NextTurn,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,
 }
 
-/// outcome 不是 switched 的原因:agent_unsupported = 這個 Agent 沒有這項控制或沒有切換方式;value_not_offered = 目標不在可選項(或 /model、/effort 面板上找不到那個模型、那一級);waiting_for_answer、working = busy 的原因;screen_unreadable = 讀不到畫面確認;panel_not_found = 面板沒有出現;not_reached = 按了鍵但沒生效(畫面確認的是別的值);confirm_not_session_only = 面板上沒有只用於這個 session 的確認鍵(沒有 s,提示也沒寫 enter 只用於這個 session),不確認、按 Esc 取消;mode_not_in_cycle = Shift+Tab 輪替一圈回到起點仍沒出現目標權限模式(這段對話現在的輪替沒有它);input_not_empty = 輸入框裡有使用者的草稿(工作中或閒置),沒有送出:打字前就有草稿時一個鍵都不送;打字途中使用者插入文字時不按 Enter,分得出的話收回主機自己打的指令,分不出就留著(raychiutw/purrdr.host#428)。
+/// outcome 不是 switched 的原因:agent_unsupported = 這個 Agent 沒有這項控制或沒有切換方式;value_not_offered = 目標不在可選項(或 /model、/effort 面板上找不到那個模型、那一級);waiting_for_answer、working = busy 的原因;screen_unreadable = 讀不到畫面確認;panel_not_found = 面板沒有出現;not_reached = 按了鍵但沒生效(畫面確認的是別的值);confirm_not_session_only = 面板上沒有只用於這個 session 的確認鍵(沒有 s,提示也沒寫 enter 只用於這個 session),不確認、按 Esc 取消;mode_not_in_cycle = Shift+Tab 輪替一圈回到起點仍沒出現目標權限模式(這段對話現在的輪替沒有它);input_not_empty = 輸入框裡有使用者的草稿(工作中或閒置),沒有送出:打字前就有草稿時一個鍵都不送;打字途中使用者插入文字時不按 Enter,分得出的話收回主機自己打的指令,分不出就留著(raychiutw/purrdr.host#428)。refused = 對話來源拒絕了這次切換，設定沒有改;unconfirmed = 要求已送到對話來源、但沒有得到結果，可能已經改了(這兩個只有其他 Agent 來源的 Pane 會回)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentSwitchReason {
     #[serde(rename = "agent_unsupported")]
@@ -2137,6 +2245,10 @@ pub enum AgentSwitchReason {
     InputNotEmpty,
     #[serde(rename = "confirm_not_session_only")]
     ConfirmNotSessionOnly,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -2161,6 +2273,17 @@ pub struct AgentControlsState {
     /// Ultracode(Claude Code 的 /effort ultracode 開關,raychiutw/purrdr.host#360;welcome.features 有 agent_controls_ultracode 才有這欄)。value 是 on 或 off。只有 Claude Code 有:其他 Agent 是 unsupported;Claude Code 讀不出來是 unknown。來源依序:閒置畫面的狀態列(認得出狀態列時,沒有 ultracode 字樣就是 off)、本 session 最後一筆 /effort ultracode 的指令輸出。舊版主機服務沒有這欄,app 當不支援。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultracode: Option<AgentControlValue>,
+    /// 可以選的模型;value 原樣放進 agent.controls.switch。只有其他 Agent 來源的 Pane 會帶;空的是不能切換模型，省略是主機沒有清單，app 只顯示目前的模型。這種 Pane 不能切換的項目，effort_options 與 permission_mode_options 也是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_options: Option<Vec<AgentModelOption>>,
+}
+
+/// 一個可以選的模型。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentModelOption {
+    pub value: String,
+    /// 給人看的名稱。
+    pub display: String,
 }
 
 /// 一個控制的目前值。state 為 known 時有 value;unknown 與 unsupported 沒有 value。
@@ -2260,10 +2383,13 @@ pub struct AgentsPaneRow {
     pub state: AgentsPaneRowState,
     /// 背景 agent 的種類名(general-purpose、fork、自訂類型名)。
     pub kind: String,
-    /// 任務說明(畫面上的原文)。
+    /// 任務說明(畫面上的原文)。畫面太窄、只放得下 waiting_on 時是空字串。
     pub task: String,
-    /// 畫面顯示的經過時間(秒);是主機讀畫面那一刻的值。
+    /// 畫面顯示的經過時間(秒);是主機讀畫面那一刻的值。有 waiting_on 時畫面沒有經過時間,固定是 0,不要顯示。
     pub elapsed_seconds: i64,
+    /// 它自己這一輪做完了,在等自己開的背景工作,做完會再接著做;值是畫面上的原文,例如 1 shell, 1 monitor,放不下時結尾是 …。state 仍是 running,停止全部停得掉它。只有這種列才有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
     /// 畫面顯示的 token 數(k、M 已換算成整數);畫面的數字看不懂時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<i64>,
@@ -2317,6 +2443,9 @@ pub struct StatusBarReading {
     /// 判讀當下 pane.read 的畫面總列數(每列以換行結尾,結尾換行不算多一列),與 bottom_rows 同時出現。app 只在它等於手機目前終端機列數時才套用 bottom_rows,Pane 尺寸不同就不隱藏。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_rows: Option<i64>,
+    /// true 代表 screen_rows 是整個畫面的列數,沒有截掉,與 bottom_rows 同時出現。舊版主機沒有這欄,而且只讀畫面最後 40 列:screen_rows 是 40 時,Pane 可能比 40 列高,使用端要當成不確定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_screen: Option<bool>,
 }
 
 /// text:有可顯示的內容;none:畫面上沒有(正常情況);unknown:畫面看起來有這項內容但主機看不懂(主機記一筆診斷,只記 Agent 種類、版本與哪一項,不記內容),app 不顯示並可提示;unsupported:這個 Agent 沒有這項。app 遇到未知的值當 unknown。
@@ -2462,7 +2591,7 @@ pub struct AgentPrompt {
     /// app 看到的畫面指紋(pane.read 以 source visible、format text 回的 screen)。帶了就先讀畫面比對，不同時不送，回 pane_changed;回答選擇題時用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_screen: Option<String>,
-    /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完)。識別碼記在主機服務資料夾，重啟後仍有效，保留 24 小時;重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
+    /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完);第一次的結果說 may_have_reached_herdr 是 false 時例外,會重新執行。識別碼記在主機服務資料夾，重啟後仍有效，保留 24 小時;重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 }
@@ -2474,7 +2603,7 @@ pub struct PromptWait {
     pub timeout_ms: i64,
 }
 
-/// 主機服務已收到帶 idempotency_key 的 agent.prompt／agent.start(0.56.0 起,raychiutw/purrdr.host#133),結果稍後以同一個 request_id 另外回。收到它之後斷線，重送同一個識別碼不會再做一次。
+/// 主機服務已收到帶 idempotency_key 的 agent.prompt／agent.start(0.56.0 起,raychiutw/purrdr.host#133),結果稍後以同一個 request_id 另外回。收到它之後斷線，重送同一個識別碼不會再做一次;結果說 may_have_reached_herdr 是 false 時例外。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestAccepted {
     pub request_id: String,
@@ -2746,6 +2875,12 @@ pub struct AgentLaunchOptionsResult {
     pub resume: LaunchResumeSupport,
     /// 只有 Claude 會是 true:主機服務的環境或 Claude settings 的 env 設了 CLAUDE_CODE_EFFORT_LEVEL,它的優先序高於 --effort,所以選的推理強度可能不生效;app 啟動後以 agent.controls 讀回實際值。
     pub effort_may_be_ignored: bool,
+    /// 啟動時可以選的權限模式(agent.start 的 permission_mode 值),和 support 無關。省略代表這種 Agent 沒有這項設定,或主機服務沒有宣告 launch_permission_modes。這台主機或 Claude 的設定(permissions.disableBypassPermissionsMode)關掉 bypassPermissions 時不列它。未來可能增加值,app 要略過不認得的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_modes: Option<Vec<String>>,
+    /// 不指定 permission_mode 時會用的權限模式:主機上的 Claude 設定(組織的 managed-settings.json 優先,再來 ~/.claude/settings.json)的 permissions.defaultMode,default 寫成 manual。沒有設定、讀不到或不是 agent.start 收得到的值時省略,app 只寫「預設」,不猜。可能不在 permission_modes 裡:這台主機不讓裝置指定 bypassPermissions,不影響使用者自己的設定。啟動資料夾自己的設定可能蓋過它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_permission_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2792,6 +2927,9 @@ pub struct GitStatusResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub files: Vec<GitFileChange>,
+    /// 為 true 時 cwd 所在的工作目錄項目太多，還沒 git add 的新檔沒有找完，清單可能有缺;已經加進 index 或在 HEAD 裡的一定都在。找完時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
 }
 
 /// 一個變更的檔案;path 相對 repo 根目錄，以 / 分隔。
@@ -2799,6 +2937,9 @@ pub struct GitStatusResult {
 pub struct GitFileChange {
     pub path: String,
     pub change: GitChangeKind,
+    /// 改名時原本的路徑(welcome.features 有 git_renames 才會帶):與 HEAD 有、工作目錄沒有了的檔案內容完全相同的新檔。原本的路徑仍照舊另列一項 deleted;改名又改內容的不算,不帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 /// 相對 HEAD:added 已加入 index 的新檔、modified 內容不同、deleted 工作目錄沒有了、untracked 沒加入 index 也沒被 .gitignore 排除的新檔。
@@ -2833,6 +2974,9 @@ pub struct GitDiffResult {
     pub request_id: String,
     pub files: Vec<GitFileDiff>,
     pub truncated: bool,
+    /// 為 true 時 cwd 所在的工作目錄項目太多，還沒 git add 的新檔沒有找完，files 可能有缺;已經加進 index 或在 HEAD 裡的一定都在。找完時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
 }
 
 /// 一個檔案的 diff;沒有 diff 文字時 omitted 說明原因。
@@ -2845,6 +2989,9 @@ pub struct GitFileDiff {
     pub diff: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omitted: Option<GitDiffOmitted>,
+    /// 同 GitFileChange 的 renamed_from。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 /// binary 二進位檔(含 NUL 或不是 UTF-8);too_large 超過 x-maximum-file-size 或總量已達上限;excluded 路徑在 x-excluded-file-locations 排除清單。
@@ -3184,7 +3331,7 @@ pub struct FilesDeleteResult {
     pub results: Vec<FilesItemResult>,
 }
 
-/// 批次動作(files.delete、files.move、files.copy)一個項目的結果。ok 為 false 時 error_code 是失敗原因(穩定字串，files_* 之一)。destination_path 只有 move／copy 成功時有(實際落地的路徑)。files 與 directories 只有 files.delete 的 dry_run 有。
+/// 批次動作(files.delete、files.move、files.copy)一個項目的結果。ok 為 false 時 error_code 是失敗原因(穩定字串，files_* 之一)。destination_path 只有 move／copy 成功時有(實際落地的路徑);conflict 是 skipped 時 ok 為 true、沒有 destination_path,來源原封不動。files 與 directories 只有 files.delete 的 dry_run 有。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilesItemResult {
     /// 原樣回傳請求的路徑。
@@ -3198,14 +3345,19 @@ pub struct FilesItemResult {
     pub files: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directories: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<FileConflictResult>,
 }
 
-/// 在原資料夾內重新命名檔案或資料夾。寫入類。new_name 只能是單一名稱(不含路徑分隔符號、不是 . 或 ..);同資料夾已有同名項目回 files_already_exists(不覆蓋)。
+/// 在原資料夾內重新命名檔案或資料夾。寫入類。new_name 只能是單一名稱(不含路徑分隔符號、不是 . 或 ..);同資料夾已有同名項目而且沒帶 on_conflict 時回 files_already_exists(不覆蓋)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilesRename {
     pub request_id: String,
     pub path: String,
     pub new_name: String,
+    /// 同資料夾已有同名項目時怎麼處理(welcome.features 有 file_conflicts);沒帶就是拒絕。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_conflict: Option<FileConflictChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3213,7 +3365,10 @@ pub struct FilesRenameResult {
     pub request_id: String,
     /// 原樣回傳請求的路徑。
     pub path: String,
+    /// 改名後的路徑;conflict 是 skipped 時沒有改名,和 path 相同。
     pub new_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<FileConflictResult>,
 }
 
 /// 在允許根目錄內新增資料夾(path 是要新增的資料夾本身，上層資料夾必須已存在，不遞迴建立)。寫入類。已存在(任何類型)回 files_already_exists。
@@ -3229,12 +3384,15 @@ pub struct FilesMkdirResult {
     pub path: String,
 }
 
-/// 把 paths 各項移到 destination_directory(同一台主機、同在允許根目錄內，來源與目的可在不同根目錄)。寫入類。批次語意同 files.delete;目的地已有同名項目回 files_already_exists(不覆蓋、不合併);不能把資料夾移進它自己底下。
+/// 把 paths 各項移到 destination_directory(同一台主機、同在允許根目錄內，來源與目的可在不同根目錄)。寫入類。批次語意同 files.delete;目的地已有同名項目而且沒帶 on_conflict 時回 files_already_exists(不覆蓋、不合併);不能把資料夾移進它自己底下。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilesMove {
     pub request_id: String,
     pub paths: Vec<String>,
     pub destination_directory: String,
+    /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。replace 不會取代同一批前面剛放過去的,後面的回 files_already_exists。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_conflict: Option<FileConflictChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3249,6 +3407,9 @@ pub struct FilesCopy {
     pub request_id: String,
     pub paths: Vec<String>,
     pub destination_directory: String,
+    /// 目的地已有同名項目時怎麼處理,每一項都一樣(welcome.features 有 file_conflicts);沒帶就是拒絕。replace 不會取代同一批前面剛放過去的,後面的回 files_already_exists。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_conflict: Option<FileConflictChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3309,7 +3470,7 @@ pub enum FilesTextWriteStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SlashList {
     pub request_id: String,
-    /// herdr 的 pane id(如 w1:p1),或其他對話來源的 pane id(welcome.features 有 slash_list_sources,#511);省略時行為與舊版完全相同(只有使用者層與 plugin)。
+    /// herdr 的 pane id(如 w1:p1),或其他 Agent 來源的 pane id(welcome.features 有 slash_list_sources,#511);省略時行為與舊版完全相同(只有使用者層與 plugin)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<String>,
     /// true 表示 app 看得懂依 Agent 分的清單(welcome.features 有 slash_list_agents,raychiutw/purrdr.host#385):帶 pane_id 且 Pane 是 Codex、Antigravity 時回那個 Agent 自己的 skill,結果帶 agent,項目可能帶 prefix。省略或 false(舊版 app)時一律照舊回 Claude 的清單,不管 Pane 是什麼 Agent。
@@ -3697,6 +3858,18 @@ pub struct UsageCodex {
     pub pane_id: Option<String>,
 }
 
+/// 其他來源的對話沒有方案用量的原因。account_unknown(判斷不出這段對話用的是哪個帳號)、not_answered(這次沒有從來源問到，之後可以再試)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PlanUsageUnavailableReason {
+    #[serde(rename = "account_unknown")]
+    AccountUnknown,
+    #[serde(rename = "not_answered")]
+    NotAnswered,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
 /// Codex 的方案用量。有多個 bucket 時用 Codex 本身的(codex)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageCodexResult {
@@ -3711,6 +3884,9 @@ pub struct UsageCodexResult {
     /// 查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_workspace: Option<String>,
+    /// 帶 pane_id 問其他來源的對話、而 periods 是空的又沒有帳號時才有;較舊的主機服務不帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<PlanUsageUnavailableReason>,
     /// true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<bool>,
@@ -3745,6 +3921,9 @@ pub struct UsageClaudeResult {
     /// 查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_workspace: Option<String>,
+    /// 帶 pane_id 問其他來源的對話、而 periods 是空的又沒有帳號時才有;較舊的主機服務不帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<PlanUsageUnavailableReason>,
     /// true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<bool>,
@@ -5197,6 +5376,69 @@ pub struct FileUploadChunkResult {
     pub path: Option<String>,
 }
 
+/// 目的地已有同名項目時怎麼處理(ADR-0031)。replace:新的內容完整準備好之後一次換上,失敗、取消或中斷時原本的還在;資料夾是整個換掉、不合併;同名的一個是檔案一個是資料夾時回 files_kind_mismatch;原本的資料夾裡有受保護的項目時回 files_protected;不能取代自己、上層資料夾或允許的根目錄(files_out_of_scope)。keep_both:原本的不動,新的改成 name (1).ext、name (2).ext(沒有副檔名時 name (1));移到或改名成它自己不算同名,回 files_out_of_scope。skip:什麼都不做。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FileConflictChoice {
+    #[serde(rename = "replace")]
+    Replace,
+    #[serde(rename = "keep_both")]
+    KeepBoth,
+    #[serde(rename = "skip")]
+    Skip,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 帶了 on_conflict 而且真的遇到同名項目時,最後怎麼處理:replaced 已取代、kept_both 兩個都留著(新的名稱在路徑裡)、skipped 已略過。沒有遇到同名項目時省略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FileConflictResult {
+    #[serde(rename = "replaced")]
+    Replaced,
+    #[serde(rename = "kept_both")]
+    KeptBoth,
+    #[serde(rename = "skipped")]
+    Skipped,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 上傳一整個資料夾去取代同名的資料夾(welcome.features 有 file_conflicts):在 folder 裡準備一個隱藏的暫存資料夾,app 以 files.mkdir 與 folder.upload.* 把內容放進回應的 path,全部放好後送 folder.replace.finish 一次換上。在那之前原本的資料夾不動。暫存資料夾屬於這條連線:連線結束時刪掉;要放棄就以 files.delete 刪掉它。folder 裡還沒有同名項目時也可以用。folder 與 name 的規則同 folder.upload.start,不能取代的情況同 FileConflictChoice 的 replace,開始時就先檢查。每條連線同時最多 8 個(超過回 invalid_message)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderReplaceStart {
+    pub request_id: String,
+    /// 放資料夾的位置(上層資料夾)的絕對路徑。
+    pub folder: String,
+    /// 資料夾的名稱(不含路徑)。
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderReplaceStartResult {
+    pub request_id: String,
+    /// 放內容的暫存資料夾。
+    pub path: String,
+}
+
+/// 把 folder.replace.start 準備的資料夾一次換上。path 不是這條連線準備的,或已經換上、刪掉了,回 files_not_found;還有檔案正在傳進去回 invalid_message。失敗時原本的資料夾還在,暫存資料夾也刪掉,要重新開始。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderReplaceFinish {
+    pub request_id: String,
+    /// folder.replace.start.result 的 path。
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderReplaceFinishResult {
+    pub request_id: String,
+    /// 換上之後的絕對路徑。
+    pub path: String,
+    /// 只有 replaced:取代了原本的資料夾。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<FileConflictResult>,
+}
+
 /// 傳輸編碼。identity:原樣傳送(transfer_size 等於 size);gzip:傳的是 gzip,主機服務解壓後存檔。不認得的值 app 與主機服務都當作不支援。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FolderUploadEncoding {
@@ -5209,7 +5451,7 @@ pub enum FolderUploadEncoding {
     Unrecognized,
 }
 
-/// 上傳檔案到使用者選的任意資料夾(raychiutw/purrdr.host#174,welcome.features 有 folder_upload):開始一次分塊上傳。與 file.upload.* 不同:檔名是 app 給的、位置是 app 選的資料夾(不是上傳暫存資料夾),也不會被定期清理。存取規則(都在解析 symlink 之後判斷,任一條不過就拒絕、不寫任何東西):folder 必須是已存在的資料夾(不自動建立,否則 directory_not_found)、不能是系統目錄(POSIX:/、/etc、/usr、/bin、/sbin、/System、/Library、/var、/boot、/dev、/proc、/sys、/lib*、/run;Windows:磁碟機根目錄、Windows、Program Files、Program Files (x86)、ProgramData 等)、不能在 x-excluded-file-locations 排除清單或主機服務資料夾之內、不能是 .git/hooks、登入自動啟動位置(LaunchAgents、autostart、systemd、Start Menu),以上回 directory_not_allowed;name 不能含路徑分隔、..、控制字元、空字串或超過 200 bytes(Windows 另拒保留名稱與 : < > | ? * " 結尾的點或空白),回 invalid_message;name 是敏感檔名(排除清單的檔案如 .env,或 .bashrc、.zshrc、.profile、.gitconfig 這類登入時會被執行或影響工具行為的檔案)回 directory_not_allowed。size(解壓後)或 transfer_size(傳輸)超過 x-maximum-file-size 回 upload_too_large。同名檔案已存在時不覆蓋:自動改名成 name (1).ext、name (2).ext(沒有副檔名時 name (1)),完成時的 path 是實際寫入的路徑。檔案先寫成同資料夾的隱藏暫存檔,收滿後原子改名;失敗、作廢或連線結束時暫存檔刪掉。每條連線同時最多 8 個進行中的上傳(超過回 invalid_message)。
+/// 上傳檔案到使用者選的任意資料夾(raychiutw/purrdr.host#174,welcome.features 有 folder_upload):開始一次分塊上傳。與 file.upload.* 不同:檔名是 app 給的、位置是 app 選的資料夾(不是上傳暫存資料夾),也不會被定期清理。存取規則(都在解析 symlink 之後判斷,任一條不過就拒絕、不寫任何東西):folder 必須是已存在的資料夾(不自動建立,否則 directory_not_found)、不能是系統目錄(POSIX:/、/etc、/usr、/bin、/sbin、/System、/Library、/var、/boot、/dev、/proc、/sys、/lib*、/run;Windows:磁碟機根目錄、Windows、Program Files、Program Files (x86)、ProgramData 等)、不能在 x-excluded-file-locations 排除清單或主機服務資料夾之內、不能是 .git/hooks、登入自動啟動位置(LaunchAgents、autostart、systemd、Start Menu),以上回 directory_not_allowed;name 不能含路徑分隔、..、控制字元、空字串或超過 200 bytes(Windows 另拒保留名稱與 : < > | ? * " 結尾的點或空白),回 invalid_message;name 是敏感檔名(排除清單的檔案如 .env,或 .bashrc、.zshrc、.profile、.gitconfig 這類登入時會被執行或影響工具行為的檔案)回 directory_not_allowed。size(解壓後)或 transfer_size(傳輸)超過上限回 upload_too_large;welcome.features 有 large_folder_upload 的主機上限是 200 MiB,沒有的是 x-maximum-file-size(25 MiB)。經中繼最多傳 50 MiB 由使用端自己檢查。同名檔案已存在時不覆蓋:自動改名成 name (1).ext、name (2).ext(沒有副檔名時 name (1)),完成時的 path 是實際寫入的路徑。檔案先寫成同資料夾的隱藏暫存檔,收滿後原子改名;失敗、作廢或連線結束時暫存檔刪掉。每條連線同時最多 8 個進行中的上傳(超過回 invalid_message)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FolderUploadStart {
     /// 也是這次上傳的 upload_id。
@@ -5226,6 +5468,9 @@ pub struct FolderUploadStart {
     /// 傳輸的總 bytes(各塊解碼後加總);沒帶時等於 size。encoding 是 identity 時必須等於 size。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_size: Option<i64>,
+    /// 同名項目已存在時怎麼處理(welcome.features 有 file_conflicts);沒帶與 keep_both 都是改名。replace 時收滿並檢查過內容才一次換上,在那之前(含失敗、作廢與連線結束)原本的檔案不動。skip 在開始時就有同名項目的話,開始的結果帶 conflict 而且不必送分塊。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_conflict: Option<FileConflictChoice>,
 }
 
 /// 上傳已開始(資料夾與檔名已通過檢查),之後以 upload_id 送分塊。
@@ -5233,6 +5478,9 @@ pub struct FolderUploadStart {
 pub struct FolderUploadStartResult {
     pub request_id: String,
     pub upload_id: String,
+    /// 只有 skipped:已有同名項目,這次上傳沒有開始,upload_id 不能用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<FileConflictResult>,
 }
 
 /// 依序送一塊內容(解碼後最多 x-maximum-file-chunk bytes,超過回 upload_too_large)。offset 與 received 都以傳輸 bytes 計(gzip 時是壓縮後的)。offset 必須等於已收到的 bytes,超過 transfer_size 或 upload_id 不是這條連線開始的都回 invalid_message,失敗後這次上傳作廢。收滿 transfer_size 時:gzip 解壓(解壓後超過 size 就在超過的當下中止回 upload_too_large,不寫檔;比 size 少、gzip 損壞回 invalid_message),再次確認資料夾仍通過存取規則(開始之後被換成 symlink 到別處也會被擋,回 directory_not_allowed),然後存成正式檔。
@@ -5256,6 +5504,9 @@ pub struct FolderUploadChunkResult {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<bool>,
+    /// 收滿而且開始時帶了 on_conflict、遇到同名項目才有。skipped 時沒有 path:上傳途中出現了同名項目,內容丟掉了。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<FileConflictResult>,
 }
 
 /// 在場回報(raychiutw/purrdr.host#174,welcome.features 有 pane_presence):app 告知這個 pane 正被檢視,主機服務轉成 herdr 的 pane.report_metadata(source purrdr:presence、tokens phone=on 與選填的 model、ttl_ms 45000、seq 原樣),讓桌機 herdr 側欄顯示「手機正在看這個 Agent、用什麼模型」。純裝飾,唯讀裝置也可用(不是 x-write)。app 應每 20 秒左右回報一次;seq 必須單調遞增(以時鐘起算):herdr 對不大於上次的 seq 不報錯但直接忽略(0.9.5 實測)。pane_id 不合格(空、超過 128 字元、以 - 開頭或含 : _ - . 與英數以外的字元)或 seq 為負回 invalid_message;herdr 沒有這個方法回 herdr_capability_missing,pane 不存在等其他失敗回 herdr_error(herdr_code 帶 herdr 的碼,例如 pane_not_found),連不上 herdr 回 herdr_unavailable。
@@ -5370,6 +5621,9 @@ pub struct HostServiceStatusResult {
     /// 0.56.0 起：這台主機現在有沒有 working 的 Agent(herdr 與其他 Agent 來源都算),app 送 host_service.update 前用來提醒使用者;herdr 連不上時不算它,其他來源讀不到時為 true。舊版主機服務沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_working: Option<bool>,
+    /// 從 app 或背景自動更新啟動的更新還在進行。變成 false 時 last_update 已經是這次的結果。主機上手動執行的 update 不算。舊版主機服務沒有這欄,不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updating: Option<bool>,
 }
 
 /// 上一次檢查或更新的時間與結果(update.json)。
@@ -5563,7 +5817,7 @@ pub struct DeviceApprovalClosed {
     pub outcome: DeviceApprovalStatus,
 }
 
-/// 核准或拒絕一筆待核准的新裝置(0.58.0 起,#205)。寫入類:唯讀裝置回 read_only_device(也記稽核 write)。核准(approve 為 true)必須帶 verification_code:使用者在核准裝置上輸入的、新裝置畫面顯示的 6 位數(主機服務不把驗證碼送給核准裝置)，主機以定時比對核對，不符回 device_approval_code_mismatch、不核准、請求仍在等;同一筆累計猜錯 5 次，這筆作廢(視同被拒絕:推 device_approval.closed outcome denied、新裝置查到 denied、記稽核 code_attempts_exceeded)，之後再答回 device_approval_closed;拒絕不需要驗證碼。approval_id 不認得、已結束或已作廢回 device_approval_closed。核准／拒絕立即生效，並記稽核紀錄 device_approval(誰核准的、結果)。
+/// 核准或拒絕一筆待核准的新裝置(0.58.0 起,#205)。寫入類:唯讀裝置回 read_only_device(也記稽核 write)。核准(approve 為 true)必須帶 verification_code:使用者在核准裝置上輸入的、新裝置畫面顯示的 6 位數(主機服務不把驗證碼送給核准裝置)，主機以定時比對核對，不符回 device_approval_code_mismatch、不核准、請求仍在等;同一筆累計猜錯 5 次，這筆作廢(視同被拒絕:推 device_approval.closed outcome denied、新裝置查到 denied、記稽核 code_attempts_exceeded;這一次就回 device_approval_closed 並帶 code_attempts_exceeded)，之後再答回 device_approval_closed;拒絕不需要驗證碼。approval_id 不認得、已結束或已作廢回 device_approval_closed。核准／拒絕立即生效，並記稽核紀錄 device_approval(誰核准的、結果)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceApprovalAnswer {
     pub request_id: String,
@@ -5626,7 +5880,7 @@ pub enum HerdrSetupPhase {
     Unrecognized,
 }
 
-/// 查這台主機每個 ADE(herdr 與其他 Agent 來源的工具)的狀態與版本(唯讀,唯讀裝置也可用;welcome.features 有 ade_status 才能用;raychiutw/purrdr.host#509)。每次都重新看,裝好、移除、配對或中斷之後再查就是新的。
+/// 查這台主機每個 ADE(herdr 與其他 Agent 來源的工具)的狀態、版本、能新增什麼與怎麼安裝(唯讀,唯讀裝置也可用;welcome.features 有 ade_status 才能用;creates、cannot_create 與 setup 要另有 ade_creates;raychiutw/purrdr.host#509)。每次都重新看,裝好、移除、配對或中斷之後再查就是新的。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdeStatus {
     pub request_id: String,
@@ -5650,6 +5904,383 @@ pub struct Ade {
     /// available 時是正在執行的版本(herdr 是它的伺服器),否則是已安裝的版本(herdr 是 herdr CLI)。不知道就省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// 現在能在這個 ADE 新增的種類,照建議的顯示順序;只在 state 是 available 時帶,空的是都不能新增。app 略過不認得的種類。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creates: Option<Vec<AdeCreatableKind>>,
+    /// 這個 ADE 有、但現在不能新增的種類與原因;沒有就省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannot_create: Option<Vec<AdeCannotCreate>>,
+    /// 怎麼讓這個 ADE 可以用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<AdeSetup>,
+}
+
+/// 能新增的種類:chat(在資料夾或 workspace 開新的聊天)、project(在專案開新的 Agent 對話,也可以加入專案)、bot(固定的助手)、bot_group(多個 bot 的群組)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AdeCreatableKind {
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "project")]
+    Project,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "bot_group")]
+    BotGroup,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 一個現在不能新增的種類。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdeCannotCreate {
+    pub kind: AdeCreatableKind,
+    pub reason: AdeCannotCreateReason,
+}
+
+/// 不能新增的原因:turned_off(使用者在那個 ADE 關閉了這項功能)、outdated(那個 ADE 的版本太舊)、unknown(這次問不到,可以再查一次)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AdeCannotCreateReason {
+    #[serde(rename = "turned_off")]
+    TurnedOff,
+    #[serde(rename = "outdated")]
+    Outdated,
+    #[serde(rename = "unknown")]
+    Unknown,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 怎麼讓一個 ADE 可以用:not_needed(已經可以用)、by_purrdr(用 herdr.setup 由主機服務安裝並啟動)、manual(使用者自己在主機上安裝、啟動或配對;state 是 unknown 時也是這個)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AdeSetup {
+    #[serde(rename = "not_needed")]
+    NotNeeded,
+    #[serde(rename = "by_purrdr")]
+    ByPurrdr,
+    #[serde(rename = "manual")]
+    Manual,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 列出一個 Agent 來源的專案與工作區(唯讀,唯讀裝置也可用;welcome.features 有 agent_source_create 才能用)。只列在這台主機上的。來源不能用時回 agent_source_unavailable,來源沒有專案時回 agent_action_unsupported。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceProjects {
+    pub request_id: String,
+    /// 來源識別碼,與 ade.status 的 Ade.id 相同。
+    pub source: String,
+}
+
+/// 照來源的順序。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceProjectsResult {
+    pub request_id: String,
+    pub projects: Vec<AgentSourceProject>,
+}
+
+/// 一個專案。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceProject {
+    pub id: String,
+    /// 給人看的名稱。
+    pub name: String,
+    /// 主機上的資料夾。
+    pub path: String,
+    /// 可以在這個專案建立新的工作區(agent_source.create 的 new_workspace_name)。
+    pub can_add_workspace: bool,
+    /// 現有的工作區;封存的不列。
+    pub workspaces: Vec<AgentSourceWorkspace>,
+}
+
+/// 專案的一個工作區。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceWorkspace {
+    pub id: String,
+    /// 給人看的名稱。
+    pub name: String,
+    /// 主機上的資料夾。
+    pub path: String,
+    /// Git 分支;不是 Git 專案時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+/// 問新增一個種類時可以選什麼(唯讀,唯讀裝置也可用)。kind 是 project 或 bot 時回 Agent;帶 agent 時另外回那個 Agent 的模型、推理強度與權限模式,第一次問可能要等來源列出模型。kind 是 bot_group 時回可以加入的 Bot。每次都重新問。錯誤同 agent_source.projects;這個種類不能新增時也是 agent_action_unsupported。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceCreateOptions {
+    pub request_id: String,
+    /// 來源識別碼,與 ade.status 的 Ade.id 相同。
+    pub source: String,
+    pub kind: AdeCreatableKind,
+    /// agents[].agent 其中一個。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 要在哪個現有的工作區開;模型清單可能因工作區而不同。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+}
+
+/// 沒有問到或和這個種類無關的欄位省略。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceCreateOptionsResult {
+    pub request_id: String,
+    /// 可以用的 Agent;沒有安裝的不列。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<AgentSourceAgent>>,
+    /// 來源建議的 Agent(agents[].agent);不知道就省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<String>,
+    /// 請求帶的 agent 的選項。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<AgentSourceAgentChoices>,
+    /// 可以加入群組的 Bot。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bots: Option<Vec<AgentSourceBot>>,
+}
+
+/// 一種可以用的 Agent。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceAgent {
+    /// 來源的 Agent 名稱,原樣放進 agent_source.create。
+    pub agent: String,
+    /// 可以怎麼打開;Bot 一律是聊天。
+    pub opens: Vec<AgentSourceOpening>,
+}
+
+/// chat(聊天畫面)、terminal(命令列)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentSourceOpening {
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "terminal")]
+    Terminal,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 一種 Agent 的選項。都不選就是來源的預設。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceAgentChoices {
+    /// 可以選的模型;省略是來源這次不知道,可以再問一次。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<AgentSourceModel>>,
+    /// 可以選的權限模式,名稱與 agent.controls 的 permission_mode_options 相同;沒有這項設定是空的。這台主機關掉 bypassPermissions 時不列它。
+    pub permission_modes: Vec<String>,
+}
+
+/// 一個可以選的模型。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceModel {
+    /// 原樣放進 agent_source.create。
+    pub value: String,
+    /// 給人看的名稱。
+    pub display: String,
+    /// 不選模型時會用這個。
+    pub is_default: bool,
+    /// 不選推理強度時會用的;不知道就省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    /// 可以選的推理強度,由低到高;沒有可選的是空的。只有聊天畫面能選的在 chat_effort_options。
+    pub effort_options: Vec<String>,
+    /// 聊天畫面與 Bot 另外可以選的推理強度,命令列不行;沒有就省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_effort_options: Option<Vec<String>>,
+    /// 這個模型不能用的權限模式(choices.permission_modes 裡的);沒有就省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_permission_modes: Option<Vec<String>>,
+}
+
+/// 一個現有的 Bot。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceBot {
+    pub id: String,
+    pub name: String,
+    /// 不知道就省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+/// 把主機上的一個資料夾加入成來源的專案。只能是允許的根目錄(files.roots)裡的現有資料夾;要新的資料夾先用 files.mkdir 建立。已經是專案時回原本的那個,所以可以安全重送。標 x-write,唯讀裝置被拒。錯誤同 agent_source.projects。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceAddProject {
+    pub request_id: String,
+    /// 來源識別碼,與 ade.status 的 Ade.id 相同。
+    pub source: String,
+    /// 主機上資料夾的絕對路徑。
+    pub path: String,
+}
+
+/// 加入專案的結果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceAddProjectResult {
+    pub request_id: String,
+    pub outcome: AgentSourceCreateOutcome,
+    /// outcome 是 refused 時才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AgentSourceCreateReason>,
+    /// outcome 是 created 時才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+/// 在來源新增一個專案對話、Bot 或 Bot 群組。project、bot、bot_group 只能帶一個,種類要在 ade.status 的 creates 裡。標 x-write,唯讀裝置被拒。可能要一兩分鐘(建立工作區、啟動 Agent)。idempotency_key 由 app 產生,一次新增一個:規則同 agent.prompt:先回 request.accepted,同一個識別碼與相同的內容重送時主機不會再建立一份,回第一次的結果(unconfirmed 也是)。使用者看過結果、決定再試一次時才換新的識別碼。錯誤同 agent_source.projects;識別碼不合格、帶的種類不是剛好一個時是 invalid_message。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceCreate {
+    pub request_id: String,
+    /// 來源識別碼,與 ade.status 的 Ade.id 相同。
+    pub source: String,
+    /// 1 到 128 字元。
+    pub idempotency_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<AgentSourceNewChat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<AgentSourceNewBot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_group: Option<AgentSourceNewBotGroup>,
+}
+
+/// 在專案開一段新的 Agent 對話。workspace_id 與 new_workspace_name 剛好帶一個。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceNewChat {
+    pub project_id: String,
+    /// 在現有的工作區開。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// 先建立一個這個名稱的工作區,再在裡面開。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_workspace_name: Option<String>,
+    /// create_options 的 agents[].agent。
+    pub agent: String,
+    pub opening: AgentSourceOpening,
+    /// models[].value;省略用來源的預設。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// effort_options 其中一個;省略用來源的預設。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// 啟動後送出的第一則訊息;省略就不送。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<String>,
+}
+
+/// 新增一個 Bot 並開一段聊天。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceNewBot {
+    /// 1 到 64 個字元,不能有控制字元,不能和現有的 Bot 同名(不分大小寫)。
+    pub name: String,
+    /// 在哪個專案工作;省略就在 Bot 自己的資料夾。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// create_options 的 agents[].agent。
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// choices.permission_modes 其中一個。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+}
+
+/// 新增一個 Bot 群組。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceNewBotGroup {
+    /// 規則同 Bot 的名字;群組可以同名。
+    pub name: String,
+    /// 1 到 32 個 create_options 的 bots[].id,不能重複。
+    pub bot_ids: Vec<String>,
+}
+
+/// 新增的結果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSourceCreateResult {
+    pub request_id: String,
+    pub outcome: AgentSourceCreateOutcome,
+    /// outcome 是 refused 或 workspace_only 時才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AgentSourceCreateReason>,
+    /// 新的對話,就是 agents.list 裡其他來源的 pane_id;群組是可以在群組發言的其中一個成員的對話。outcome 是 created 時才有;建立好了但對話還沒出現在清單上時省略,等 agents.list 更新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// 為 true 時 Bot 建立好了，但它的聊天沒有打開，conversation 不會出現，不用等;在來源裡打開這個 Bot 就有。其他情況省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_not_opened: Option<bool>,
+    /// 專案對話所在的工作區;outcome 是 workspace_only 時是已經建好的那個,重試時改帶 workspace_id,不要再建立一次。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// 請求有帶 first_message 而且 outcome 是 created 時才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<AgentSourceFirstMessage>,
+}
+
+/// created(建立好了)、workspace_only(新的工作區建好了,但 Agent 沒有啟動)、refused(什麼都沒建立)、unconfirmed(送出了但不知道結果,不要自動用新的識別碼重試)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentSourceCreateOutcome {
+    #[serde(rename = "created")]
+    Created,
+    #[serde(rename = "workspace_only")]
+    WorkspaceOnly,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// name_taken(已經有同名的 Bot)、invalid_name(名稱不合規則)、turned_off(使用者在來源關閉了這項功能)、agent_not_installed(Agent 沒有安裝或現在不能用)、chat_unavailable(這個 Agent 不能用聊天畫面打開)、option_unavailable(沒有這個模型、推理強度或權限模式)、project_not_found、workspace_not_found、bot_not_found(已經不在了)、workspace_name_taken(已經有同名的工作區或分支)、folder_not_allowed(資料夾不在允許的範圍)、folder_not_found(資料夾不存在)、setup_choice_required(專案設定成每次都問要不要執行 setup,要到那個工具新增工作區)、refused(來源拒絕,沒有更多說明)。app 遇到未知的值當成 refused。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentSourceCreateReason {
+    #[serde(rename = "name_taken")]
+    NameTaken,
+    #[serde(rename = "invalid_name")]
+    InvalidName,
+    #[serde(rename = "turned_off")]
+    TurnedOff,
+    #[serde(rename = "agent_not_installed")]
+    AgentNotInstalled,
+    #[serde(rename = "chat_unavailable")]
+    ChatUnavailable,
+    #[serde(rename = "option_unavailable")]
+    OptionUnavailable,
+    #[serde(rename = "project_not_found")]
+    ProjectNotFound,
+    #[serde(rename = "workspace_not_found")]
+    WorkspaceNotFound,
+    #[serde(rename = "bot_not_found")]
+    BotNotFound,
+    #[serde(rename = "workspace_name_taken")]
+    WorkspaceNameTaken,
+    #[serde(rename = "folder_not_allowed")]
+    FolderNotAllowed,
+    #[serde(rename = "folder_not_found")]
+    FolderNotFound,
+    #[serde(rename = "setup_choice_required")]
+    SetupChoiceRequired,
+    #[serde(rename = "refused")]
+    Refused,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 第一則訊息:delivered(Agent 收到了)、not_delivered(沒有送到,app 可以放回輸入框)、unknown(不知道有沒有送到,不要自動重送)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentSourceFirstMessage {
+    #[serde(rename = "delivered")]
+    Delivered,
+    #[serde(rename = "not_delivered")]
+    NotDelivered,
+    #[serde(rename = "unknown")]
+    Unknown,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// available(已配對而且可用);not_running(已配對但沒有啟動;herdr 不需要配對連結,有安裝而沒有啟動也是這個);reconnect_required(配對失效);unsupported_version(版本不支援);not_paired(有安裝,還沒配對);not_installed(確定沒有安裝;只有 herdr 桌面版、沒有 herdr CLI 也算);unknown(判斷不出來,不可當成沒安裝)。
@@ -5736,6 +6367,157 @@ pub struct HerdrSetupStatusResult {
     pub detail: Option<String>,
 }
 
+/// herdr 怎麼更新:by_purrdr(用 herdr.update 由主機服務執行 herdr 自己的更新;不會結束正在執行的 Agent 與終端機,它們留在舊版的 herdr 裡,herdr 重新啟動後才全部換成新版);homebrew、mise、nix(由套件管理工具安裝,主機服務不代為更新,也不更換安裝方式);needs_permission(主機服務寫不進安裝位置,要以管理員身分更新);sessions_must_stop(新版接不上正在執行的 herdr,要結束它、重新啟動才能用,裡面的 Agent 與終端機會一起結束,所以主機服務不代做);not_installed;unknown(判斷不出來)。homebrew、mise、nix、needs_permission 與 sessions_must_stop 有 command。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HerdrUpdateMethod {
+    #[serde(rename = "by_purrdr")]
+    ByPurrdr,
+    #[serde(rename = "homebrew")]
+    Homebrew,
+    #[serde(rename = "mise")]
+    Mise,
+    #[serde(rename = "nix")]
+    Nix,
+    #[serde(rename = "needs_permission")]
+    NeedsPermission,
+    #[serde(rename = "sessions_must_stop")]
+    SessionsMustStop,
+    #[serde(rename = "not_installed")]
+    NotInstalled,
+    #[serde(rename = "unknown")]
+    Unknown,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// herdr.update 的進度:idle(主機服務啟動後還沒做過)、updating、done、failed。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HerdrUpdatePhase {
+    #[serde(rename = "idle")]
+    Idle,
+    #[serde(rename = "updating")]
+    Updating,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// herdr.update 失敗的原因:network(查不到或下載不到新版本)、verification(下載不完整或校驗不符)、permission(寫不進安裝位置)、package_manager(由套件管理工具安裝)、sessions_must_stop(新版接不上正在執行的 herdr,要結束它、重新啟動才能用;還沒有更新)、not_installed、timeout(超過期限)、other。失敗時原本的 herdr 還在。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HerdrUpdateFailure {
+    #[serde(rename = "network")]
+    Network,
+    #[serde(rename = "verification")]
+    Verification,
+    #[serde(rename = "permission")]
+    Permission,
+    #[serde(rename = "package_manager")]
+    PackageManager,
+    #[serde(rename = "sessions_must_stop")]
+    SessionsMustStop,
+    #[serde(rename = "not_installed")]
+    NotInstalled,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "other")]
+    Other,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 查 herdr 的版本、有沒有新版與怎麼更新(welcome.features 有 herdr_update 才能用;唯讀,唯讀裝置也可用)。每次都向官方的版本清單查。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrUpdateCheck {
+    pub request_id: String,
+}
+
+/// 執行 herdr 自己的更新(寫入類,唯讀裝置被拒;welcome.features 有 herdr_update 才能用;不收任何參數)。只在 herdr.update.check 的 method 是 by_purrdr 時做得到,其他的回 failed。不會結束正在執行的 Agent 與終端機。同一時間只跑一個(和 herdr.setup 一起算),重複要求接到同一個進度;工作在背景繼續(app 斷線也一樣),之後用 herdr.update.status 查。失敗後幾秒內重複要求回同一個結果,不重跑。還沒執行就知道做不到的(沒有安裝、套件管理工具、寫不進去、正在安裝或更新)只在這次的回應裡說,herdr.update.status 不變。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrUpdate {
+    pub request_id: String,
+}
+
+/// 查 herdr.update 的進度與結果(welcome.features 有 herdr_update 才能用;唯讀,唯讀裝置也可用)。主機服務重新啟動後是 idle,有沒有更新成功以 herdr.update.check 的 installed_version 判斷。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrUpdateStatus {
+    pub request_id: String,
+}
+
+/// herdr 的版本與怎麼更新。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrUpdateCheckResult {
+    pub request_id: String,
+    /// 執行檔的版本;讀不到時沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    /// 正在執行的 herdr 的版本;沒有在執行或沒有回應時沒有。比 installed_version 舊時,重新啟動 herdr 才會全部換成新版。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_version: Option<String>,
+    /// 最新的正式版;由 Homebrew 安裝時是 Homebrew 上的。取不到時沒有這欄,改帶 latest_error。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+    /// 取不到最新版本的原因(給開發者看)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_error: Option<String>,
+    /// 最新的比執行檔新。不知道時沒有這欄(取不到最新版本、讀不到執行檔的版本,或裝的是 herdr 的 preview 版),不可當成已是最新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<bool>,
+    pub method: HerdrUpdateMethod,
+    /// 使用者自己在主機的終端機更新的指令(可拷貝)。by_purrdr、not_installed 與 unknown 沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// herdr.update 受理時的進度。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrUpdateResult {
+    pub request_id: String,
+    pub phase: HerdrUpdatePhase,
+    /// 更新前執行檔的版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_version: Option<String>,
+    /// phase 是 done 時執行檔的版本;和 from_version 相同是原本就是最新的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<String>,
+    /// phase 是 failed 時的原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<HerdrUpdateFailure>,
+    /// phase 是 failed 時 herdr 的輸出(只留結尾、去掉控制字元、家目錄寫成 ~),給「詳細資訊」用,不保證格式;唯讀裝置不給。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// phase 是 failed 時,使用者自己在主機的終端機更新的指令(可拷貝);沒有這種指令時沒有這欄,唯讀裝置不給。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// herdr.update 目前的進度。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrUpdateStatusResult {
+    pub request_id: String,
+    pub phase: HerdrUpdatePhase,
+    /// 更新前執行檔的版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_version: Option<String>,
+    /// phase 是 done 時執行檔的版本;和 from_version 相同是原本就是最新的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<String>,
+    /// phase 是 failed 時的原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<HerdrUpdateFailure>,
+    /// phase 是 failed 時 herdr 的輸出(只留結尾、去掉控制字元、家目錄寫成 ~),給「詳細資訊」用,不保證格式;唯讀裝置不給。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// phase 是 failed 時,使用者自己在主機的終端機更新的指令(可拷貝);沒有這種指令時沒有這欄,唯讀裝置不給。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
 /// 請求失敗(WSS 訊息，也是配對與撤銷 HTTPS 請求失敗時的本文)。訊息本身無法解析時沒有 request_id。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErrorMessage {
@@ -5747,15 +6529,21 @@ pub struct ErrorMessage {
     /// code 是 herdr_error 時，herdr 原本的錯誤碼。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_code: Option<String>,
-    /// code 是 herdr_unavailable 且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。
+    /// code 是 herdr_unavailable 或 may_have_reached_herdr 是 false,且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_state: Option<HerdrReadiness>,
+    /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼拒絕了這個改變(herdr_code),或與 herdr 無關的錯誤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_have_reached_herdr: Option<bool>,
+    /// code 是 device_approval_closed 時,true 是這次的驗證碼不對而且錯滿 5 次,這筆因此作廢。省略是別的原因已經結束,或主機較舊而沒有說。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_attempts_exceeded: Option<bool>,
     /// code 是 protocol_version_unsupported 時，主機服務支援的協定版本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supported_protocol_versions: Option<Vec<i64>>,
 }
 
-/// 錯誤種類。files_* 是主機檔案管理(files.*,#295、ADR-0031;welcome.features 有 file_management 才可用)的穩定錯誤碼，唯讀裝置的寫入類訊息仍回 read_only_device:files_out_of_scope:路徑(解析 .. 與 symlink／junction 後)不在任何允許的根目錄內，或要刪除／搬走根目錄本身;files_not_found:不存在，或在排除清單(對外刻意同碼，不洩漏排除項目存在);files_already_exists:rename、mkdir、move、copy、新增文字檔的目的地已有同名項目;files_version_mismatch:files.download 的 version 已不是檔案目前的版本(檔案在下載中途被改);files_too_large:超過 limits 的單檔或文字檔上限;files_not_utf8:files.text.read 的檔案不是合法 UTF-8;files_permission_denied:作業系統拒絕(沒有權限);files_not_file:要檔案但路徑是資料夾;files_not_directory:要資料夾但路徑不是;files_unsupported:保留碼，主機服務目前不會回(files.* 全部可用，沒有關閉 files 功能的情境;沒有 file_management 旗標的主機服務根本不認得 files.*)。批次項目(FilesItemResult)的 error_code 也用這些碼。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl),或 conversation 不是這條連線目前看得到的對話;agent_source_unavailable:這個 Agent 來源現在不能用(沒有啟動、要重新連接、版本不支援或沒有回應),什麼都沒做(#446、#447);agent_action_unsupported:這段對話的 capabilities 沒有這個動作,或這種訊息只適用 herdr 的 Pane(#447),什麼都沒做;agent_action_refused:Agent 來源拒絕了這個動作(#447),什麼都沒做,message 是原因;agent_request_changed:請求已換成新的版本(#447),這次的回答沒有生效,新的會以 agent_request.opened 送來;transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、agent_source_unavailable、agent_action_*、agent_request_changed、you_should_know_*、agent_integration_*、codex_pane_title_*、files_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。value_not_offered(#413):agent.start 的 model 或 effort 不在主機自己的 agent.launch_options 清單內,不啟動;launch_options_unsupported(#413):這個 Agent 取不到清單,或續接時帶的欄位實測不生效(agent.launch_options 的 resume),不啟動。
+/// 錯誤種類。files_* 是主機檔案管理(files.*,#295、ADR-0031;welcome.features 有 file_management 才可用)的穩定錯誤碼，唯讀裝置的寫入類訊息仍回 read_only_device:files_out_of_scope:路徑(解析 .. 與 symlink／junction 後)不在任何允許的根目錄內，或要刪除／搬走根目錄本身;files_not_found:不存在，或在排除清單(對外刻意同碼，不洩漏排除項目存在);files_already_exists:rename、mkdir、move、copy、新增文字檔的目的地已有同名項目;files_version_mismatch:files.download 的 version 已不是檔案目前的版本(檔案在下載中途被改);files_too_large:超過 limits 的單檔或文字檔上限;files_not_utf8:files.text.read 的檔案不是合法 UTF-8;files_permission_denied:作業系統拒絕(沒有權限);files_not_file:要檔案但路徑是資料夾;files_not_directory:要資料夾但路徑不是;files_kind_mismatch:要取代的同名項目一個是檔案、一個是資料夾;files_protected:要被取代的資料夾裡有受保護的項目(這兩個只有帶 on_conflict 或 folder.replace.* 才會出現);files_disk_full:主機的磁碟滿了或帳號的配額用完，這一項沒有做;files_in_use:主機上有別的程式正在用，這一項沒有做(這兩個 folder.upload.* 也會回;較舊的主機服務回 internal_error);files_unsupported:保留碼，主機服務目前不會回(files.* 全部可用，沒有關閉 files 功能的情境;沒有 file_management 旗標的主機服務根本不認得 files.*)。批次項目(FilesItemResult)的 error_code 也用這些碼。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl),或 conversation 不是這條連線目前看得到的對話;agent_source_unavailable:這個 Agent 來源現在不能用(沒有啟動、要重新連接、版本不支援或沒有回應),什麼都沒做(#446、#447);agent_action_unsupported:這段對話的 capabilities 沒有這個動作,或這種訊息只適用 herdr 的 Pane(#447),什麼都沒做;agent_action_refused:Agent 來源拒絕了這個動作(#447),什麼都沒做,message 是原因;agent_request_changed:請求已換成新的版本(#447),這次的回答沒有生效,新的會以 agent_request.opened 送來;transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、agent_source_unavailable、agent_action_*、agent_request_changed、you_should_know_*、agent_integration_*、codex_pane_title_*、files_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。value_not_offered(#413):agent.start 的 model 或 effort 不在主機自己的 agent.launch_options 清單內,不啟動;launch_options_unsupported(#413):這個 Agent 取不到清單,或續接時帶的欄位實測不生效(agent.launch_options 的 resume),不啟動。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     #[serde(rename = "invalid_message")]
@@ -5866,6 +6654,14 @@ pub enum ErrorCode {
     FilesNotFile,
     #[serde(rename = "files_not_directory")]
     FilesNotDirectory,
+    #[serde(rename = "files_kind_mismatch")]
+    FilesKindMismatch,
+    #[serde(rename = "files_protected")]
+    FilesProtected,
+    #[serde(rename = "files_disk_full")]
+    FilesDiskFull,
+    #[serde(rename = "files_in_use")]
+    FilesInUse,
     #[serde(rename = "files_unsupported")]
     FilesUnsupported,
     #[serde(rename = "queue_full")]

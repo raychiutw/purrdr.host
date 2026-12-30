@@ -54,6 +54,15 @@ pub(crate) enum Target {
     Typed(String),
 }
 
+/// 直接配對怎麼結束。
+pub(crate) enum Direct {
+    Approved(Credentials),
+    /// 位址都不通而呼叫端同意改用中繼。
+    UseRelay,
+    /// 取消了,主機上沒有留下這台裝置。
+    Withdrawn,
+}
+
 /// 一次直接配對。
 pub(crate) struct Attempt<'a> {
     pub(crate) connector: Arc<dyn Connector>,
@@ -65,19 +74,20 @@ pub(crate) struct Attempt<'a> {
 }
 
 impl Attempt<'_> {
-    /// 配對成功回憑證;位址都不通而呼叫端同意改用中繼就回 `None`。取消時等主機作廢才結束。
-    pub(crate) async fn run(mut self, target: Target, cancelled: &mut oneshot::Receiver<()>) -> Result<Option<Credentials>, Error> {
+    /// 取消時等主機作廢才結束;主機沒有作廢就是失敗。
+    pub(crate) async fn run(mut self, target: Target, cancelled: &mut oneshot::Receiver<()>) -> Result<Direct, Error> {
         let ended = tokio::select! {
             ended = self.pair_with(target) => Some(ended),
             Ok(()) = cancelled => None,
         };
         if let Some(ended) = ended {
-            return ended;
+            return Ok(ended?.map_or(Direct::UseRelay, Direct::Approved));
         }
-        if let Some(issued) = &mut self.issued {
-            issued.give_back().await;
-        }
-        Err(Error::ConnectionFailed)
+        let is_withdrawn = match &mut self.issued {
+            Some(issued) => issued.give_back().await,
+            None => true,
+        };
+        if is_withdrawn { Ok(Direct::Withdrawn) } else { Err(Error::ConnectionFailed) }
     }
 
     async fn pair_with(&mut self, target: Target) -> Result<Option<Credentials>, Error> {
@@ -151,8 +161,8 @@ impl Attempt<'_> {
         let device_token = issued.device_token.clone();
         self.issued = Some(issued);
         let decided = self.decided(&server, &device_token, &device_nonce, verification_code).await;
-        if let (Some(issued), Ok(()) | Err(Error::Denied | Error::LinkExpired | Error::DeviceRevoked)) = (&mut self.issued, &decided) {
-            issued.settled = true;
+        if let Some(issued) = &mut self.issued {
+            issued.settled = decided.as_ref().err().is_none_or(Error::settles_pairing);
         }
         decided.map(|()| Credentials::direct(Place::Https(server), device_token))
     }
@@ -356,9 +366,11 @@ pub(crate) struct Issued {
 }
 
 impl Issued {
-    async fn give_back(&mut self) {
-        discard(self.connector.clone(), self.server.clone(), self.device_token.clone()).await;
+    /// 主機作廢了沒有。
+    async fn give_back(&mut self) -> bool {
+        let discarded = discard(self.connector.clone(), self.server.clone(), self.device_token.clone()).await;
         self.settled = true;
+        discarded
     }
 }
 
@@ -371,17 +383,18 @@ impl Drop for Issued {
     }
 }
 
-/// 請主機作廢這個權杖,剛好已經核准的也會撤銷;主機忙或連不上再試一次。
-async fn discard(connector: Arc<dyn Connector>, server: LinkAddress, device_token: String) {
+/// 請主機作廢這個權杖,剛好已經核准的也會撤銷;主機忙或連不上再試一次。回主機上是否確定沒有它了。
+async fn discard(connector: Arc<dyn Connector>, server: LinkAddress, device_token: String) -> bool {
     for again in [true, false] {
         let asking = connector.https(server.clone(), post(REVOKE_PATH, Some(&device_token), None));
         match timeout(DISCARD_TIMEOUT, asking).await {
-            Ok(Ok(answer)) if answer.status < 500 => return,
-            Ok(Err(HttpsFailure::Changed | HttpsFailure::Untrusted(_))) => return,
+            Ok(Ok(answer)) if answer.status < 500 => return matches!(answer.status, 200..300 | 401),
+            Ok(Err(HttpsFailure::Changed | HttpsFailure::Untrusted(_))) => return false,
             _ if again => sleep(DISCARD_RETRY).await,
             _ => {}
         }
     }
+    false
 }
 
 #[cfg(test)]
@@ -394,7 +407,8 @@ mod tests {
 
     use super::*;
     use crate::connector::{BoxFuture, Dial, DialError, Wire};
-    use crate::pairing::Pairing;
+    use crate::deadline::Deadline;
+    use crate::pairing::{Cancelled, Pairing};
     use crate::{Client, ConnectionMethod};
 
     const CODE: &str = "K7QM-2XPA";
@@ -434,7 +448,7 @@ mod tests {
             })
         }
 
-        fn open(&self, place: Place, _: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+        fn open(&self, place: Place, _: String, _: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
             self.opened.lock().unwrap().push(place);
             Box::pin(async { Err(Error::DeviceRevoked) })
         }
@@ -642,7 +656,7 @@ mod tests {
         let (host_side, client) = host(|_, _| UNREACHABLE);
         let mut declined = client.pair(&link(&both, true), "Laptop").unwrap();
         assert!(matches!(next(&mut declined).await, Ok(Stage::RelayOffered { .. })));
-        assert!(declined.cancel().await.is_none());
+        assert!(matches!(declined.cancel().await, Cancelled::Withdrawn));
         assert_eq!(*host_side.relay_dials.lock().unwrap(), 0);
 
         let mut without_relay = client.pair(&link(&both, false), "Laptop").unwrap();
@@ -855,7 +869,7 @@ mod tests {
         let (host, client) = waiting();
         let mut pairing = client.pair(&home(), "Laptop").unwrap();
         assert!(matches!(next(&mut pairing).await, Ok(Stage::WaitingForApproval { .. })));
-        assert!(pairing.cancel().await.is_none());
+        assert!(matches!(pairing.cancel().await, Cancelled::Withdrawn));
         assert_eq!(host.times("/v1/revoke"), 1, "取消結束時已經作廢");
         let (server, request) = host.asked.lock().unwrap().last().cloned().unwrap();
         assert_eq!((server, request.device_token.as_deref()), (at(HOME, Some(KEY)), Some(TOKEN)));
@@ -911,7 +925,7 @@ mod tests {
         });
         let mut pairing = client.pair(&home(), "Laptop").unwrap();
         assert!(matches!(next(&mut pairing).await, Ok(Stage::WaitingForApproval { .. })));
-        assert!(pairing.cancel().await.is_none());
+        assert!(matches!(pairing.cancel().await, Cancelled::Withdrawn));
         assert_eq!(host.times("/v1/revoke"), 2);
 
         let (_host, client) = super::tests::host(|_, request| match request.path {
@@ -922,8 +936,22 @@ mod tests {
         let mut pairing = client.pair(&home(), "Laptop").unwrap();
         assert!(matches!(next(&mut pairing).await, Ok(Stage::WaitingForApproval { .. })));
         let started = Instant::now();
-        assert!(pairing.cancel().await.is_none());
+        assert!(matches!(pairing.cancel().await, Cancelled::MayRemain), "主機一直沒有回答");
         assert!(started.elapsed() <= Duration::from_secs(10), "{:?}", started.elapsed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_host_that_took_the_token_back_leaves_nothing_behind() {
+        for (status, gone) in [(204, true), (401, true), (404, false), (429, false)] {
+            let (_host, client) = host(move |_, request| match request.path {
+                "/v1/pair/status" => answer(200, json!({"status": "pending"})),
+                "/v1/revoke" => answer(status, Value::Null),
+                _ => usual(request),
+            });
+            let mut pairing = client.pair(&home(), "Laptop").unwrap();
+            assert!(matches!(next(&mut pairing).await, Ok(Stage::WaitingForApproval { .. })));
+            assert_eq!(matches!(pairing.cancel().await, Cancelled::Withdrawn), gone, "{status}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

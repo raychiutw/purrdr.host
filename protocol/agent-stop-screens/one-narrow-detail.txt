@@ -1,0 +1,20 @@
+  the foreground and then replies "done". I'll get a
+  notification as each one finishes.
+
+✻ Waiting for 9 background agents to finish
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Item 4 of the long checklist
+  general-purpose · 28s · 23.6k tokens · 1 tool · Haiku
+  5.5
+
+  Progress
+  › Bash(sleep 600)
+
+  Prompt
+  Run the bash command `sleep 600` in the foreground with
+  a timeout of 600000 ms. Do not run it in the background.
+  When it finishes, reply with the single word: done
+
+  ← to go back · x to stop · f to foreground · enter/space
+  to close · ctrl+x ctrl+k to stop all agents · esc to
+  close

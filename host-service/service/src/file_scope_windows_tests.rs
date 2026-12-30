@@ -97,3 +97,23 @@ fn an_8_3_short_name_cannot_reach_outside_the_root_and_resolves_to_the_long_name
     );
     assert_eq!(fixture.scope.resolve_existing(&format!("{short_outside}\\b.txt")), Err(ScopeError::OutOfScope));
 }
+
+#[test]
+fn an_excluded_item_is_found_out_by_its_8_3_short_name_too() {
+    let fixture = fixture();
+    let keys = fixture.home.join(".ssh");
+    let plain = fixture.home.join("Long Plain Folder");
+    let link = fixture.home.join("Long Link To Keys");
+    std::fs::create_dir(&keys).unwrap();
+    std::fs::create_dir(&plain).unwrap();
+    make_junction(&link, &keys);
+
+    for spelling in [short_name(&keys), format!("{}.", text(&keys))] {
+        assert!(Path::new(&spelling).exists(), "{spelling}");
+        assert_eq!(fixture.scope.resolve_entry(&spelling), Err(ScopeError::NotFound), "{spelling}");
+    }
+    for spelling in [short_name(&plain), format!("{}.", text(&plain))] {
+        assert_eq!(fixture.scope.resolve_entry(&spelling), Ok(plain.clone()), "{spelling}");
+    }
+    assert_eq!(fixture.scope.resolve_entry(&format!("{}.", text(&link))), Ok(link));
+}

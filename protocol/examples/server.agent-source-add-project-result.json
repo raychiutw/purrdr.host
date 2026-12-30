@@ -1,0 +1,6 @@
+{
+  "type": "agent_source.add_project.result",
+  "request_id": "a1",
+  "outcome": "created",
+  "project_id": "repo-2"
+}

@@ -1,0 +1,27 @@
+⏺ 3 background agents launched (↓ to manage)
+   ├ Review sign-in flow
+   ├ Check links
+   └ Collect every place in the project that mentions the old name
+
+⏺ OK
+
+✻ Waiting for 3 background agents to finish
+
+⏺ Agent "Review sign-in flow" is waiting on its own background work · 0s
+
+⏺ Agent "Collect every place in the project that mentions the old name"
+  is waiting on its own background work · 0s
+
+⏺ OK
+
+✻ Waiting for 1 background agent to finish
+
+────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on · 4 background tasks · ↓ to manage
+
+  ⏺ main
+  ◯ general-purpose  waiting on 1 shell · Review sign-in flow · sinc…
+  ◯ general-purpose  Check links                  10s · ↓ 23.5k tokens
+  ◯ general-purpose  waiting on 2 shells · Collect every place in th…

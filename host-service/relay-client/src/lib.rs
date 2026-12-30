@@ -1,43 +1,78 @@
 //! 連到主機的 client:以配對連結或自己輸入的位址與配對碼,直接以 HTTPS 或經中繼配對,或加入這台電腦、以 SSH 登入的電腦上的主機服務,再以拿到的憑證連線,看聊天與對話、送訊息、停止 Agent、回答核准與提問、使用終端機(ADR-0030、ADR-0032)。
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
+mod ades;
+mod agent_activation;
 mod agent_names;
+mod attachments;
 mod capability;
+mod changes;
 mod chats;
+mod cloudflare;
 mod connection;
 mod connector;
+mod controls;
 mod conversation;
 mod credentials;
+mod deadline;
+mod delegated;
+mod devices;
 mod direct;
 mod error;
+mod file_management;
+mod files;
 mod folders;
 mod grants;
 mod greeting;
 mod handshake;
+mod herdr_setup;
+mod herdr_update;
 mod host;
 mod host_program;
+mod host_service;
+mod host_setup;
 mod https;
 mod https_pairing;
 mod launch_options;
 mod layouts;
+mod local_files;
 mod message;
 mod new_chat;
+mod new_devices;
+mod notes;
+mod other_sources;
 mod pairing;
 mod previews;
+mod refresh;
+mod relay_service;
+mod relay_setup_code;
+mod relay_usage;
 mod requests;
 mod resume;
+mod screen;
 mod secure_wire;
 mod send;
 mod sessions;
+mod shells;
+mod slash_commands;
+mod source_creation;
 mod ssh;
 mod ssh_command;
 mod ssh_destination;
 mod ssh_host_key;
 mod status;
+mod status_bar;
 mod stop;
+mod suggestions;
 mod tabs;
+mod tailscale_sign_in;
 mod terminal;
+mod text_files;
 mod this_computer;
+mod tool_output;
+mod transfers;
+mod usage;
+mod workflows;
 mod workspaces;
 mod worktrees;
 
@@ -48,41 +83,86 @@ use purrdr_relay_wire::pairing_wire::parse_pair_link;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+pub use ades::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreate, CannotCreateReason, CreatableKind};
+pub use agent_activation::{ActivationItem, ActivationItemKind, ActivationItemState, ActivationProblem, AgentActivation};
+pub use attachments::Attachment;
 pub use capability::Capability;
+pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
+pub use cloudflare::{CLOUDFLARE_TOKEN_PAGE, Cloudflare, CloudflareAccount, CloudflareAccountId, CloudflareError, CloudflarePermission, CloudflareToken};
 pub use connection::Connection;
+pub use controls::{AgentControls, CurrentModel, ModelChoice, Setting, Switch, SwitchOutcome, SwitchReport};
 pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use credentials::{ConnectionMethod, Credentials};
+pub use delegated::{Delegated, DelegatedState, delegated};
+pub use devices::{DeviceTransport, LastConnected, PairedDevice};
 pub use error::Error;
+pub use file_management::{
+    AllowedRoot, AllowedRoots, FileCount, FileEntry, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName, SameNameOutcome,
+};
+pub use files::{FILE_LIMIT, HostFile};
 pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
-pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions};
+pub use herdr_setup::{HerdrSetup, HerdrSetupFailure, HerdrSetupPhase, HerdrState};
+pub use herdr_update::{HerdrByCommand, HerdrUpdateFailure, HerdrUpdateProgress, HerdrUpdateWay, HerdrVersions, NewestHerdr};
+pub use host_service::{HostServiceStatus, HostServiceUpdate, LastUpdate, StartedUpdate, UpdateChannel, UpdateProgress};
+pub use host_setup::{
+    HostChange, HostInstall, HostRemoval, HostServicePresence, HostServiceRelease, HostSetupError, InstallStage, InstalledHostService, RELEASES, SshHost,
+    SshLook,
+};
+pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
-pub use message::{FileAction, Message, Part, Role};
+pub use message::{AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, Message, OutputId, Part, Role, TaskId, WorkflowId};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
-pub use pairing::{Pairing, Stage};
+pub use new_devices::{NewDevice, NewDeviceAnswer, NewDeviceChange, NewDeviceEnd, NewDeviceId, NewDevices};
+pub use notes::{Note, NoteAction};
+pub use other_sources::{Ability, ChatSource, OtherChat, OtherChatUpdates, OtherChats, SourceId, SourceState};
+pub use pairing::{Cancelled, Pairing, Stage};
+pub use refresh::Refresher;
+pub use relay_service::{RelayDeploy, RelayDeployStep, RelayDeployed, RelayDeployment, RelayServiceChange, RelayServiceStatus, relay_service_version};
+pub use relay_setup_code::{RELAY_SETUP_COMMAND, RelaySetupCode};
+pub use relay_usage::{HostRelay, HostRelayState, RELAY_DAILY_MESSAGES, RelayUsage};
 pub use requests::{
-    AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question, QuestionOption,
-    QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
+    AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Completeness, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question,
+    QuestionOption, QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
 };
 pub use send::{Delivery, OutgoingMessage};
 pub use sessions::{PastSession, PastSessions, SessionId};
+pub use shells::{OpenedShell, Shell, ShellId};
+pub use slash_commands::{CommandSource, SlashCommand, SlashCommands};
+pub use source_creation::{
+    AgentChoices, AgentFor, BotChat, BotId, ChatOpening, ChatPlace, FirstMessage, NewBot, NewBotGroup, NewSourceChat, ProjectId, ProjectWorkspace,
+    ProjectWorkspaceId, SourceAgent, SourceAgents, SourceBot, SourceChatOutcome, SourceModel, SourceProject,
+};
 pub use ssh::{SshJoin, SshSettings};
 pub use ssh_destination::SshDestination;
 pub use ssh_host_key::SshHostKey;
 pub use status::{ConnectionStatus, ConnectionStatuses};
-pub use stop::{StopOutcome, StopReport};
-pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
+pub use status_bar::StatusBar;
+pub use stop::{BackgroundAgent, ForceStopOutcome, OtherStopOutcome, StopOneOutcome, StopOutcome, StopReport};
+pub use suggestions::{SuggestionChange, Suggestions};
+pub use tailscale_sign_in::{TailscaleSignIn, TailscaleSignIns};
+pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalOpening, TerminalSize};
+pub use text_files::{TEXT_LIMIT, TextFile, TextSave, TextVersion};
 pub use this_computer::{HostInstallation, ThisComputer};
+pub use tool_output::OutputPage;
+pub use transfers::{
+    DIRECT_TRANSFER_LIMIT, RELAY_CONFIRMATION, RELAY_TRANSFER_LIMIT, RelayQuota, RenamedInside, SkipReason, Skipped, TransferProgress, Transferred,
+};
+pub use usage::{ContextUsage, ModelGroup, PlanAccount, PlanUsage, UsageLimit, UsagePeriod};
+pub use workflows::{Workflow, WorkflowAgent, WorkflowAgentState, WorkflowPhase, WorkflowProgress, WorkflowUpdates};
 pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};
 pub use worktrees::{GitProject, WorktreeError};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。
 #[cfg(feature = "test-support")]
 pub mod test_support {
+    pub use crate::cloudflare::{Web, WebAnswer, WebBody, WebFailure, WebRequest};
     pub use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Place, Wire};
+    pub use crate::deadline::Deadline;
     pub use crate::https::{HttpsAnswer, HttpsFailure, HttpsRequest};
     pub use crate::ssh::{SshPlace, SshReach};
+    pub use crate::tailscale_sign_in::Caller;
     pub use purrdr_relay_wire::device_link::LinkAddress;
 }
 
@@ -95,7 +175,11 @@ struct Unclaimed {
 impl Unclaimed {
     fn new(connector: Arc<dyn connector::Connector>, credentials: Credentials) -> Self {
         Unclaimed {
-            route: Some(resume::Route { connector, credentials }),
+            route: Some(resume::Route {
+                connector,
+                credentials,
+                accepts: resume::Accepts::default(),
+            }),
             runtime: Handle::current(),
         }
     }
@@ -108,13 +192,14 @@ impl Unclaimed {
 impl Drop for Unclaimed {
     fn drop(&mut self) {
         if let Some(route) = self.route.take() {
-            self.runtime.spawn(connection::revoke(route, Arc::default()));
+            self.runtime.spawn(connection::revoke_unattended(route));
         }
     }
 }
 
 pub struct Client {
     connector: Arc<dyn connector::Connector>,
+    accepts: resume::Accepts,
 }
 
 impl Default for Client {
@@ -141,12 +226,29 @@ impl Client {
     fn over(installation: Option<HostInstallation>, ssh: Option<SshSettings>) -> Self {
         Client {
             connector: Arc::new(connector::WebSocketConnector::new(installation, ssh)),
+            accepts: resume::Accepts::default(),
         }
+    }
+
+    /// 之後的連線也要 herdr 以外來源的聊天:[`Connection::other_chats`] 與它們等著的核准與提問。沒有要求的連線看不到,其他內容不變。
+    pub fn including_other_sources(mut self) -> Self {
+        self.accepts.other_sources = true;
+        self
+    }
+
+    /// 之後的連線把 Agent 訊息與安靜回覆分開交出:[`Part::AgentMessages`] 與 [`Part::Quiet`]。顯示得出這兩種的使用端才要求。
+    /// 沒有要求的連線,Agent 訊息是 [`Part::Note`],安靜回覆不會出現。
+    pub fn reading_agent_messages(mut self) -> Self {
+        self.accepts.agent_messages = true;
+        self
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_connector(connector: Arc<dyn connector::Connector>) -> Self {
-        Client { connector }
+        Client {
+            connector,
+            accepts: resume::Accepts::default(),
+        }
     }
 
     /// 以主機 `purrdr pair` 的配對連結開始配對;連結格式不對立刻回錯誤,其餘結果由 [`Pairing::next`] 依序回報。
@@ -205,6 +307,34 @@ impl Client {
         }
     }
 
+    /// 以 SSH 登入 `destination`,看那裡有沒有主機服務;什麼都不改。登入的規則同 [`Client::join_ssh`]:不收密碼,主機金鑰沒見過時先交出指紋。
+    pub async fn look_at_ssh_host(&self, destination: &SshDestination) -> Result<SshLook, Error> {
+        host_setup::look(self.connector.as_ref(), destination).await
+    }
+
+    /// 在主機上安裝主機服務。先以 [`SshHost::install_changes`] 讓使用者看會改變什麼,同意了再呼叫。
+    ///
+    /// 安裝之前會再看一次,已經裝了就什麼都不做;別的安裝還在主機上進行時也不另外執行,等它的結果。途中斷線時不再安裝一次,而是看主機實際裝好了沒有,看不出來是 [`Error::OutcomeUnknown`]。
+    /// 裝好了但沒有起來是 [`HostInstall::Installed`],`is_running` 是假。
+    /// 放掉回傳的 future 只是不再等,主機上的安裝可能會繼續做完。裝好之後以 [`Client::join_ssh`] 加入。
+    ///
+    /// Linux 沒開 linger 的帳號,最後一個登入結束後主機服務就停,重開機後也要登入才會啟動;`warnings` 會說,使用者要在主機上執行 `loginctl enable-linger`。
+    ///
+    /// Linux 要有 systemd 的使用者服務與 `curl`,macOS 要有登入中的桌面工作階段。Windows 主機不支援,是 [`Error::HostUnsupported`],先看 [`SshHost::can_be_set_up`]。
+    pub async fn install_host_service(
+        &self,
+        host: &SshHost,
+        release: &HostServiceRelease,
+        progress: impl FnMut(InstallStage),
+    ) -> Result<HostInstall, HostSetupError> {
+        host_setup::install(self.connector.as_ref(), host, release, progress).await
+    }
+
+    /// 從主機上移除主機服務,照它的安裝紀錄還原。先以 [`SshHost::removal_changes`] 讓使用者看會拿掉什麼。斷線與放掉的規則同 [`Client::install_host_service`]。
+    pub async fn remove_host_service(&self, host: &SshHost) -> Result<HostRemoval, HostSetupError> {
+        host_setup::remove(self.connector.as_ref(), host).await
+    }
+
     /// 記住使用者確認過的主機金鑰。主機現在的金鑰不是這一把時不記,回 [`Error::SshHostKeyChanged`]。
     pub async fn trust_ssh_host_key(&self, host_key: &SshHostKey) -> Result<(), Error> {
         self.connector.trust_ssh(host_key.clone()).await
@@ -212,9 +342,10 @@ impl Client {
 
     async fn join(&self, place: connector::Place, device_name: String) -> Result<Credentials, Error> {
         let connector = self.connector.clone();
+        let (_present, caller) = tailscale_sign_in::Caller::present();
         let (answer, answered) = oneshot::channel();
         tokio::spawn(async move {
-            let joined = connector.join(place.clone(), device_name).await;
+            let joined = connector.join(place.clone(), device_name, caller).await;
             let _ = answer.send(joined.map(|device_token| Unclaimed::new(connector, Credentials::direct(place, device_token))));
         });
         answered.await.unwrap_or(Err(Error::ConnectionFailed))?.claim().ok_or(Error::ConnectionFailed)
@@ -222,15 +353,19 @@ impl Client {
 
     /// 以加入時拿到的憑證連上主機;放掉回傳的 future 就取消。第一次連不上直接回錯誤,連上之後斷線才會自動恢復。
     pub async fn connect(&self, credentials: &Credentials) -> Result<Connection, Error> {
-        Connection::open(self.connector.clone(), credentials.clone()).await
+        Connection::open(self.route(credentials)).await
     }
 
     /// 沒有連線時移除這台裝置;同 [`Connection::revoke`],期限內連不上會再試。
     pub async fn revoke(&self, credentials: &Credentials) -> Result<(), Error> {
-        let route = resume::Route {
+        connection::revoke(self.route(credentials), Arc::default()).await
+    }
+
+    fn route(&self, credentials: &Credentials) -> resume::Route {
+        resume::Route {
             connector: self.connector.clone(),
             credentials: credentials.clone(),
-        };
-        connection::revoke(route, Arc::default()).await
+            accepts: self.accepts,
+        }
     }
 }

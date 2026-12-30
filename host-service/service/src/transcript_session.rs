@@ -563,6 +563,7 @@ impl TranscriptSession {
             at: request.cursor.map_or(ReadAt::Latest, ReadAt::After),
             limit,
             max_bytes,
+            agent_messages: false,
         };
         let wants_live = request.live.unwrap_or(false);
         let (path, agent) = match (address, agent) {
@@ -646,6 +647,7 @@ impl TranscriptSession {
             at: ReadAt::Before(request.cursor),
             limit,
             max_bytes,
+            agent_messages: false,
         };
         let (path, agent) = match (address, agent) {
             (Address::Conversation(reference), _) => return self.other_sources.older(request.request_id, &reference, read),

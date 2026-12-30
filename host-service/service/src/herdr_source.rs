@@ -5,25 +5,29 @@ use std::path::PathBuf;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt, StreamExt};
+use serde_json::json;
 
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::ObserverOptions;
-use crate::agent_sessions::{Occupancy, Presence};
+use crate::agent_sessions::{InUse, Occupancy};
 use crate::agent_source::{
     AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure,
-    SourceSession, Unavailable,
+    SourcePresence, SourceSession, Unavailable,
 };
 use crate::agent_stop::{self, StopFailure};
 use crate::connection::{agents_list_result, sendable_status};
 use crate::conversation::{self, ConversationSource};
 use crate::follow;
 use crate::herdr_cli::HerdrCli;
-use crate::herdr_client::{HerdrClient, HerdrFailure};
+use crate::herdr_client::{HerdrClient, HerdrFailure, Reach};
 use crate::herdr_prompt;
+use crate::herdr_setup;
 use crate::herdr_socket::HerdrSocket;
 use crate::herdr_state::{HerdrState, StateEvent, TrackOptions};
 use crate::http::blocking;
-use crate::protocol::{Agent, AgentCapability, AgentStatus, AgentStopTarget, AgentsListResult, PromptWait};
+use crate::protocol::{
+    AdeCreatableKind, AdeSetup, AdeState, Agent, AgentCapability, AgentStatus, AgentStopTarget, AgentsListResult, HerdrReadiness, PromptWait,
+};
 use crate::source_updates::until_gone;
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment, TranscriptFailure};
 use crate::work_signal::WorkSignal;
@@ -63,25 +67,39 @@ impl HerdrSource {
         }
     }
 
-    /// herdr 目前占用的東西(同其他來源的 [`Presence`])。沒在聽是沒執行,Agent 也就不在;其他讀不到的情況是不知道。
-    pub(crate) async fn presence(&self) -> Presence {
+    /// herdr 目前占用的東西(同其他來源的 [`InUse`])。沒在聽是沒執行,Agent 也就不在;其他讀不到的情況是不知道。
+    pub(crate) async fn occupied(&self) -> InUse {
         let failure = match self.state.snapshot().await {
-            Ok(snapshot) => return Presence::Read(Occupancy::of_herdr(&snapshot)),
+            Ok(snapshot) => return InUse::Read(Occupancy::of_herdr(&snapshot)),
             Err(failure) => failure,
         };
         let client = self.state.client();
         if !client.nobody_listening().await {
-            return Presence::Unknown(Some(failure));
+            return InUse::Unknown(Some(failure));
         }
-        match crate::herdr_setup::is_absent(Some(client), &self.cli).await {
-            true => Presence::Absent,
-            false => Presence::NotRunning(failure),
+        match herdr_setup::is_absent(Some(client), &self.cli).await {
+            true => InUse::Absent,
+            false => InUse::NotRunning(failure),
         }
     }
 
     pub(crate) async fn listing(&self, request_id: String) -> Result<AgentsListResult, HerdrFailure> {
         let snapshot = self.state.snapshot().await?;
         Ok(agents_list_result(request_id, &snapshot, self.state.shell_activity()))
+    }
+
+    async fn state_and_version(&self) -> (AdeState, Option<String>) {
+        let client = self.state.client();
+        let failure = match client.request("ping", json!({})).await {
+            Ok(pong) => return (AdeState::Available, pong["version"].as_str().map(str::to_owned)),
+            Err(failure) => failure,
+        };
+        match herdr_setup::readiness_after(client, &self.cli, &failure).await {
+            HerdrReadiness::Ready => (AdeState::Available, None),
+            HerdrReadiness::NotRunning => (AdeState::NotRunning, herdr_setup::installed_version(&self.cli).await),
+            HerdrReadiness::NotInstalled => (AdeState::NotInstalled, None),
+            HerdrReadiness::Unknown | HerdrReadiness::Unrecognized => (AdeState::Unknown, None),
+        }
     }
 
     async fn sessions(&self) -> Option<Vec<SourceSession>> {
@@ -122,6 +140,7 @@ impl HerdrSource {
             }),
             Err(HerdrFailure::Herdr { code, .. }) if code == "timeout" => Ok(Outcome::Unproven),
             Err(HerdrFailure::Herdr { message, .. }) => Err(ActFailure::Refused(message)),
+            Err(HerdrFailure::Unreachable(_)) => Err(ActFailure::Unavailable),
             Err(HerdrFailure::Unavailable(_) | HerdrFailure::UnexpectedResponse(_)) => Ok(Outcome::Unproven),
         }
     }
@@ -130,8 +149,8 @@ impl HerdrSource {
         match agent_stop::stop_in_pane(&self.state, pane_id, AgentStopTarget::Turn).await {
             Ok(report) => report.into(),
             Err(StopFailure::NoAgent) => Err(ActFailure::Changed),
-            Err(StopFailure::Herdr { may_have_acted: true, .. }) => Ok(Outcome::Unproven),
-            Err(StopFailure::Herdr { .. }) => Err(ActFailure::Unavailable),
+            Err(StopFailure::Herdr { reach: Reach::Never, .. }) => Err(ActFailure::Unavailable),
+            Err(StopFailure::Herdr { .. }) => Ok(Outcome::Unproven),
         }
     }
 
@@ -203,6 +222,22 @@ impl AgentSource for HerdrSource {
         "herdr"
     }
 
+    fn presence(&self) -> BoxFuture<'static, SourcePresence> {
+        let source = self.clone();
+        async move {
+            let (state, version) = source.state_and_version().await;
+            let setup = match state {
+                AdeState::NotInstalled | AdeState::NotRunning => AdeSetup::ByPurrdr,
+                _ => AdeSetup::Manual,
+            };
+            SourcePresence {
+                creates: vec![AdeCreatableKind::Chat],
+                ..SourcePresence::new(state, version, setup)
+            }
+        }
+        .boxed()
+    }
+
     fn watch(&self) -> BoxStream<'static, SourceChange> {
         let tracked = self.state.track(self.tracking, WorkSignal::default());
         stream::unfold((self.clone(), tracked), |(source, (mut events, tracking))| async move {
@@ -245,7 +280,7 @@ impl AgentSource for HerdrSource {
 
 /// 讀一份對話紀錄;以路徑定址的 `conversation.open`／`older` 與 herdr 的來源共用。
 pub(crate) async fn read_transcript(path: PathBuf, agent: AgentKind, request: ReadRequest) -> Result<Reading, TranscriptFailure> {
-    let ReadRequest { at, limit, max_bytes } = request;
+    let ReadRequest { at, limit, max_bytes, .. } = request;
     let cursor = match at {
         ReadAt::Before(cursor) => {
             let page = blocking(move || conversation::older(&path, agent, &cursor, limit, max_bytes)).await?;

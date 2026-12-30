@@ -50,7 +50,7 @@ async fn shared_cases_stop_as_expected() {
     let cases = file["cases"].as_array().unwrap();
     assert!(cases.len() >= 20, "共用案例太少:{}", cases.len());
     let mut failures = Vec::new();
-    for case in cases {
+    for case in cases.iter().filter(|case| case.get("stop_one").is_none()) {
         let name = case["name"].as_str().unwrap();
         let mut pane = ScriptedPane {
             screens: case["screens"].as_array().unwrap().iter().map(|spec| spec.as_str().map(screen)).collect(),
@@ -64,6 +64,7 @@ async fn shared_cases_stop_as_expected() {
             outcome: wire(&expect["outcome"]),
             background_agents: expect.get("background_agents").and_then(Value::as_i64),
             background_shells: expect.get("background_shells").and_then(Value::as_i64),
+            ..Report::without_counts(wire(&expect["outcome"]))
         };
         let sent: Vec<&str> = case["sent"].as_array().unwrap().iter().map(|sent| sent.as_str().unwrap()).collect();
         if report != wanted || pane.sent != sent {

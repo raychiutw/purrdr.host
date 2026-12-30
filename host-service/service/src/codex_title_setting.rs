@@ -531,6 +531,14 @@ impl CodexTitleSetting {
         Ok((true, None, self.reread(&journal)?))
     }
 
+    /// 照安裝紀錄還原;沒有紀錄就不讀 config.toml。
+    pub(crate) fn restore_recorded(&self) -> Result<(), Failure> {
+        if self.read_journal()?.entry().is_some() {
+            self.restore()?;
+        }
+        Ok(())
+    }
+
     /// config.toml 存在且是唯讀(使用者鎖住):Purrdr 不寫。
     pub(crate) fn config_is_readonly(&self) -> bool {
         std::fs::metadata(self.config_path()).is_ok_and(|metadata| metadata.permissions().readonly())

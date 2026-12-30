@@ -6,11 +6,13 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::calls::OrcaCalls;
+use super::creation;
 use super::installation::OrcaInstallation;
 use super::link::{ConnectFailure, LinkTiming, OrcaFeatures, connect};
 use super::pairing::{Pairing, PairingStore};
 use super::published_status;
-use crate::protocol::AdeState;
+use crate::agent_source::SourcePresence;
+use crate::protocol::{AdeSetup, AdeState};
 use crate::service_log::ServiceLog;
 
 #[derive(Debug, Clone)]
@@ -91,18 +93,24 @@ impl OrcaControl {
         self.state() != OrcaState::NotConfigured
     }
 
-    pub(super) fn unlisted_state(&self) -> AdeState {
-        match self.state() {
+    pub(super) async fn presence(self) -> SourcePresence {
+        let OrcaConnection { state, calls, version } = self.connection.borrow().clone();
+        let version = async {
+            match version {
+                Some(version) => Some(version),
+                None => self.installation.version().await,
+            }
+        };
+        let (version, kinds) = tokio::join!(version, creation::kinds(state, calls));
+        let state = match state {
             OrcaState::NotConfigured => self.installation.state(),
             _ => AdeState::Unknown,
-        }
-    }
-
-    pub(super) async fn version(self) -> Option<String> {
-        let running = self.connection.borrow().version.clone();
-        match running {
-            Some(version) => Some(version),
-            None => self.installation.version().await,
+        };
+        let (creates, cannot_create) = kinds;
+        SourcePresence {
+            creates,
+            cannot_create,
+            ..SourcePresence::new(state, version, AdeSetup::Manual)
         }
     }
 

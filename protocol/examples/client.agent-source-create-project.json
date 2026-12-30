@@ -1,0 +1,15 @@
+{
+  "type": "agent_source.create",
+  "request_id": "c1",
+  "source": "orca",
+  "idempotency_key": "3f1c",
+  "project": {
+    "project_id": "repo-1",
+    "new_workspace_name": "fix-login",
+    "agent": "claude",
+    "opening": "chat",
+    "model": "opus",
+    "effort": "high",
+    "first_message": "修好登入"
+  }
+}

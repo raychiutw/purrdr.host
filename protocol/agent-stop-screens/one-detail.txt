@@ -1,0 +1,45 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   ~/Projects/demo
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+❯ Start 5 background subagents in one message (Agent tool, general-purpose, run_in_background true; each prompt: run
+  the bash command sleep 600 in the foreground with timeout 600000, then reply done). Descriptions: 'Review sign-in
+  flow', 'Review sign-in tests', 'Check links', 'Check links', 'Collect every place in the project that mentions the
+  old name'. Then say OK.
+
+⏺ 5 background agents launched (↓ to manage)
+   ├ Review sign-in flow
+   ├ Review sign-in tests
+   ├ Check links
+   ├ Check links
+   └ Collect every place in the project that mentions the old name
+
+⏺ OK
+
+  All five background agents are running: "Review sign-in flow", "Review sign-in tests", "Check links" (two), and
+  "Collect every place in the project that mentions the old name". Each is running sleep 600 and will reply "done" when
+  it finishes. I'll be notified as each one completes.
+
+✻ Waiting for 5 background agents to finish
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Review sign-in tests
+  general-purpose · 50s · 23.5k tokens · 1 tool · Haiku 5.5
+
+  Progress
+  › Bash(sleep 600)
+
+  Prompt
+  Run the bash command `sleep 600` in the foreground with timeout 600000. When it finishes, reply with just the word:
+  done
+
+  ← to go back · x to stop · f to foreground · enter/space to close · ctrl+x ctrl+k to stop all agents · esc to close

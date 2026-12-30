@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use crate::support;
 use crate::support::HANG_LIMIT;
-use crate::support::fake_orca::{Behavior, FakeOrca, TOKEN, another_public_key, pairing_link};
+use crate::support::fake_orca::{Behavior, FakeOrca, SUGGESTIONS, TOKEN, another_public_key, pairing_link};
 
 const ALL_FEATURES: OrcaFeatures = OrcaFeatures {
     chats: true,
@@ -19,6 +19,9 @@ const ALL_FEATURES: OrcaFeatures = OrcaFeatures {
     answers: true,
     terminal_screen: true,
     groups: true,
+    launches: true,
+    creates_bots: true,
+    suggests: true,
 };
 
 fn quick() -> OrcaOptions {
@@ -160,6 +163,19 @@ async fn a_missing_capability_takes_away_only_that_feature() {
     }))
     .await;
     host.status_says("does not support: answering questions and approvals").await;
+}
+
+#[tokio::test]
+async fn an_older_orca_without_suggested_prompts_says_so() {
+    let orca = FakeOrca::start().await;
+    orca.forget(SUGGESTIONS);
+    let host = Host::connected_to(&orca.link());
+    host.reaches(OrcaState::Connected(OrcaFeatures {
+        suggests: false,
+        ..ALL_FEATURES
+    }))
+    .await;
+    host.status_says("does not support: suggested prompts").await;
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 const WAITING_REPLIES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

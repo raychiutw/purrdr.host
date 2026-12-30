@@ -50,6 +50,8 @@ pub fn roots(request_id: String, state_directory: &Path, home: Option<&Path>) ->
 pub(crate) fn error_message(request_id: Option<String>, code: ErrorCode, message: &str) -> ErrorMessage {
     ErrorMessage {
         herdr_state: None,
+        may_have_reached_herdr: None,
+        code_attempts_exceeded: None,
         request_id,
         code,
         message: message.to_owned(),
@@ -89,8 +91,16 @@ pub fn io_code(error: &io::Error) -> ErrorCode {
         io::ErrorKind::NotFound => ErrorCode::FilesNotFound,
         io::ErrorKind::AlreadyExists => ErrorCode::FilesAlreadyExists,
         io::ErrorKind::NotADirectory => ErrorCode::FilesNotDirectory,
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => ErrorCode::FilesDiskFull,
+        io::ErrorKind::ResourceBusy | io::ErrorKind::ExecutableFileBusy => ErrorCode::FilesInUse,
+        _ if is_held_open(error) => ErrorCode::FilesInUse,
         _ => ErrorCode::InternalError,
     }
+}
+
+/// Windows:別的程式開著檔案(`ERROR_SHARING_VIOLATION`、`ERROR_LOCK_VIOLATION`)。
+fn is_held_open(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 /// 稽核用的穩定錯誤碼字串。
@@ -134,15 +144,20 @@ pub struct TreeCounts {
 /// 子樹裡有任何會被排除清單命中的項目就整個拒絕(`files_permission_denied`),什麼都不動。
 /// `relocated` 是這個資料夾動作後的新位置:新路徑也要過檢查,否則搬到別處可能讓子項目落在排除位置。
 pub fn scan_tree(scope: &FileScope, directory: &Path, relocated: Option<&Path>) -> Result<TreeCounts, ErrorCode> {
+    scan_tree_or(scope, directory, relocated, ErrorCode::FilesPermissionDenied)
+}
+
+/// 同 [`scan_tree`],有受保護的項目時回 `protected`。
+pub(crate) fn scan_tree_or(scope: &FileScope, directory: &Path, relocated: Option<&Path>, protected: ErrorCode) -> Result<TreeCounts, ErrorCode> {
     let mut counts = TreeCounts { files: 0, directories: 0 };
     for child in fs::read_dir(directory).map_err(|error| io_code(&error))? {
         let child = child.map_err(|error| io_code(&error))?;
         let new_child = relocated.map(|base| base.join(child.file_name()));
         if scope.check_resolved(&child.path()).is_err() || new_child.as_ref().is_some_and(|path| scope.check_resolved(path).is_err()) {
-            return Err(ErrorCode::FilesPermissionDenied);
+            return Err(protected);
         }
         if child.file_type().map_err(|error| io_code(&error))?.is_dir() {
-            let inner = scan_tree(scope, &child.path(), new_child.as_deref())?;
+            let inner = scan_tree_or(scope, &child.path(), new_child.as_deref(), protected)?;
             counts.files += inner.files;
             counts.directories += inner.directories + 1;
         } else {
@@ -165,6 +180,15 @@ mod tests {
         assert_eq!(io_code(&Error::from(ErrorKind::AlreadyExists)), ErrorCode::FilesAlreadyExists);
         assert_eq!(io_code(&Error::from(ErrorKind::NotADirectory)), ErrorCode::FilesNotDirectory);
         assert_eq!(io_code(&Error::from(ErrorKind::NotFound)), ErrorCode::FilesNotFound);
+        for full in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            assert_eq!(io_code(&Error::from(full)), ErrorCode::FilesDiskFull);
+        }
+        for in_use in [ErrorKind::ResourceBusy, ErrorKind::ExecutableFileBusy] {
+            assert_eq!(io_code(&Error::from(in_use)), ErrorCode::FilesInUse);
+        }
+        for held in [32, 33] {
+            assert_eq!(io_code(&Error::from_raw_os_error(held)) == ErrorCode::FilesInUse, cfg!(windows));
+        }
         assert_eq!(io_code(&Error::from(ErrorKind::Other)), ErrorCode::InternalError);
     }
 

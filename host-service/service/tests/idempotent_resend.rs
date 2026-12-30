@@ -264,3 +264,54 @@ async fn saved_keys_do_not_contain_the_prompt_text() {
     assert!(service.stored_files().contains("key-1"), "識別碼沒有存檔");
     assert!(!service.stored_files().contains("幫我看一下測試"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_prompt_that_never_reached_herdr_says_so_and_the_same_key_is_run_again() {
+    let herdr = herdr_with_prompt_delay(Duration::ZERO).await;
+    let service = service_in(&herdr, None).await;
+    let mut client = connected(&service).await;
+    herdr.stop_listening();
+
+    client.request(prompt("p1", Some("key-1"))).await;
+    let failed = client.receive().await;
+    assert_eq!(
+        (&failed["code"], &failed["may_have_reached_herdr"]),
+        (&json!("herdr_unavailable"), &json!(false)),
+        "{failed}"
+    );
+
+    herdr.listen_again();
+    let accepted = client.request(prompt("p2", Some("key-1"))).await;
+    assert_eq!(accepted["repeated"], false, "{accepted}");
+    assert_eq!(client.receive().await["type"], "agent.prompt.result");
+    assert_eq!(forwarded_count(&herdr, "agent.prompt"), 1);
+}
+
+#[tokio::test]
+async fn a_prompt_herdr_may_have_received_says_so_and_the_same_key_is_not_run_again() {
+    let herdr = herdr_with_prompt_delay(Duration::ZERO).await;
+    let service = service_in(&herdr, None).await;
+    let mut client = connected(&service).await;
+    herdr.drops("agent.prompt");
+
+    for request_id in ["p1", "p2"] {
+        client.request(prompt(request_id, Some("key-1"))).await;
+        let failed = client.receive().await;
+        assert_eq!(
+            (&failed["code"], &failed["may_have_reached_herdr"]),
+            (&json!("herdr_unavailable"), &json!(true)),
+            "{failed}"
+        );
+    }
+    assert_eq!(forwarded_count(&herdr, "agent.prompt"), 1);
+
+    herdr.set_reply("agent.prompt", json!({"id": "", "error": {"code": "agent_blocked", "message": ""}}));
+    client.request(prompt("p3", Some("key-2"))).await;
+    let refused = client.receive().await;
+    assert_eq!(
+        (&refused["herdr_code"], &refused["may_have_reached_herdr"]),
+        (&json!("agent_blocked"), &Value::Null),
+        "{refused}"
+    );
+}

@@ -28,8 +28,8 @@ use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::model_display;
 use crate::pane_terminal;
 use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, AgentControlsState, AgentStatus, AgentSwitchControl, ErrorCode, ServerMessage};
-use crate::switch_observations::{Current, Observed};
-use crate::transcript::{self, TranscriptEnvironment};
+use crate::switch_observations::{Current, Observed, SwitchObservations};
+use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
 
 /// effort 由低到高(沒有模型目錄可查時的預設,Claude Code、Antigravity 共用)。
 pub(crate) const DEFAULT_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -712,11 +712,21 @@ impl Gathered {
             effort_options: self.controls.effort_options,
             effort_options_source: self.controls.effort_options_source.map(|source| source.wire().to_owned()),
             ultracode: Some(self.controls.ultracode.into_protocol()),
+            model_options: None,
         }
     }
 }
 
-/// 找出這個 Pane 的 Agent 與 session,取三種來源,依優先序合成;讀不到 Pane 時回要送出的錯誤。
+/// 要讀的 Agent 與它的 session;不論由 herdr 或其他來源回報。
+pub(crate) struct Subject {
+    pub kind: Option<AgentKind>,
+    /// 回報的 agent 名稱。
+    pub name: String,
+    pub status: AgentStatus,
+    pub session: Option<AgentSessionInfo>,
+}
+
+/// 找出這個 Pane 的 Agent 與 session 再讀;讀不到 Pane 時回要送出的錯誤。
 pub(crate) async fn gather(
     herdr: &HerdrClient,
     state: &HerdrState,
@@ -735,11 +745,31 @@ pub(crate) async fn gather(
         return Err(Box::new(error(Some(request_id.to_owned()), ErrorCode::HerdrError, "pane has no agent")));
     };
     let name = entry.agent.clone().unwrap_or_default();
-    let status = entry.agent_status.unwrap_or(AgentStatus::Unknown);
-    let kind = AgentKind::from_herdr(&name);
-    let session = entry.session_id().map(str::to_owned);
+    let subject = Subject {
+        kind: AgentKind::from_herdr(&name),
+        name,
+        status: entry.agent_status.unwrap_or(AgentStatus::Unknown),
+        session: entry.session_info(),
+    };
+    Ok(read(environment, state.switch_observations(), pane_id, subject, visible_screen(herdr, pane_id)).await)
+}
 
-    let (transcript, version, transcript_path) = match (kind, entry.session_info()) {
+/// 取三種來源,依優先序合成。`screen` 只在這種 Agent 的畫面有用時才讀。
+pub(crate) async fn read(
+    environment: &TranscriptEnvironment,
+    observations: &SwitchObservations,
+    pane_id: &str,
+    subject: Subject,
+    screen: impl Future<Output = Option<String>>,
+) -> Gathered {
+    let Subject {
+        kind,
+        name,
+        status,
+        session: session_info,
+    } = subject;
+    let session = session_info.as_ref().map(|session| session.value.clone());
+    let (transcript, version, transcript_path) = match (kind, session_info) {
         (Some(kind), Some(session)) => {
             let environment = environment.clone();
             blocking(move || {
@@ -780,9 +810,9 @@ pub(crate) async fn gather(
     };
 
     // 順序號要在讀畫面之前取:比觀察舊的畫面不採用。
-    let ticket = state.switch_observations().ticket();
+    let ticket = observations.ticket();
     let screen = if matches!(kind, Some(AgentKind::Claude | AgentKind::Antigravity)) {
-        visible_screen(herdr, pane_id).await
+        screen.await
     } else {
         None
     };
@@ -800,7 +830,7 @@ pub(crate) async fn gather(
     };
 
     let observed = if kind == Some(AgentKind::Claude) {
-        let (observations, pane_id, session) = (state.switch_observations().clone(), pane_id.to_owned(), session.clone());
+        let (observations, pane_id, session) = (observations.clone(), pane_id.to_owned(), session.clone());
         let (path, screen) = (transcript_path.clone(), screen.clone());
         blocking(move || {
             Some(observations.observed(&Current {
@@ -836,7 +866,7 @@ pub(crate) async fn gather(
             );
         }
     }
-    Ok(Gathered {
+    Gathered {
         kind,
         name,
         status,
@@ -844,7 +874,7 @@ pub(crate) async fn gather(
         controls,
         session,
         transcript_path,
-    })
+    }
 }
 
 /// `agent.controls`。
@@ -855,7 +885,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
     }
 }
 
-fn into_result(request_id: String, state: AgentControlsState) -> AgentControlsResult {
+pub(crate) fn into_result(request_id: String, state: AgentControlsState) -> AgentControlsResult {
     AgentControlsResult {
         request_id,
         agent: state.agent,
@@ -868,6 +898,7 @@ fn into_result(request_id: String, state: AgentControlsState) -> AgentControlsRe
         effort_options: state.effort_options,
         effort_options_source: state.effort_options_source,
         ultracode: state.ultracode,
+        model_options: state.model_options,
     }
 }
 

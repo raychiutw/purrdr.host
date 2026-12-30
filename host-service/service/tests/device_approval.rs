@@ -532,9 +532,11 @@ async fn too_many_wrong_codes_void_the_request_audit_it_and_tell_every_approver(
     let after = approver.request(answer(approval_id, true, Some(real))).await;
 
     assert_eq!(last["code"], "device_approval_closed");
+    assert_eq!(last["code_attempts_exceeded"], true);
     assert_eq!(closed["type"], "device_approval.closed");
     assert_eq!(closed["outcome"], "denied");
     assert_eq!(after["code"], "device_approval_closed", "作廢後連對的碼也不行");
+    assert_eq!(after.get("code_attempts_exceeded"), None, "只有作廢它的那一次");
     assert_eq!(status(&service, device_token).await.1["status"], "denied");
     assert!(service.audit_log().contains("code_attempts_exceeded"));
 }

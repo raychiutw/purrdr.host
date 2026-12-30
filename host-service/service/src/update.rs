@@ -434,6 +434,8 @@ pub trait InstallLocation {
     fn reserve_launch(&mut self) -> Result<(), UpdateError>;
     /// 放掉占位(啟動失敗或套用結束時)。
     fn release_launch(&mut self);
+    /// 占過位的更新還沒有結束;主機上手動執行的 `update` 不占位,不算。占位過期後會短暫試拿 `update.lock`。
+    fn is_updating(&mut self) -> bool;
     /// 上次更新後退回的版本(不再自動重試)。
     fn rolled_back_version(&mut self) -> Option<Version>;
     fn set_rolled_back_version(&mut self, version: Option<Version>);
@@ -611,6 +613,7 @@ pub struct Updater<R: ReleaseSource, L: InstallLocation> {
     location: L,
     /// 這次只看這個頻道的最新版(`update --check --channel`),不改安裝紀錄。
     channel_override: Option<Channel>,
+    is_by_hand: bool,
 }
 
 impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
@@ -619,12 +622,19 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             source,
             location,
             channel_override: None,
+            is_by_hand: false,
         }
     }
 
     /// 這次檢查與更新都以 `channel` 為準(沒給就照安裝紀錄)。
     pub fn with_channel_override(mut self, channel: Option<Channel>) -> Self {
         self.channel_override = channel;
+        self
+    }
+
+    /// 使用者在主機上執行的,啟動前沒有占位。
+    pub fn by_hand(mut self) -> Self {
+        self.is_by_hand = true;
         self
     }
 
@@ -665,6 +675,11 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
         self.location.rolled_back_version()
     }
 
+    /// 從 app 或背景啟動的更新還在進行。
+    pub fn is_updating(&mut self) -> bool {
+        self.location.is_updating()
+    }
+
     /// 立即更新(從 app):有更大的版本就啟動更新程序(由它套用)並記下來;已有更新在進行回 `InProgress`。
     /// 不跳過退回過的版本(同手動 `update`)。
     pub fn launch(&mut self, launcher: &mut dyn UpdateLauncher) -> Result<UpdateLaunch, UpdateError> {
@@ -675,12 +690,20 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
         }
         // 鎖由更新程序自己拿;占位擋住它拿到鎖之前的第二次請求。
         self.location.reserve_launch()?;
-        if let Err(message) = launcher.launch() {
-            self.location.release_launch();
-            return Err(launch_failed(message));
+        if let Err(error) = self.start(launcher, latest) {
+            self.record(format!("update failed: {}", error.summary()));
+            return Err(error);
         }
-        self.record(format!("update to {latest} started"));
         Ok(UpdateLaunch::Started { from: installed, to: latest })
+    }
+
+    /// 占位之後啟動更新程序;先記「已開始」,不會蓋掉更新程序自己記的結果。啟動不了就放掉占位,由呼叫端記下原因。
+    fn start(&mut self, launcher: &mut dyn UpdateLauncher, to: Version) -> Result<(), UpdateError> {
+        self.record(format!("update to {to} started"));
+        launcher.launch().map_err(|message| {
+            self.location.release_launch();
+            launch_failed(message)
+        })
     }
 
     /// 背景自動檢查：開啟且有新版時占位並啟動更新程序(由它套用);結果都記下來。
@@ -707,26 +730,22 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
                 Err(reservation_error) => AutomaticOutcome::Failed(reservation_error),
                 Ok(()) => {
                     self.location.set_deferred_updates(0);
-                    match launcher.launch() {
-                        Ok(()) => AutomaticOutcome::Started { from, to },
-                        Err(message) => {
-                            self.location.release_launch();
-                            AutomaticOutcome::Failed(launch_failed(message))
-                        }
+                    match self.start(launcher, to) {
+                        Ok(()) => return AutomaticOutcome::Started { from, to },
+                        Err(error) => AutomaticOutcome::Failed(error),
                     }
                 }
             },
         };
         let result = match &outcome {
             AutomaticOutcome::UpToDate(installed) => format!("up to date ({installed})"),
-            AutomaticOutcome::Started { to, .. } => format!("update to {to} started"),
             AutomaticOutcome::Failed(error) => format!("check failed: {}", error.summary()),
             AutomaticOutcome::Skipped(version) => format!("skipped {version}: it was rolled back before (run update to try again)"),
             AutomaticOutcome::Deferred { to, deferred } => {
                 format!("deferred update to {to}: an agent is working or herdr is being set up ({deferred} in a row)")
             }
             AutomaticOutcome::InProgress => "skipped: another update is in progress".to_owned(),
-            AutomaticOutcome::Disabled => unreachable!("前面已回傳"),
+            AutomaticOutcome::Disabled | AutomaticOutcome::Started { .. } => unreachable!("前面已回傳"),
         };
         self.record(result);
         // 馬上換版時只送之後的「已更新」。
@@ -744,30 +763,49 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
     /// 同 `apply`;`allow_downgrade` 時，頻道最新版與已安裝的不同就換成它(包含比較舊的)。
     /// 只有使用者明確要求時才這樣做，自動更新與一般 `update` 永遠不降版。
     pub fn apply_with(&mut self, allow_downgrade: bool) -> Result<UpdateOutcome, UpdateError> {
-        let applied = self.apply_unrecorded(allow_downgrade);
-        self.location.release_launch();
+        let mut lock = None;
+        let applied = self.apply_unrecorded(allow_downgrade, &mut lock);
+        self.settle(&applied, lock);
         match &applied {
             Ok(UpdateOutcome::Updated { to, .. }) => self.location.notify(&UpdateEvent::Updated(*to)),
             Err(UpdateError::RolledBack { failed, .. }) => self.location.notify(&UpdateEvent::RolledBack(*failed)),
             _ => {}
         }
-        let result = match &applied {
-            Ok(UpdateOutcome::Updated { from, to }) => format!("updated {from} -> {to}"),
-            Ok(UpdateOutcome::UpToDate { installed, .. }) => format!("up to date ({installed})"),
-            Err(UpdateError::NotInstalled) => return applied,
-            Err(error) => format!("update failed: {}", error.summary()),
-        };
-        self.record(result);
         applied
     }
 
-    fn apply_unrecorded(&mut self, allow_downgrade: bool) -> Result<UpdateOutcome, UpdateError> {
+    /// 還沒套用就失敗(例如先查版本時):與 `apply` 失敗一樣記下來。
+    pub fn failed_before_applying(&mut self, error: &UpdateError) {
+        self.settle(&Err(error.clone()), None);
+    }
+
+    /// 記下結果並放掉占位,過程中拿著更新鎖;別的更新正在進行時,紀錄與占位都是它的,不動。
+    /// 手動執行的沒有占位,還沒拿到鎖就結束時,占位是從 app 或背景剛啟動、還沒開始的那一次的。
+    fn settle(&mut self, applied: &Result<UpdateOutcome, UpdateError>, lock: Option<UpdateLock>) {
+        let result = match applied {
+            Ok(UpdateOutcome::Updated { from, to }) => format!("updated {from} -> {to}"),
+            Ok(UpdateOutcome::UpToDate { installed, .. }) => format!("up to date ({installed})"),
+            Err(UpdateError::NotInstalled | UpdateError::InProgress) => return,
+            Err(error) => format!("update failed: {}", error.summary()),
+        };
+        if self.is_by_hand && lock.is_none() && self.location.is_updating() {
+            return;
+        }
+        let _lock = match lock.map_or_else(|| self.location.lock(), Ok) {
+            Err(UpdateError::InProgress) => return,
+            lock => lock,
+        };
+        self.record(result);
+        self.location.release_launch();
+    }
+
+    fn apply_unrecorded(&mut self, allow_downgrade: bool, lock: &mut Option<UpdateLock>) -> Result<UpdateOutcome, UpdateError> {
         let check = self.check()?;
         let (installed, latest) = check.versions()?;
         if !(check.update_available() || allow_downgrade && installed != latest) {
             return Ok(UpdateOutcome::UpToDate { installed, latest });
         }
-        let _lock = self.location.lock()?;
+        *lock = Some(self.location.lock()?);
         let asset = release_asset_name(self.location.platform());
         let checksums = self.source.download(&latest, "SHA256SUMS")?;
         let archive = self.source.download(&latest, &asset)?;

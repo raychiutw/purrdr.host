@@ -146,23 +146,38 @@ impl RelayHost {
 
     /// 加入並連上。
     pub async fn connect(&self, way: Way) -> Connection {
+        self.connect_with(way, |client| client).await
+    }
+
+    /// 同 [`RelayHost::connect`],也要 herdr 以外來源的聊天。
+    pub async fn connect_including_other_sources(&self, way: Way) -> Connection {
+        self.connect_with(way, Client::including_other_sources).await
+    }
+
+    /// 同 [`RelayHost::connect_including_other_sources`],也分得出 Agent 之間的訊息。
+    pub async fn connect_reading_agent_messages(&self, way: Way) -> Connection {
+        self.connect_with(way, |client| client.including_other_sources().reading_agent_messages()).await
+    }
+
+    async fn connect_with(&self, way: Way, prepared: impl FnOnce(Client) -> Client) -> Connection {
         match way {
             Way::Relay => {
                 let credentials = self.pair(&[]).await;
-                within(self.client.connect(&credentials)).await.unwrap()
+                let client = prepared(Client::with_connector(Arc::new(self.relay.clone())));
+                within(client.connect(&credentials)).await.unwrap()
             }
             Way::Https => {
                 let credentials = self.pair_over_https(&[]).await;
-                within(self.client_over_https().connect(&credentials)).await.unwrap()
+                within(prepared(self.client_over_https()).connect(&credentials)).await.unwrap()
             }
             Way::ThisComputer => {
-                let client = self.client_on_this_computer();
+                let client = prepared(self.client_on_this_computer());
                 let credentials = within(client.join_this_computer("Laptop")).await.unwrap();
                 within(client.connect(&credentials)).await.unwrap()
             }
             #[cfg(unix)]
             Way::Ssh => {
-                let client = self.client_over_ssh();
+                let client = prepared(self.client_over_ssh());
                 let destination = SshDestination::parse("me@studio").unwrap();
                 match within(client.join_ssh(&destination, "Laptop")).await.unwrap() {
                     SshJoin::Joined(credentials) => within(client.connect(&credentials)).await.unwrap(),
@@ -173,20 +188,30 @@ impl RelayHost {
     }
 
     pub async fn connect_read_only(&self, way: Way) -> Connection {
+        self.connect_read_only_with(way, |client| client).await
+    }
+
+    /// 同 [`RelayHost::connect_read_only`],也要 herdr 以外來源的聊天。
+    pub async fn connect_read_only_including_other_sources(&self, way: Way) -> Connection {
+        self.connect_read_only_with(way, Client::including_other_sources).await
+    }
+
+    async fn connect_read_only_with(&self, way: Way, prepared: impl FnOnce(Client) -> Client) -> Connection {
         match way {
             Way::Relay => {
                 let credentials = self.pair(&["--read-only"]).await;
-                within(self.client.connect(&credentials)).await.unwrap()
+                let client = prepared(Client::with_connector(Arc::new(self.relay.clone())));
+                within(client.connect(&credentials)).await.unwrap()
             }
             Way::Https => {
                 let credentials = self.pair_over_https(&["--read-only"]).await;
-                within(self.client_over_https().connect(&credentials)).await.unwrap()
+                within(prepared(self.client_over_https()).connect(&credentials)).await.unwrap()
             }
             Way::ThisComputer => {
                 let device_token = self.service.pair_device("Laptop", true).device_token;
                 let stored = json!({"version": 1, "kind": "this_computer", "device_token": device_token});
                 let credentials = Credentials::from_secret_string(&stored.to_string()).unwrap();
-                within(self.client_on_this_computer().connect(&credentials)).await.unwrap()
+                within(prepared(self.client_on_this_computer()).connect(&credentials)).await.unwrap()
             }
             #[cfg(unix)]
             Way::Ssh => {
@@ -194,7 +219,7 @@ impl RelayHost {
                 let stored =
                     json!({"version": 1, "kind": "ssh", "destination": "me@studio", "system": "unix", "host_key": "user", "device_token": device_token});
                 let credentials = Credentials::from_secret_string(&stored.to_string()).unwrap();
-                within(self.client_over_ssh().connect(&credentials)).await.unwrap()
+                within(prepared(self.client_over_ssh()).connect(&credentials)).await.unwrap()
             }
         }
     }
@@ -233,7 +258,11 @@ impl RelayHost {
     async fn pair(&self, flags: &[&str]) -> Credentials {
         let link = self.link("https://studio.example.ts.net", flags).await;
         within(self.connection.wait_until_app_key_is_listed(&pairing_app_key_of_link(&link), true)).await;
-        self.approved(self.client.pair_over_relay(&link, "Laptop").unwrap()).await
+        let mut gone = self.connection.pairings_gone();
+        let before = *gone.borrow();
+        let credentials = self.approved(self.client.pair_over_relay(&link, "Laptop").unwrap()).await;
+        within(gone.wait_for(|gone| *gone > before)).await.unwrap();
+        credentials
     }
 
     /// 主機上 `purrdr pair` 印出的連結:`address` 與中繼。

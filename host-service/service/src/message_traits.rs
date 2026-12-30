@@ -1,4 +1,4 @@
-use crate::protocol::{ClientMessage, ErrorCode, ServerMessage};
+use crate::protocol::{AgentStopTarget, ClientMessage, ErrorCode, ServerMessage};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct MessageTraits<'a> {
@@ -15,6 +15,8 @@ pub(crate) enum PaneScope<'a> {
     None,
     HerdrOnly(Vec<&'a str>),
     AnySource(&'a str),
+    /// 其他來源的只給說過看得懂的 app。
+    Controls(&'a str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,6 +69,8 @@ pub(crate) enum PaneTurn<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Retry<'a> {
     Runs,
+    /// 同 `Runs`,但開始之後斷線也做完:停在半途會把打開的畫面留在使用者的終端機上。還在排隊就斷線或被撤銷的不執行。
+    RunsToTheEnd,
     /// 帶 idempotency_key 的請求(agent.prompt、agent.start)的 request_id 與識別碼。
     Once {
         request_id: &'a str,
@@ -80,7 +84,7 @@ impl<'a> MessageTraits<'a> {
         use Hello::{NotRequired, Required};
         use Lane::{Concurrent, Handshake, Ordered, Terminal};
         use ReadCost::{Heavy, Light};
-        use Retry::{Once, Runs};
+        use Retry::{Once, Runs, RunsToTheEnd};
         use WithoutHerdr::{Handled, Unavailable};
         use WriteAudit::{Every, RefusedOnly};
 
@@ -92,7 +96,9 @@ impl<'a> MessageTraits<'a> {
             | M::AgentRequestsUnsubscribe(_)
             | M::DeviceApprovalsSubscribe(_)
             | M::FileUploadStart(_)
-            | M::FolderUploadStart(_) => (Required, Handled, Every, Ordered),
+            | M::FolderUploadStart(_)
+            | M::FolderReplaceStart(_)
+            | M::FolderReplaceFinish(_) => (Required, Handled, Every, Ordered),
             M::TranscriptWindow(_)
             | M::TranscriptFollow(_)
             | M::TranscriptUnfollow(_)
@@ -119,8 +125,11 @@ impl<'a> MessageTraits<'a> {
 
             M::PaneSendKeys(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
             M::PaneSendText(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
-            M::AgentControlsSwitch(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
-            M::AgentStop(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
+            M::AgentControlsSwitch(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), RunsToTheEnd)),
+            M::AgentStop(request) => {
+                let retry = if request.target == AgentStopTarget::Agent { RunsToTheEnd } else { Runs };
+                (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), retry))
+            }
             M::AgentPrompt(request) => {
                 let retry = Once {
                     request_id: &request.request_id,
@@ -143,7 +152,7 @@ impl<'a> MessageTraits<'a> {
                 Concurrent(Light, PaneTurn::Permission(&request.agent_request_id), Runs),
             ),
 
-            M::GitStatus(_) | M::GitDiff(_) | M::AgentControls(_) | M::PaneScreenState(_) => {
+            M::GitStatus(_) | M::GitDiff(_) | M::AgentControls(_) | M::AgentBackground(_) | M::PaneScreenState(_) => {
                 (Required, Unavailable, Every, Concurrent(Heavy, PaneTurn::None, Runs))
             }
             M::SessionsList(_)
@@ -233,7 +242,20 @@ impl<'a> MessageTraits<'a> {
             | M::QueueReorder(_)
             | M::HerdrSetup(_)
             | M::HerdrSetupStatus(_)
-            | M::AdeStatus(_) => (Required, Handled, Every, Concurrent(Light, PaneTurn::None, Runs)),
+            | M::HerdrUpdateCheck(_)
+            | M::HerdrUpdate(_)
+            | M::HerdrUpdateStatus(_)
+            | M::AdeStatus(_)
+            | M::AgentSourceProjects(_)
+            | M::AgentSourceCreateOptions(_)
+            | M::AgentSourceAddProject(_) => (Required, Handled, Every, Concurrent(Light, PaneTurn::None, Runs)),
+            M::AgentSourceCreate(request) => {
+                let retry = Once {
+                    request_id: &request.request_id,
+                    idempotency_key: Some(&request.idempotency_key),
+                };
+                (Required, Handled, Every, Concurrent(Light, PaneTurn::None, retry))
+            }
         };
         MessageTraits {
             is_write: message.is_write(),
@@ -264,8 +286,9 @@ impl<'a> PaneScope<'a> {
             M::PaneReportPresence(request) => herdr_only(&request.pane_id),
             M::PaneTerminalOpen(request) => PaneScope::AnySource(&request.target),
             M::PaneTerminalReplay(request) => PaneScope::AnySource(&request.target),
-            M::AgentControls(request) => herdr_only(&request.pane_id),
-            M::AgentControlsSwitch(request) => herdr_only(&request.pane_id),
+            M::AgentControls(request) => PaneScope::Controls(&request.pane_id),
+            M::AgentBackground(request) => PaneScope::AnySource(&request.pane_id),
+            M::AgentControlsSwitch(request) => PaneScope::Controls(&request.pane_id),
             M::AgentStart(request) => herdr_only(&request.pane_id),
             M::UsageClaude(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
             M::UsageCodex(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
@@ -286,6 +309,8 @@ impl<'a> PaneScope<'a> {
             | M::DeviceApprovalsSubscribe(_)
             | M::FileUploadStart(_)
             | M::FolderUploadStart(_)
+            | M::FolderReplaceStart(_)
+            | M::FolderReplaceFinish(_)
             | M::TranscriptWindow(_)
             | M::TranscriptFollow(_)
             | M::TranscriptUnfollow(_)
@@ -400,7 +425,14 @@ impl<'a> PaneScope<'a> {
             | M::HostServiceSetChannel(_)
             | M::HerdrSetup(_)
             | M::HerdrSetupStatus(_)
-            | M::AdeStatus(_) => PaneScope::None,
+            | M::HerdrUpdateCheck(_)
+            | M::HerdrUpdate(_)
+            | M::HerdrUpdateStatus(_)
+            | M::AdeStatus(_)
+            | M::AgentSourceProjects(_)
+            | M::AgentSourceCreateOptions(_)
+            | M::AgentSourceAddProject(_)
+            | M::AgentSourceCreate(_) => PaneScope::None,
         }
     }
 }
@@ -454,7 +486,7 @@ mod tests {
                     }
                 };
                 let idempotent = match retry {
-                    Retry::Runs => false,
+                    Retry::Runs | Retry::RunsToTheEnd => false,
                     Retry::Once { request_id, idempotency_key } => {
                         assert_eq!(example["request_id"], request_id);
                         assert_eq!(example["idempotency_key"].as_str(), idempotency_key);
@@ -519,7 +551,7 @@ mod tests {
             let declared = match MessageTraits::of(&message).panes {
                 PaneScope::None => Vec::new(),
                 PaneScope::HerdrOnly(panes) => panes,
-                PaneScope::AnySource(pane) => vec![pane],
+                PaneScope::AnySource(pane) | PaneScope::Controls(pane) => vec![pane],
             };
 
             assert_eq!(declared, named, "{example}");

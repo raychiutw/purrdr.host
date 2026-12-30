@@ -141,6 +141,8 @@ pub struct HostEnvironment {
     /// `HERDR_CONFIG_PATH`(herdr config.toml 的位置，優先於預設位置)。
     pub herdr_config_file: Option<PathBuf>,
     pub claude_config_directory: Option<PathBuf>,
+    /// `CODEX_HOME`(Codex 的 config.toml 所在的資料夾)。
+    pub codex_home: Option<PathBuf>,
     /// `APPDATA`(Windows 的 herdr config 資料夾在它底下)。
     pub app_data: Option<PathBuf>,
     /// 登入帳號(Windows 結束背景程式時只結束自己的)。
@@ -163,6 +165,7 @@ impl HostEnvironment {
             xdg_config_home: non_empty("XDG_CONFIG_HOME").map(PathBuf::from),
             herdr_config_file: non_empty("HERDR_CONFIG_PATH").map(PathBuf::from),
             claude_config_directory: non_empty("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            codex_home: non_empty("CODEX_HOME").map(PathBuf::from),
             app_data: non_empty("APPDATA").map(PathBuf::from),
             user_name: non_empty(if platform == InstallPlatform::Windows { "USERNAME" } else { "USER" }),
             current_executable,
@@ -797,6 +800,12 @@ impl<S: HostSystem> Installer<S> {
             }
         };
         let mut warnings = Vec::new();
+        if autostart::stops_at_logout(&mut self.system, self.environment.platform) {
+            warnings.push(
+                "the host service stops when you log out of this computer and does not start until you log in again; run `loginctl enable-linger` to keep it running"
+                    .to_owned(),
+            );
+        }
         let pair_command = format!("{} pair", shell_quoted(&layout.executable(), self.environment.platform));
         // 安裝不碰 Tailscale:serve 還指到舊本機埠時,提醒用 `tailscale set` 更新。
         if let Some(setup) = tailscale::setup::recorded_setup(&layout.directory())
@@ -1030,6 +1039,15 @@ impl<S: HostSystem> Installer<S> {
         if let Err(failure) = crate::codex_launcher::CodexLauncher::for_home(self.environment.home.clone()).restore() {
             warnings.push(format!("the Codex launcher was not removed: {failure:?}"));
         }
+        let agent_files = crate::transcript::TranscriptEnvironment {
+            home: Some(self.environment.home.clone()),
+            codex_home: self.environment.codex_home.clone(),
+            ..Default::default()
+        };
+        if let Err(failure) = crate::codex_title_setting::CodexTitleSetting::new(&agent_files).restore_recorded() {
+            warnings.push(format!("the Codex terminal title was not restored: {failure:?}"));
+        }
+        warnings.extend(self.restore_through_herdr(record.herdr_session.as_deref()));
         if let Ok(Some(pairing)) = crate::orca::PairingStore::new(&layout.directory()).load() {
             warnings.push(format!(
                 "the Orca pairing was removed from this computer, but Orca still accepts it: {}",
@@ -1038,6 +1056,38 @@ impl<S: HostSystem> Installer<S> {
         }
         self.remove_files(&layout, &record)?;
         Ok(Uninstalled { warnings })
+    }
+
+    /// 要由 herdr 還原的:Agent 整合與推播外掛。只動安裝紀錄裡有的,沒有紀錄就不執行 herdr。回沒能還原的說明。
+    fn restore_through_herdr(&self, session: Option<&str>) -> Vec<String> {
+        let home = Some(self.environment.home.clone());
+        let herdr = self.herdr_cli.clone().unwrap_or_else(|| HerdrCli::search(session));
+        let integration = crate::agent_integration::AgentIntegration::new(herdr.clone(), home.clone());
+        let plugin = crate::push_plugin::PushPlugin::new(herdr, home);
+        let restored = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+                    Ok::<_, std::io::Error>(runtime.block_on(async {
+                        let mut warnings: Vec<String> = integration
+                            .restore_recorded()
+                            .await
+                            .into_iter()
+                            .map(|failure| format!("a herdr agent integration was not removed: {failure:?}"))
+                            .collect();
+                        if let Err(failure) = plugin.remove_recorded().await {
+                            warnings.push(format!("the push plugin was not removed from herdr: {failure}"));
+                        }
+                        warnings
+                    }))
+                })
+                .join()
+        });
+        match restored {
+            Ok(Ok(warnings)) => warnings,
+            Ok(Err(error)) => vec![format!("the herdr agent integrations and the push plugin were not removed: {error}")],
+            Err(_) => vec!["the herdr agent integrations and the push plugin were not removed".to_owned()],
+        }
     }
 
     /// 刪除主機服務的資料夾，再刪除安裝時新建、現在是空的資料夾(由深到淺)。

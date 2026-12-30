@@ -19,6 +19,7 @@ use tokio::io::AsyncReadExt;
 use crate::herdr_cli::{FileIdentity, HerdrCli, InterruptedInstall};
 use crate::herdr_client::{HerdrClient, HerdrFailure};
 use crate::herdr_socket::Platform;
+use crate::herdr_update::{HerdrReleases, OfficialReleases};
 use crate::protocol::{HerdrReadiness, HerdrSetupFailure, HerdrSetupPhase};
 use crate::version_command::{self, Outcome};
 
@@ -35,7 +36,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// 使用者環境裡會改變安裝程式下載來源或安裝位置的變數:不帶給安裝程式。
 const INSTALLER_OVERRIDES: [&str; 4] = ["HERDR_INSTALL_DIR", "HERDR_MANIFEST_URL", "HERDR_CHANNEL", "HERDR_EXPECTED_BUILD_ID"];
 /// 主機服務若是從 herdr 的 Pane 啟動的,這些變數會讓新的伺服器以為自己在 herdr 裡面。
-const NESTED_VARIABLES: [&str; 5] = ["HERDR_BIN_PATH", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID"];
+pub(crate) const NESTED_VARIABLES: [&str; 5] = ["HERDR_BIN_PATH", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID"];
 
 /// 取得官方安裝腳本。正式是 [`OfficialInstaller`](固定網址),測試換成假腳本。
 pub trait InstallerSource: Send + Sync + std::fmt::Debug {
@@ -57,35 +58,44 @@ pub struct OfficialInstaller;
 impl InstallerSource for OfficialInstaller {
     fn fetch(&self, platform: Platform) -> Result<Vec<u8>, FetchError> {
         let url = installer_url(platform);
-        let network = |error: String| FetchError::Network(format!("{url}: {error}"));
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(DOWNLOAD_TIMEOUT))
-            .https_only(true)
-            // 只認固定網址,不跟著轉址。
-            .max_redirects(0)
-            .user_agent(concat!("purrdr-host-service/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
-        let mut response = agent.get(url).call().map_err(|error| network(error.to_string()))?;
-        if response.status().as_u16() != 200 {
-            return Err(network(format!("HTTP {}", response.status())));
-        }
-        // 兩種標頭都沒有時,傳到一半斷線看起來也像傳完了。
-        let framed = ["content-length", "transfer-encoding"]
-            .iter()
-            .any(|name| response.headers().contains_key(*name));
-        let mut script = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .take(MAXIMUM_SCRIPT_BYTES)
-            .read_to_end(&mut script)
-            .map_err(|error| FetchError::Incomplete(format!("{url}: {error}")))?;
-        if !framed || !script_is_complete(platform, &script) {
+        let script = download(url, DOWNLOAD_TIMEOUT, MAXIMUM_SCRIPT_BYTES)?;
+        if !script_is_complete(platform, &script) {
             return Err(FetchError::Incomplete(format!("{url}: the downloaded script is not complete")));
         }
         Ok(script)
     }
+}
+
+/// 只走 HTTPS、不跟轉址;最多讀 `limit` bytes。
+pub(crate) fn download(url: &str, timeout: Duration, limit: u64) -> Result<Vec<u8>, FetchError> {
+    let network = |error: String| FetchError::Network(format!("{url}: {error}"));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .https_only(true)
+        // 只認固定網址,不跟著轉址。
+        .max_redirects(0)
+        .user_agent(concat!("purrdr-host-service/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let mut response = agent.get(url).call().map_err(|error| network(error.to_string()))?;
+    if response.status().as_u16() != 200 {
+        return Err(network(format!("HTTP {}", response.status())));
+    }
+    // 兩種標頭都沒有時,傳到一半斷線看起來也像傳完了。
+    let framed = ["content-length", "transfer-encoding"]
+        .iter()
+        .any(|name| response.headers().contains_key(*name));
+    let mut content = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(limit)
+        .read_to_end(&mut content)
+        .map_err(|error| FetchError::Incomplete(format!("{url}: {error}")))?;
+    if !framed {
+        return Err(FetchError::Incomplete(format!("{url}: the download is not complete")));
+    }
+    Ok(content)
 }
 
 fn installer_url(platform: Platform) -> &'static str {
@@ -110,6 +120,8 @@ fn script_is_complete(platform: Platform, script: &[u8]) -> bool {
 #[derive(Debug, Clone)]
 pub struct HerdrSetupOptions {
     pub installer: Arc<dyn InstallerSource>,
+    /// 查 herdr 最新版本的地方。
+    pub releases: Arc<dyn HerdrReleases>,
     /// 安裝程式與 herdr 伺服器看到的 `HOME`;None 沿用主機服務的(正式執行)。
     pub home: Option<PathBuf>,
     /// 安裝程式執行期限。
@@ -142,6 +154,7 @@ impl Default for HerdrSetupOptions {
     fn default() -> Self {
         HerdrSetupOptions {
             installer: Arc::new(OfficialInstaller),
+            releases: Arc::new(OfficialReleases),
             home: None,
             install_timeout: Duration::from_secs(300),
             start_timeout: Duration::from_secs(20),
@@ -260,7 +273,7 @@ pub async fn readiness(herdr: &HerdrClient, cli: &HerdrCli) -> HerdrReadiness {
 
 /// 已經知道 `ping` 失敗時的判斷;不再問一次 herdr(卡住的 herdr 每問一次要等到逾時)。
 pub async fn readiness_after(herdr: &HerdrClient, cli: &HerdrCli, failure: &HerdrFailure) -> HerdrReadiness {
-    if !matches!(failure, HerdrFailure::Unavailable(_)) || !herdr.nobody_listening().await {
+    if !matches!(failure, HerdrFailure::Unreachable(_) | HerdrFailure::Unavailable(_)) || !herdr.nobody_listening().await {
         return HerdrReadiness::Unknown;
     }
     match locate_runnable(cli).await {
@@ -294,7 +307,7 @@ pub(crate) async fn installed_version(cli: &HerdrCli) -> Option<String> {
 
 /// 找能執行的 herdr 的結果。
 #[derive(Debug)]
-enum Located {
+pub(crate) enum Located {
     Found(PathBuf),
     /// 確定沒裝(或只有我們裝到一半的):只有這個結果可以安裝。
     Missing,
@@ -311,7 +324,7 @@ fn left_untouched(path: &Path, why: Unusable) -> String {
 }
 
 /// 第一個能執行的 herdr。查找位置上有別的叫 herdr 的檔案跑不起來時,不當成沒裝。
-async fn locate_runnable(cli: &HerdrCli) -> Located {
+pub(crate) async fn locate_runnable(cli: &HerdrCli) -> Located {
     let candidates = cli.candidates();
     let mut blocked = candidates.unrunnable.first().map(|path| left_untouched(path, Unusable::NotExecutable));
     for program in candidates.files {
@@ -408,7 +421,7 @@ fn quarantined(program: &Path) -> bool {
 }
 
 /// 家目錄換掉時(測試),子程序不可再經其他變數指回真正的家目錄。
-fn isolate(command: &mut std::process::Command, home: Option<&Path>) {
+pub(crate) fn isolate(command: &mut std::process::Command, home: Option<&Path>) {
     isolate_from(command, home, std::env::vars_os().map(|(name, _)| name));
 }
 
@@ -448,7 +461,7 @@ fn set_aside(broken: &Path, directory: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// 使用者家目錄下放鎖與記號的位置。
-fn setup_home(options: &HerdrSetupOptions) -> Option<PathBuf> {
+pub(crate) fn setup_home(options: &HerdrSetupOptions) -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     options.home.clone().or_else(|| variable(name))
 }
@@ -527,7 +540,7 @@ impl SetupLock {
     }
 
     /// 給安裝程式當 stdin:鎖檔是空的,讀到就是 EOF。
-    fn stdin(&self) -> std::io::Result<Stdio> {
+    pub(crate) fn stdin(&self) -> std::io::Result<Stdio> {
         match &self.0 {
             Some(file) if cfg!(unix) => file.try_clone().map(Stdio::from),
             _ => Ok(Stdio::null()),
@@ -956,7 +969,7 @@ fn search_path_of(environment: &[u8]) -> Option<std::ffi::OsString> {
         .map(Into::into)
 }
 
-fn io_failure(error: &std::io::Error) -> HerdrSetupFailure {
+pub(crate) fn io_failure(error: &std::io::Error) -> HerdrSetupFailure {
     match error.kind() {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => HerdrSetupFailure::Permission,
         _ => HerdrSetupFailure::Other,
@@ -964,7 +977,7 @@ fn io_failure(error: &std::io::Error) -> HerdrSetupFailure {
 }
 
 /// 依安裝程式的輸出判斷失敗原因。
-fn classify(output: &str) -> HerdrSetupFailure {
+pub(crate) fn classify(output: &str) -> HerdrSetupFailure {
     let output = output.to_lowercase();
     let mentions = |needles: &[&str]| needles.iter().any(|needle| output.contains(needle));
     if mentions(&["checksum", "did not match"]) {
@@ -994,7 +1007,7 @@ fn classify(output: &str) -> HerdrSetupFailure {
 }
 
 /// 在 `parent` 下開一個只有自己能讀的新資料夾。
-fn temporary_directory(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn temporary_directory(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|error| std::io::Error::other(error.to_string()))?;
     let name: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -1048,7 +1061,7 @@ fn rename_without_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// `detail` 給 app 顯示:去掉控制序列、遮掉家目錄、只留結尾。
-fn sanitize(detail: &str, home: Option<&Path>) -> String {
+pub(crate) fn sanitize(detail: &str, home: Option<&Path>) -> String {
     let mut text = String::new();
     let mut characters = detail.chars().peekable();
     while let Some(character) = characters.next() {
@@ -1271,7 +1284,7 @@ fn spawn_server(
 }
 
 /// 輸出檔的結尾。
-fn tail(path: &Path) -> String {
+pub(crate) fn tail(path: &Path) -> String {
     let read = || -> std::io::Result<Vec<u8>> {
         let mut file = std::fs::File::open(path)?;
         let length = file.metadata()?.len();

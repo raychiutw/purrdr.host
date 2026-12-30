@@ -25,6 +25,7 @@ const LATEST_VERSION_CACHE_FILE: &str = "latest-release.json";
 pub struct HostServiceState {
     pub check: UpdateCheck,
     pub rolled_back: Option<Version>,
+    pub updating: bool,
 }
 
 /// 從 app 能做的主機服務管理(在 blocking 執行緒呼叫)。
@@ -100,10 +101,12 @@ impl<S: HostSystem> HostServiceManagement for InstalledServiceManagement<S> {
         let cache_file = ServiceLayout::of(&self.environment).directory().join(LATEST_VERSION_CACHE_FILE);
         let release_source = CachedReleaseSource::new((self.release_source)(), cache_file, self.clock.clone());
         let mut updater = Updater::new(release_source, self.location());
+        let updating = updater.is_updating();
         let check = updater.check()?;
         Ok(HostServiceState {
             check,
             rolled_back: updater.rolled_back_version(),
+            updating,
         })
     }
 
@@ -268,6 +271,7 @@ fn status_result(request_id: String, state: HostServiceState, agents_working: bo
         }),
         rolled_back: state.rolled_back.map(|version| version.to_string()),
         agents_working: Some(agents_working),
+        updating: Some(state.updating),
     })
 }
 

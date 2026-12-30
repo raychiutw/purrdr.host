@@ -17,7 +17,8 @@
 
 - `purrdr orca connect | status | disconnect`;沒有配對就不建立任何連線。監督者(`orca/supervisor.rs`)每 5 秒重讀 `<state-dir>/orca-pairing.json`,並把狀態寫到 `orca-status.json` 給 `status` 看(超過 20 秒沒更新就當作服務沒在執行)。
 - 配對連結是長期憑證(不會過期、可重複使用):只從 stdin 收,不進參數、log、稽核與錯誤訊息。只收手機範圍、位址是回送位址的連結;連上後另以 Orca 回報的 `deviceScope` 再查一次。
-- 每個 ADE 的狀態與版本只由 `ade.status` 回報(`ade_status`,#509),沒有設定的來源不進 `agent_sources`。
+- 每個 ADE 的狀態、版本、能新增什麼與怎麼安裝只由 `ade.status` 回報(#509、#544),沒有設定的來源不進 `agent_sources`。每個來源(herdr 也是)以 `AgentSource::presence` 回報,`ConnectionSessions::ades` 只補上清單已知的狀態,並在不能用時拿掉能新增的種類。herdr 只有 `not_installed` 與 `not_running` 時是 `by_purrdr`:判斷不出來時 `herdr.setup` 一定失敗。各種情況的完整回應在 `protocol/ade-status-cases.json`,主機與 app 共用。
+  - 能新增的種類(`orca/creation.rs`)看 Orca 的能力清單,Bot 與群組另以 `bots.list` 的 `botsEnabled` 看功能有沒有開(讀 1.4.326 原始碼;舊版不帶這個欄位,當成有開)。每次查詢都重問,最多等 5 秒,問不到就是 `unknown`,舊版 Orca 沒有的是 `outdated`。沒接上卻還列著時也是 `unknown`。
   - 還沒設定時,有沒有安裝看 `OrcaInstallation`:只看固定位置的檔案,每次查詢都重新看。Linux 找不到時是 `unknown`,因為 AppImage 放在哪裡都行;macOS 只看兩個「應用程式」資料夾,放在別處會說成沒安裝。
   - 版本先用連線上 `status.get` 的 `appVersion`,沒有連線才執行 Orca 的指令加 `--version`(1.4.324 在 macOS 試過,不會開啟 Orca;Windows 與 Linux 只讀過原始碼)。Windows 裝在自訂資料夾時,沒連上就沒有版本。
   - Windows 與 Linux 的位置讀自安裝檔設定,還沒在真的主機確認。
@@ -45,7 +46,7 @@
   - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
 - 在 bot 群組發言(`orca/groups.rs`,#499;以下都對真的 Orca 1.4.324 試過,除非另外註明):
   - 群組成員的對話(`bot-group-` 開頭)不能直接送訊息。主機用成員的 session 在 `bots.groups.list` 找出群組與討論串,經 `bots.groups.send` 發言;能力是 `post_to_group`,不是 `send`,舊版 app 不認得就不會提供輸入。
-  - 只呼叫 `bots.list`(成員的名字只有這裡有)、`bots.groups.list`、`bots.groups.send`,不碰會建立、修改、刪除 bot 或群組的方法。
+  - 只呼叫 `bots.list`(成員的名字只有這裡有)、`bots.groups.list`、`bots.groups.send`,發言不碰會建立、修改、刪除 bot 或群組的方法(新增在 `orca/creating.rs`)。
   - 沒有指名時,Orca 照群組的回覆設定決定誰回答,可能不是使用者正在看的 bot。主機在開頭加一行 `@名字 `(結尾多一個空格,讀回來時才分得出不是使用者打的),由這個成員回答;使用者自己打了成員的名字或 `@everyone` 就照打的送。指名的判斷(`orca/mentions.rs`)與 Orca 的 `bot-group-mentions.ts` 一致,期望值由 Orca 自己的程式算出,放在 `fixtures/orca-1.4.324/mentions.json`。
   - `messageId` 是由請求鍵算出的 UUID:同樣的識別碼加同樣的文字不會貼兩次,文字不同是 `groupMessageIdReused`。先前已經貼過一則,所以回 `Unproven`。
   - 錯誤碼一律是 `runtime_error`,原因在 `error.data.botFailure.code`。`group` 開頭的都在貼上去之前就擋下(讀原始碼);沒有原因的當成 `Unproven`。
@@ -89,6 +90,32 @@
   - 週期種類依長度:不到一天 `five_hour`、6–8 天 `week`、28–31 天 `month`,其他長度不回報;由短到長排序(herdr 的讀法同一條規則)。用量推播不帶週期種類,`month` 跨過門檻照樣通知。
   - Orca 管理的帳號一律不沿用本機讀法(email 相同也一樣)。Codex 終端機在 Orca 有管理帳號時分不出用哪一個,回報沒有。
   - Orca 回報的用量不發用量推播。
+- Agent 訊息與安靜回覆(#567,`orca/agent_mail.rs`;讀 1.4.326 原始碼):
+  - 是不是 Agent 寄的只看 journal 的 `from`,不看文字;使用者打的假信封仍是使用者的話。啟動、交辦與追加交代(`agent-start`、`agent-handoff`)是 `sent`。
+  - 主旨與內文依 `orchestration.messages[].content` 的範圍取,以 UTF-16 計。範圍缺漏或對不上就拿掉信封、任務代碼與指示行(`ORCA_INSTRUCTIONS`),新版 Orca 多了指示要補進去。
+  - 信太長時 Orca 只送「有幾封信、用什麼指令看」,沒有信封也沒有範圍:只送寄件者名稱,內文是空的。
+  - 安靜回覆只認整則就是 `NO_REPLY`。沒有帶 `accepts_agent_messages` 的 app 不送它;寫到一半的可能已經送出,寫完時要整頁重來,接回的連線也一樣(`may_hold`)。
+  - 送哪一種由 `ReadRequest::agent_messages` 決定;通知一律讀看得懂的那種,最後是安靜回覆就不帶內容。
+  - 終端機 Agent 的對話沒有寄件者欄位,Agent 寄的訊息仍顯示成使用者的話。
+- 建議提示詞(#568;讀 1.4.326 原始碼,只用假 Orca 驗過):
+  - 有 `agent-session.prompt-suggestions.v1` 才在 `agentSession.subscribe` 帶 `capabilities.promptSuggestions: 1`;較舊的 Orca 遇到不認得的參數會整個拒絕。
+  - 建議不在 journal 裡,只在沒有項目的 `batch` 帶 `promptSuggestion`(`null` 是拿掉)。每次訂閱後 Orca 都會重述現在的值,所以打開與重新開始的頁一律先帶空的 `suggestion`,不把舊的留給 app。
+  - 有人訂閱時 Orca 才讓 Agent 產生建議;主機只在 app 開著對話時訂閱。Claude 啟動時沒有人在讀的話,Orca 會拿掉產生建議的啟動選項;之後才從 app 打開的,要等 Agent 重新啟動才有建議(`claude-structured-acquisition-launch.ts`)。
+- 模型、推理強度與權限模式(#523):
+  - 只給 hello 帶 `accepts_agent_source_controls` 的連線:已發行的 app 帶了 `accepts_agent_sources` 但不認得 `next_turn`,會顯示成沒切成功。沒帶的看不到 `agent_source_controls`,讀與切都回 `agent_action_unsupported`。
+  - 來源以 `AgentControlling` 回報與切換;回 `None` 的對話(終端機裡的 Agent)由核心(`source_controls.rs`)照 herdr 同一套程序讀畫面、送鍵,先以只看畫面的連接做,要打字才接上能打字的。核心拿著 `AgentTerminals::turn` 的順位才送鍵,和回答、送訊息、停止不會交錯。
+  - Orca 原生聊天(`orca/controls.rs`):`agentSession.setOption` 只記下選擇。模型與推理強度要 `current.confirmed` 有那一項、權限模式要 `runningPermissionMode` 變成目標才算 `switched`,否則是 `next_turn`;不看 Agent 種類。
+  - Orca 回報的模型與推理強度是下一則訊息會用的值,沒有「這一輪正在用的」。回 `next_turn` 時該項帶切換前的值,之後的讀取就是新的值。
+  - Orca 不回報一種 Agent 有哪些權限模式,`modes_of` 照 Orca 1.4.326 的對照表;`auto` 在 Claude 還要目前的模型有 `supportsAutoMode`,沒說就不列(Orca 自己也不給)。推理強度含 `chatEfforts`(Claude 的 `ultracode`);模型說 `effortsKnown: false` 是不知道,不是沒有。
+  - 離開規劃時先換權限再離開。主機上 `purrdr bypass-permissions deny` 時不列也不收 `bypassPermissions`。
+- 新增專案對話、Bot 與 Bot 群組(#524,`source_creation.rs`、`orca/creating.rs`;讀 1.4.326 原始碼,只用假 Orca 驗過):
+  - `agent.launchReplay` 要 hello 時宣告 `agent.launch.v2`。`agent_session_operation_unknown` 是結果不明,其他有名稱的錯誤碼都是什麼都沒做。
+  - 新工作區不用 launch 的 `create-worktree`:Agent 沒啟動時它不說工作區有沒有建好。先 `worktree.create`(`clientMutationId`)再對它 launch。
+  - 專案的 setup 設定成「每次都問」時,沒帶 `setupDecision` 的 `worktree.create` 只回 `runtime_error`;所以先讀 `repo.hooks`,回 `setup_choice_required`,不替使用者決定要不要執行。
+  - `bots.create` 與 `bots.groups.create` 的 `clientWriteId` 只供 `clientWrite.answer` 查結果,重送會再做一次;不重做靠主機自己的 `accepted_requests`。
+  - `runtime_error` 分不出有沒有做,一律當成不明。
+  - `worktree.list` 不帶 `limit` 只回 200 個。`agentSession.modelCatalog` 帶 `waitForListing` 時最多等約一分半。
+  - `agent_source.projects` 的專案是 Orca 的 repo;`bots.create` 的 `projectId` 是 Orca 的 project,用 `project.list` 對應。只列這台主機上的,SSH 與別台主機的不列。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

@@ -9,7 +9,7 @@
 //! - **建議提示詞**:表裡 `suggestion` 為真的 Agent(Claude Code)才讀,其他是 `unsupported`;要含 ANSI 的畫面(建議只能從 SGR 2 dim 認出來)。
 //!   畫面上有輸入列、但輸入框不完整(找不到下緣分隔線)或有認不得的跳脫序列時是 `unknown` 並記診斷(只有類別、Agent 與版本,
 //!   不含畫面內容);沒有輸入列、使用者打了字、剛開 session 的 `Try "…"` 範例都是 `none`。
-//! - 同一次請求最多讀一次畫面:要建議時讀 ANSI,即時預覽用去掉跳脫序列的同一份。
+//! - 同一次請求最多讀一次畫面:要建議時讀 ANSI,即時預覽用去掉跳脫序列的同一份。要狀態列時讀整個畫面(它的位置要用畫面總列數),其他項目仍只看最後 40 列。
 //!
 //! 純函式 [`live_preview`]、[`suggestion`] 不讀檔、不連 herdr;共用案例在 `protocol/screen-preview-cases.json`。
 
@@ -41,7 +41,7 @@ const MINIMUM_LENGTH: usize = 20;
 /// 從錨點往上最多收幾行。
 const MAXIMUM_LINES: usize = 8;
 /// 讀 Pane 畫面的行數(同 app 以前的 `pane.read`)。
-const SCREEN_LINES: i64 = 40;
+const SCREEN_LINES: usize = 40;
 
 fn reading(state: ScreenReadingState) -> ScreenReading {
     ScreenReading { state, text: None }
@@ -556,6 +556,15 @@ async fn agent_version(environment: &TranscriptEnvironment, session: AgentSessio
     .await
 }
 
+/// 畫面最下面 `rows` 列。
+fn last_rows(screen: &str, rows: usize) -> &str {
+    let content = screen.strip_suffix('\n').unwrap_or(screen);
+    content
+        .rmatch_indices('\n')
+        .nth(rows - 1)
+        .map_or(screen, |(line_end, _)| &screen[line_end + 1..])
+}
+
 /// `pane.screen_state`:讀一次畫面,判讀要的項目。
 pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment: &TranscriptEnvironment, request: PaneScreenState) -> ServerMessage {
     if !pane_terminal::is_valid_target(&request.pane_id) {
@@ -599,37 +608,46 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
         result.status_bar = Some(screen_agents::unsupported_status_bar());
     }
     if wants_preview || reads_suggestion || reads_agents_pane || reads_status_bar {
-        let params = if reads_suggestion {
-            json!({"pane_id": request.pane_id, "source": "visible", "format": "ansi", "strip_ansi": false, "lines": SCREEN_LINES})
+        let mut params = if reads_suggestion {
+            json!({"pane_id": request.pane_id, "source": "visible", "format": "ansi", "strip_ansi": false})
         } else {
-            json!({"pane_id": request.pane_id, "source": "visible", "format": "text", "lines": SCREEN_LINES})
+            json!({"pane_id": request.pane_id, "source": "visible", "format": "text"})
         };
-        let screen = match herdr.request("pane.read", params).await {
+        if !reads_status_bar {
+            params["lines"] = json!(SCREEN_LINES);
+        }
+        let (whole, truncated) = match herdr.request("pane.read", params).await {
             Ok(response) => match response["read"]["text"].as_str() {
-                Some(text) => text.to_owned(),
+                Some(text) => (text.to_owned(), response["read"]["truncated"] == true),
                 None => return error(Some(request.request_id), ErrorCode::HerdrError, "herdr pane.read returned no text"),
             },
             Err(failure) => return herdr_error(request.request_id, "pane.read", failure),
         };
+        let screen = last_rows(&whole, SCREEN_LINES);
         if wants_preview {
-            let mut preview = live_preview(&profile.preview, &screen, None);
+            let mut preview = live_preview(&profile.preview, screen, None);
             // 預覽已是最後一則 Agent 回覆的一部分(已寫進對話紀錄)就不再顯示。
             if preview.state == ScreenReadingState::Text
                 && let (Some(session), Some(kind)) = (session.clone(), kind)
                 && let Some(reply) = last_reply(environment, session, kind).await
             {
-                preview = live_preview(&profile.preview, &screen, Some(&reply));
+                preview = live_preview(&profile.preview, screen, Some(&reply));
             }
             result.live_preview = Some(preview);
         }
         if reads_suggestion {
-            result.suggestion = Some(suggestion(kind, &screen));
+            result.suggestion = Some(suggestion(kind, screen));
         }
         if reads_agents_pane {
-            result.agents_pane = Some(screen_agents::agents_pane(&screen));
+            result.agents_pane = Some(screen_agents::agents_pane(screen));
         }
         if reads_status_bar {
-            result.status_bar = Some(screen_agents::status_bar(&screen));
+            let mut bar = screen_agents::status_bar(&whole);
+            if truncated {
+                (bar.bottom_rows, bar.screen_rows) = (None, None);
+            }
+            bar.whole_screen = bar.screen_rows.map(|_| true);
+            result.status_bar = Some(bar);
         }
     }
 
