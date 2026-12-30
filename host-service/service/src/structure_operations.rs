@@ -139,7 +139,7 @@ pub(crate) async fn tab_close(herdr: &HerdrState, request: TabClose) -> ServerMe
         request_id: &request.request_id,
         method: "tab.close",
     };
-    let workspace_id = match refusal.unless_checked(check_tab_closes_alone(herdr, &refusal, &request.tab_id)).await {
+    let workspace_id = match refusal.within_limit(check_tab_closes_alone(herdr, &refusal, &request.tab_id)).await {
         Ok(workspace_id) => workspace_id,
         Err(reply) => return *reply,
     };
@@ -161,7 +161,7 @@ pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose)
         method: "workspace.close",
     };
     let check = check_workspace_closes_alone(herdr, &refusal, &request.workspace_id);
-    if let Err(reply) = refusal.unless_checked(check).await {
+    if let Err(reply) = refusal.within_limit(check).await {
         return *reply;
     }
     match herdr.client().request("workspace.close", json!({"workspace_id": request.workspace_id})).await {
@@ -193,7 +193,7 @@ struct CloseRefusal<'a> {
 }
 
 impl CloseRefusal<'_> {
-    async fn unless_checked<T>(&self, check: impl Future<Output = Result<T, Box<ServerMessage>>>) -> Result<T, Box<ServerMessage>> {
+    async fn within_limit<T>(&self, check: impl Future<Output = Result<T, Box<ServerMessage>>>) -> Result<T, Box<ServerMessage>> {
         tokio::time::timeout(CLOSE_CHECK_WAIT, check).await.unwrap_or_else(|_| {
             let message = "herdr did not say what else would close in time";
             Err(self.unsent(error(Some(self.request_id.to_owned()), ErrorCode::HerdrUnavailable, message)))
@@ -234,17 +234,23 @@ impl CloseRefusal<'_> {
 /// 這版 herdr 關閉主要的 checkout 時自己會擋;較舊的會把同一個 repo 的 Workspace 一起關掉並回成功(查自 herdr 0.8.2 的原始碼)。
 /// 0.9.0 正式版之前的測試版說不準。
 fn refuses_to_close_groups(version: Option<&str>) -> bool {
-    is_released_since(version, "0.9.0", (0, 9, 0))
+    is_released_since(version, (0, 9, 0))
 }
 
 /// 這版 herdr 在另一個主要的 checkout 也開著時只關自己;較舊的仍會全部關掉(查自 herdr 0.9.3 與 0.9.4 的原始碼)。
 fn spares_worktrees_of_another_main(version: Option<&str>) -> bool {
-    is_released_since(version, "0.9.4", (0, 9, 4))
+    is_released_since(version, (0, 9, 4))
+}
+
+/// 這版 herdr 不關 Workspace 的最後一個 Tab,回 `tab_close_failed`(查自 herdr 0.7.5 與 0.8.0 的原始碼)。
+fn keeps_last_tabs(version: Option<&str>) -> bool {
+    version.and_then(parse_version).is_some_and(|version| version < (0, 8, 0))
 }
 
 /// 是這個正式版或更新的;它之前的測試版不算。
-fn is_released_since(version: Option<&str>, release: &str, parsed: (u64, u64, u64)) -> bool {
-    version == Some(release) || version.and_then(parse_version).is_some_and(|version| version > parsed)
+fn is_released_since(version: Option<&str>, release: (u64, u64, u64)) -> bool {
+    let (major, minor, patch) = release;
+    version == Some(format!("{major}.{minor}.{patch}").as_str()) || version.and_then(parse_version).is_some_and(|version| version > release)
 }
 
 /// 確認關閉 `closing` 不會連帶關掉別的 Workspace;不能關時回傳要給 app 的錯誤,什麼都還沒送。
@@ -277,8 +283,9 @@ async fn check_tab_closes_alone(herdr: &HerdrState, refusal: &CloseRefusal<'_>, 
     if beside.is_empty() {
         return Ok(workspace_id);
     }
+    let version = herdr_version(herdr, refusal).await?;
     let is_another_main_open = beside.iter().any(|workspace| is_linked(workspace) == Some(false));
-    if is_another_main_open && spares_worktrees_of_another_main(herdr_version(herdr, refusal).await?.as_deref()) {
+    if keeps_last_tabs(version.as_deref()) || is_another_main_open && spares_worktrees_of_another_main(version.as_deref()) {
         return Ok(workspace_id);
     }
     Err(refusal.others_would_close(&snapshot, &workspace_id))

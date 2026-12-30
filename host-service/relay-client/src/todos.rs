@@ -8,7 +8,7 @@ pub enum Todos {
     /// 主機沒有提供,不代表 Agent 沒有列:主機太舊、看不出這段對話有沒有列,或對話讀不到。
     /// 主機認得 Claude Code 的 Task 工具與 `TodoWrite`、Codex 的 `update_plan`。這些工具不一定有開:Claude Code 較新的模型與 Codex 預設都沒有。Task 工具只記改了什麼,主機沒讀到全部時不給清單;Codex 包在程式裡的呼叫看不到。
     NotProvided,
-    /// 主機讀過的範圍裡 Agent 還沒列過。
+    /// Agent 還沒列過;主機從頭讀過才會這樣說。
     NoneYet,
     /// 最新的整份清單,照 Agent 的順序;空的是全部清掉了。
     Listed(Vec<Todo>),

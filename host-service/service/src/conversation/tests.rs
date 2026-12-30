@@ -67,6 +67,25 @@ fn a_missing_list_only_means_none_yet_when_the_calls_can_be_seen() {
 }
 
 #[test]
+fn a_missing_list_is_not_none_yet_when_only_part_of_the_conversation_was_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("conversation.jsonl");
+    let call = |name: &str, arguments: &str| {
+        json!({"type": "response_item", "payload": {"type": "function_call", "name": name, "arguments": arguments}}).to_string() + "\n"
+    };
+    let plan = call("update_plan", r#"{"plan":[{"step":"寫測試","status":"pending"}]}"#);
+    let said = json!({"type": "event_msg", "payload": {"type": "user_message", "message": "哈囉"}}).to_string() + "\n";
+    let read = |calls: usize| {
+        std::fs::write(&path, plan.clone() + &call("exec_command", "{}").repeat(calls) + &said).unwrap();
+        let (_, stream) = snapshot(&path, AgentKind::Codex, 1, None).unwrap();
+        let progress = stream.facts.page_progress();
+        progress.map(|progress| (progress.todos.is_some(), progress.todos_known))
+    };
+    assert_eq!(read(3), Some((true, Some(true))));
+    assert_eq!(read(LOOKBACK_LINES * 3), None, "列過的在沒讀到的那一段");
+}
+
+#[test]
 fn a_malformed_list_leaves_the_last_one() {
     let list = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"TodoWrite","input":{"todos":[{"content":"寫測試","status":"pending"}]}}]}}"#;
     let malformed = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"TodoWrite","input":{"todos":"寫測試"}}]}}"#;

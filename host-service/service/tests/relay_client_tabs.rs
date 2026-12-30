@@ -112,7 +112,7 @@ async fn closing_the_last_tab_does_not_close_the_other_worktrees(way: Way) {
     let named = Some(vec!["w2 name".to_owned(), "w5 name".to_owned()]);
 
     host.herdr.set_reply("session.snapshot", last_tab_beside_worktrees());
-    for version in ["0.7.2", "0.8.2", "0.9.0", "0.9.5"] {
+    for version in ["0.8.0", "0.8.2", "0.9.0", "0.9.5", "unknown"] {
         host.herdr.set_reply("ping", herdr_version(version));
         assert_eq!(why_not_closed(&connection, "w1:t1").await, (Error::WorktreesOpen, named.clone()), "{version}");
     }
@@ -127,6 +127,22 @@ async fn closing_the_last_tab_does_not_close_the_other_worktrees(way: Way) {
     assert_eq!(within(connection.close_tab(&tab("w1:t1"))).await, Ok(()), "不是最後一個");
     assert_eq!(within(connection.close_tab(&tab("w2:t1"))).await, Ok(()), "worktree 只關它自己");
     assert_eq!(host.herdr.count("tab.close"), 5);
+}
+
+async fn a_herdr_that_keeps_the_last_tab_is_asked_and_refuses(way: Way) {
+    let host = RelayHost::start(herdr_with_tabs().await).await;
+    let connection = host.connect(way).await;
+    host.herdr.set_reply("session.snapshot", last_tab_beside_worktrees());
+    host.herdr.set_reply("tab.close", refusal("tab_close_failed"));
+    for version in ["0.7.2", "0.7.5"] {
+        host.herdr.set_reply("ping", herdr_version(version));
+        assert_eq!(
+            why_not_closed(&connection, "w1:t1").await,
+            (Error::HerdrRefused, None),
+            "關掉 worktree 也沒有用"
+        );
+    }
+    assert_eq!(host.herdr.count("tab.close"), 2);
 }
 
 async fn the_last_tab_beside_another_main_checkout_follows_the_herdr_version(way: Way) {
@@ -215,6 +231,7 @@ crate::each_way! {
     what_closing_a_tab_ends_is_known_beforehand
     a_tab_that_was_not_changed_says_why
     closing_the_last_tab_does_not_close_the_other_worktrees
+    a_herdr_that_keeps_the_last_tab_is_asked_and_refuses
     the_last_tab_beside_another_main_checkout_follows_the_herdr_version
     a_last_tab_is_not_closed_when_the_other_worktrees_are_unknown
     a_last_tab_herdr_asks_to_confirm_says_which_worktrees_are_open

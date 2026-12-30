@@ -21,7 +21,7 @@ jobs:
   host-service:
     name: 主機服務測試(cargo test,${{ matrix.os }},${{ matrix.transport }})
     runs-on: ${{ matrix.os }}
-    # macOS 平常 31～37 分鐘,runner 慢的時候超過 40 分鐘;Windows 平常約 22 分鐘。
+    # macOS 平常 31～37 分鐘,runner 慢的時候超過 40 分鐘。
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || startsWith(matrix.os, 'windows') && 40 || 25 }}
     strategy:
       fail-fast: false

@@ -116,6 +116,8 @@ pub struct ConversationFacts {
     calls_tools: bool,
     /// Codex 把工具包在程式裡呼叫,裡面有沒有列待辦看不出來。
     wraps_tools: bool,
+    /// 只讀到一部分,更早的沒有看過。
+    misses_earlier: bool,
     permission_mode: Option<&'static str>,
     observed_permission_modes: Vec<&'static str>,
     /// 最後一筆 `/effort ultracode` 指令輸出的結果(`on`／`off`;Claude Code)。
@@ -164,9 +166,7 @@ impl ConversationFacts {
             observed_permission_modes: (!self.observed_permission_modes.is_empty())
                 .then(|| self.observed_permission_modes.iter().map(|mode| (*mode).to_owned()).collect()),
         };
-        let is_empty =
-            progress.context.is_none() && progress.todos.is_none() && progress.permission_mode.is_none() && progress.observed_permission_modes.is_none();
-        (!is_empty).then_some(progress)
+        unless_empty(progress)
     }
 
     /// 對話頁用的進度,也說看不看得出有沒有待辦。
@@ -174,7 +174,7 @@ impl ConversationFacts {
         let todos_known = if self.uses_tasks && self.tasks.todos().is_none() {
             Some(false)
         } else {
-            (self.calls_tools && !self.wraps_tools).then_some(true)
+            (self.calls_tools && !self.wraps_tools && !self.misses_earlier).then_some(true)
         };
         if todos_known.is_none() {
             return self.progress();
@@ -758,10 +758,14 @@ fn lookback(path: &Path, agent: AgentKind, from: u64, facts: &mut ConversationFa
     }
     match transcript::window(path, from, LOOKBACK_LINES, Some(LOOKBACK_BYTES)) {
         Ok(earlier) => {
+            facts.misses_earlier = earlier.start > 0;
             fold_facts(facts, agent, &earlier.records);
             earlier.records
         }
-        Err(_) => Vec::new(),
+        Err(_) => {
+            facts.misses_earlier = true;
+            Vec::new()
+        }
     }
 }
 
@@ -1136,7 +1140,10 @@ pub(crate) fn preview(path: &Path, agent: AgentKind, key: String, known_version:
 
 /// 列表預覽只帶內容;什麼都不剩就沒有進度。
 fn without_todos_known(progress: ConversationProgress) -> Option<ConversationProgress> {
-    let progress = ConversationProgress { todos_known: None, ..progress };
+    unless_empty(ConversationProgress { todos_known: None, ..progress })
+}
+
+fn unless_empty(progress: ConversationProgress) -> Option<ConversationProgress> {
     let is_empty = progress.context.is_none() && progress.todos.is_none() && progress.permission_mode.is_none() && progress.observed_permission_modes.is_none();
     (!is_empty).then_some(progress)
 }
