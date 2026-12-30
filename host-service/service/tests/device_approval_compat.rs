@@ -175,6 +175,7 @@ fn new_error_codes_become_codes_a_pre_0_56_app_knows() {
         message: "x".to_owned(),
         herdr_code: None,
         supported_protocol_versions: None,
+        minimum_herdr_version: None,
     });
     let ServerMessage::ErrorMessage(mapped) = for_legacy_app(message) else {
         panic!("不是 error")
