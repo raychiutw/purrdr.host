@@ -633,7 +633,7 @@ async fn claude_tasks_in_a_terminal_go_away_once_they_are_uncertain() {
     );
     let mut transcript = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     std::io::Write::write_all(&mut transcript, changed.as_bytes()).unwrap();
-    assert_eq!(update(&mut client).await["progress"], json!({}));
+    assert_eq!(update(&mut client).await["progress"], json!({"todos_known": false}));
 }
 
 /// 開著時讀到 5,000,接著對話紀錄變成 `rewritten`、Orca 回報倒帶:回傳開啟與重來的兩頁。

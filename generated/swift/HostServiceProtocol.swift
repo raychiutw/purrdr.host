@@ -3925,11 +3925,11 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 對話的進度(最新值)。context 採主機服務口徑(ADR-0023,同 transcript.update.context,另加 Pi/OMP:contextSnapshot.promptTokens,沒有就 input + cacheRead + cacheWrite,中斷或出錯的輪次不算);Grok 沒有。todos 是最新一份整份清單(Claude 的 TodoWrite 或 Task 工具、Codex 的 update_plan);Task 工具只記改了什麼,主機沒讀到全部時不帶。增量帶了 progress 而沒有 todos,就是原本的清單說不準了。
+    /// 對話的進度(最新值)。context 採主機服務口徑(ADR-0023,同 transcript.update.context,另加 Pi/OMP:contextSnapshot.promptTokens,沒有就 input + cacheRead + cacheWrite,中斷或出錯的輪次不算);Grok 沒有。todos 是最新一份整份清單(Claude 的 TodoWrite 或 Task 工具、Codex 的 update_plan);Task 工具只記改了什麼,主機沒讀到全部時不帶,列表預覽一律不帶。
     public struct ConversationProgress: Codable, Sendable, Equatable {
         public var context: TranscriptContext?
         public var todos: [ConversationTodo]?
-        /// 主機看得出這段對話有沒有列待辦(目前只有直接呼叫工具的 Codex):true 而沒有 todos 就是主機讀過的範圍裡還沒列過。沒有這欄又沒有 todos 時,不知道有沒有。
+        /// 主機看得出這段對話有沒有列待辦(目前只有直接呼叫工具的 Codex):true 而沒有 todos 就是主機讀過的範圍裡還沒列過。false 是列過但主機說不準現在的內容,之前的清單不算數。沒有這欄又沒有 todos 時,不知道有沒有。
         public var todosKnown: Bool?
         /// Claude 的目前權限模式(對話紀錄最後一筆 permission-mode 行或使用者行的 permissionMode;default、manual 也算 normal,bypass 算 bypassPermissions;認不得的值略過)。
         public var permissionMode: String?

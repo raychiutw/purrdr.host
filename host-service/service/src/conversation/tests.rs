@@ -62,6 +62,8 @@ fn a_missing_list_only_means_none_yet_when_the_calls_can_be_seen() {
     assert_eq!(known("codex", &[start, direct]), Some(true));
     assert_eq!(known("codex", &[direct, wrapped]), None);
     assert_eq!(known("claude", &[claude]), None);
+    let [asked, answered] = updated("8", "completed");
+    assert_eq!(known("claude", &[&asked, &answered]), Some(false), "列過但說不準");
 }
 
 #[test]
@@ -160,6 +162,62 @@ fn claude_tasks_someone_else_touched_are_not_shown() {
     assert_eq!(last_list(&[first.clone(), without_details]), None, "看不出結果");
     assert_eq!(last_list(&[created("a", "一")]), None, "不認得的編號");
     assert_eq!(last_list(&[first.clone(), first]), listed(&[("一", "pending")]), "從 1 重新編");
+}
+
+#[test]
+fn a_claude_task_that_was_changed_out_of_sight_is_not_shown() {
+    let mut finished = updated("1", "completed");
+    finished[1] = finished[1].replace(r#""from":"pending""#, r#""from":"in_progress""#);
+    assert!(finished[1].contains("in_progress"));
+    assert_eq!(last_list(&[created("1", "一"), finished]), None);
+}
+
+#[test]
+fn numbers_are_still_checked_after_the_whole_list_was_seen() {
+    let whole = |ids: &[&str]| {
+        let tasks: Vec<_> = ids.iter().map(|id| json!({"id": id, "subject": id, "status": "pending"})).collect();
+        task_call("TaskList", json!({}), json!({"tasks": tasks}))
+    };
+    let joined = |ids: &[&str]| listed(&ids.iter().map(|id| (*id, "pending")).collect::<Vec<_>>());
+    assert_eq!(
+        last_list(&[whole(&["2", "3"]), created("5", "5")]),
+        joined(&["2", "3", "5"]),
+        "第 4 項可能早就刪了"
+    );
+    assert_eq!(last_list(&[whole(&["2", "3"]), created("5", "5"), created("7", "7")]), None);
+    assert_eq!(last_list(&[created("1", "1"), whole(&["1"]), created("3", "3")]), None);
+    assert_eq!(last_list(&[whole(&["2", "3"]), created("1", "1")]), joined(&["1"]), "重新編號");
+}
+
+#[test]
+fn a_whole_list_read_while_something_else_changed_is_not_used() {
+    let [asked, answered] = task_call("TaskList", json!({}), json!({"tasks": [{"id": "1", "subject": "一", "status": "pending"}]}));
+    let [finishing, finished] = updated("1", "completed");
+    let lines = [created("1", "一"), [asked, finishing], [finished, answered]];
+    assert_eq!(last_list(&lines), listed(&[("一", "completed")]));
+}
+
+#[test]
+fn a_forked_claude_conversation_starts_its_own_list() {
+    let forked: Vec<&str> = include_str!("../../../../fixtures/claude-2.1.358/tasks-forked.jsonl").lines().collect();
+    let lists = lists_along(&forked);
+    assert_eq!(lists[lists.len() - 2..], [None, listed(&[("分支", "pending")])]);
+    let again = [created("1", "舊一"), created("2", "舊二"), created("2", "新二"), created("1", "新一")];
+    assert_eq!(last_list(&again), listed(&[("新一", "pending"), ("新二", "pending")]), "一起列的順序顛倒");
+}
+
+#[test]
+fn a_finished_list_claude_cleared_does_not_come_back_with_the_next_one() {
+    let recorded = include_str!("../../../../fixtures/claude-2.1.358/tasks-all-done.jsonl");
+    let done = listed(&[("甲", "completed"), ("乙", "completed")]);
+    let lists = lists_along(&recorded.lines().collect::<Vec<_>>());
+    assert_eq!(lists[lists.len() - 2..], [done, listed(&[("丙", "pending")])]);
+    let not_interactive = recorded.replace(r#""entrypoint":"cli""#, r#""entrypoint":"sdk-cli""#);
+    let until_created: Vec<&str> = not_interactive.lines().take_while(|line| !line.contains(r#""tasks":["#)).collect();
+    assert_eq!(
+        lists_along(&until_created).pop().flatten(),
+        listed(&[("甲", "completed"), ("乙", "completed"), ("丙", "pending")])
+    );
 }
 
 #[test]

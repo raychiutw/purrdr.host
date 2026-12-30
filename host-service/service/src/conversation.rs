@@ -93,8 +93,7 @@ fn validated_cursor(path: &Path, offset: u64, expected: &str) -> Option<(Vec<u8>
 
 // MARK: - metadata 與進度
 
-/// 讀不出任何進度。原本有、後來說不準時也要送,對方才不會留著舊的。
-pub(crate) const NO_PROGRESS: ConversationProgress = ConversationProgress {
+const NO_PROGRESS: ConversationProgress = ConversationProgress {
     context: None,
     todos: None,
     todos_known: None,
@@ -172,13 +171,25 @@ impl ConversationFacts {
 
     /// 對話頁用的進度,也說看不看得出有沒有待辦。
     pub(crate) fn page_progress(&self) -> Option<ConversationProgress> {
-        if !self.calls_tools || self.wraps_tools {
+        let todos_known = if self.uses_tasks && self.tasks.todos().is_none() {
+            Some(false)
+        } else {
+            (self.calls_tools && !self.wraps_tools).then_some(true)
+        };
+        if todos_known.is_none() {
             return self.progress();
         }
         Some(ConversationProgress {
-            todos_known: Some(true),
+            todos_known,
             ..self.progress().unwrap_or(NO_PROGRESS)
         })
+    }
+
+    /// 列表預覽用的進度。接著上次讀的那一段看不出 Task 工具的整份清單,app 會沿用舊的,所以都不帶。
+    fn preview_progress(mut self) -> Option<ConversationProgress> {
+        self.tasks = ClaudeTasks::default();
+        self.uses_tasks = false;
+        self.progress()
     }
 
     /// Agent 版本:只認長得像版本的字串(英數、點、連字號、加號,最多 32 字元),不收任意文字。
@@ -731,7 +742,7 @@ impl StreamState {
     }
 
     fn changed_progress(&mut self) -> Option<ConversationProgress> {
-        let current = self.facts.page_progress().or_else(|| self.sent_progress.is_some().then_some(NO_PROGRESS));
+        let current = self.facts.page_progress();
         (current.is_some() && current != self.sent_progress).then(|| {
             self.sent_progress.clone_from(&current);
             current.unwrap()
@@ -1119,7 +1130,7 @@ pub(crate) fn preview(path: &Path, agent: AgentKind, key: String, known_version:
         date: last.as_ref().and_then(|last| last.date.clone()),
         is_from_user: last.as_ref().map(|last| last.is_from_user),
         may_contain_secret: last.as_ref().map(|last| crate::push_preview::may_contain_secret(&last.text)),
-        progress: facts.progress(),
+        progress: facts.preview_progress(),
     })
 }
 

@@ -788,7 +788,7 @@ async fn claude_tasks_follow_the_conversation_and_go_away_once_they_are_uncertai
         "toolUseResult": {"success": true, "taskId": "8", "updatedFields": ["status"], "statusChange": {"from": "pending", "to": "completed"}}});
     append(&transcript, &format!("{call}\n{result}\n"));
     let uncertain = client.receive().await;
-    assert_eq!(uncertain["page"]["progress"], json!({}), "清單說不準了也要說");
+    assert_eq!(uncertain["page"]["progress"], json!({"todos_known": false}));
 }
 
 #[tokio::test]

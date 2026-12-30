@@ -57,8 +57,10 @@ impl Todos {
         let progress = progress?;
         let now = match (progress.todos, progress.todos_known) {
             (Some(todos), _) => Todos::Listed(todos.into_iter().map(Todo::from).collect()),
+            (None, Some(false)) => Todos::NotProvided,
+            (None, _) if matches!(self, Todos::Listed(_)) => return None,
             (None, Some(true)) => Todos::NoneYet,
-            (None, None | Some(false)) => Todos::NotProvided,
+            (None, None) => Todos::NotProvided,
         };
         (now != *self).then_some(now)
     }

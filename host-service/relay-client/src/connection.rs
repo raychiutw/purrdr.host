@@ -5071,14 +5071,15 @@ mod tests {
                 .await;
             assert_eq!(soon(todos.next()).await, Some(todo("寫測試", status)));
         }
+        host.reply(update(progressing(false, json!({"todos_known": true})))).await;
         host.reply(update(page(false, "c2", None, &["b"]))).await;
-        assert!(timeout(Duration::from_secs(1), todos.next()).await.is_err(), "沒帶進度就是沒變");
+        assert!(timeout(Duration::from_secs(1), todos.next()).await.is_err(), "沒帶清單就是沒變");
         assert_eq!(
             soon(conversation.todos().next()).await,
             Some(todo("寫測試", TodoStatus::Unknown)),
             "後來才看的也有"
         );
-        host.reply(update(progressing(false, json!({})))).await;
+        host.reply(update(progressing(false, json!({"todos_known": false})))).await;
         assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided), "主機說不準了,不留舊的");
         host.reply(update(progressing(false, json!({"todos": []})))).await;
         assert_eq!(soon(todos.next()).await, Some(Todos::Listed(Vec::new())), "全部清掉");
