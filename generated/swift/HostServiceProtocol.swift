@@ -5562,7 +5562,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 關閉 tab(herdr tab.close):裡面的 pane 與程序都會停止。關掉 workspace 的最後一個 tab 時,herdr 連 workspace 一起關(實測 herdr 0.9.5:仍回成功、不回錯誤);若那是 herdr 唯一的 workspace,herdr 會另開一個空的新 workspace(新的 workspace_id)。app 要關最後一個 tab 前應先提示使用者「會一併關閉這個 Workspace」。tab 不存在時以 herdr_error 回報(herdr_code tab_not_found)。
+    /// 關閉 tab(herdr tab.close):裡面的 pane 與程序都會停止。關掉 workspace 的最後一個 tab 時,herdr 連 workspace 一起關(實測 herdr 0.9.5:仍回成功、不回錯誤);若那是 herdr 唯一的 workspace,herdr 會另開一個空的新 workspace(新的 workspace_id)。app 要關最後一個 tab 前應先提示使用者「會一併關閉這個 Workspace」。關掉最後一個 tab 會連同 repo 的 worktree workspace 一起關時不關,回報和 workspace.close 相同的錯誤與 open_worktrees;主機送出前先確認,確認不了就不關。tab 不存在時以 herdr_error 回報(herdr_code tab_not_found)。
     public struct TabClose: Codable, Sendable, Equatable {
         public var requestId: String
         public var tabId: String
@@ -12957,7 +12957,7 @@ extension HostServiceProtocol {
         public var herdrState: HerdrReadiness?
         /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼拒絕了這個改變(herdr_code),或與 herdr 無關的錯誤。
         public var mayHaveReachedHerdr: Bool?
-        /// herdr_code 是 workspace_group_close_required 時,同一個 repo 還開著而擋住關閉的 worktree:各自的 Workspace 與它的名稱,至少一個。省略是主機說不準有哪些,或主機較舊。
+        /// herdr_code 是 workspace_group_close_required 或 confirmation_required 時,同一個 repo 還開著而擋住關閉的 worktree:各自的 Workspace 與它的名稱,至少一個。省略是主機說不準有哪些,或主機較舊。
         public var openWorktrees: [Workspace]?
         /// code 是 device_approval_closed 時,true 是這次的驗證碼不對而且錯滿 5 次,這筆因此作廢。省略是別的原因已經結束,或主機較舊而沒有說。
         public var codeAttemptsExceeded: Bool?

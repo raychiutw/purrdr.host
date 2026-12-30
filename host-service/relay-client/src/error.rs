@@ -118,7 +118,7 @@ pub enum Error {
     WorkspaceGone,
     /// Tab 已經不在主機上;什麼都沒做。
     TabGone,
-    /// 同一個 repo 的其他 worktree 還開著,herdr 不關這個 Workspace;什麼都沒做。
+    /// 同一個 repo 的其他 worktree 還開著,關掉這個 Workspace 或它的最後一個 Tab 會連它們一起關;什麼都沒做。
     WorktreesOpen,
     /// Pane 已經不在主機上;什麼都沒做。
     PaneGone,
@@ -352,7 +352,7 @@ impl Error {
                 "workspace_not_found" => Error::WorkspaceGone,
                 "tab_not_found" => Error::TabGone,
                 "pane_not_found" | "agent_pane_not_found" => Error::PaneGone,
-                "workspace_group_close_required" => Error::WorktreesOpen,
+                "workspace_group_close_required" | "confirmation_required" => Error::WorktreesOpen,
                 "unsupported_agent_kind" => Error::AgentUnsupported,
                 "agent_pane_busy" => Error::PaneBusy,
                 "agent_name_taken" => Error::AgentNameTaken,
@@ -488,7 +488,7 @@ impl std::fmt::Display for Error {
             Error::WorkspaceGone => "This workspace is no longer on the host, so nothing was done; choose another one.",
             Error::TabGone => "This tab is no longer on the host, so nothing was done.",
             Error::WorktreesOpen => {
-                "Other worktrees of the same repository are still open, so herdr did not close this workspace; close them first, or leave it open."
+                "Other worktrees of the same repository are still open, so nothing was closed; close them first, or leave this workspace open."
             }
             Error::PaneGone => "This pane is no longer on the host, so nothing was done.",
             Error::AgentUnsupported => "herdr on the host cannot start this agent, so nothing was done; choose another one, or update herdr there.",

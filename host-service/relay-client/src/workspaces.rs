@@ -3,7 +3,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use purrdr_protocol::{Agent, AgentSession, AgentsListResult, ClientMessage, Layout, ServerMessage, ShellActivity, WorkspaceClose, WorkspaceRename};
+use purrdr_protocol::{
+    Agent, AgentSession, AgentsListResult, ClientMessage, ErrorMessage, Layout, ServerMessage, ShellActivity, WorkspaceClose, WorkspaceRename,
+};
 use tokio::time::{Instant, sleep_until};
 
 use crate::capability::Capability;
@@ -219,6 +221,17 @@ impl From<purrdr_protocol::Workspace> for OpenWorktree {
     }
 }
 
+impl CloseError {
+    pub(crate) fn of(reason: Error, answer: Option<Box<ErrorMessage>>) -> Self {
+        let open_worktrees = answer
+            .filter(|_| reason == Error::WorktreesOpen)
+            .and_then(|answer| answer.open_worktrees)
+            .filter(|open| !open.is_empty())
+            .map(|open| open.into_iter().map(OpenWorktree::from).collect());
+        CloseError { reason, open_worktrees }
+    }
+}
+
 impl From<Error> for CloseError {
     fn from(reason: Error) -> Self {
         CloseError { reason, open_worktrees: None }
@@ -242,14 +255,7 @@ pub(crate) async fn close(host: &Host, workspace: &WorkspaceId) -> Result<(), Cl
     {
         Ok(ServerMessage::WorkspaceCloseResult(_)) => Ok(()),
         Ok(_) => Err(Error::OutcomeUnknown.into()),
-        Err((reason, answer)) => Err(CloseError {
-            reason,
-            open_worktrees: answer
-                .filter(|_| reason == Error::WorktreesOpen)
-                .and_then(|answer| answer.open_worktrees)
-                .filter(|open| !open.is_empty())
-                .map(|open| open.into_iter().map(OpenWorktree::from).collect()),
-        }),
+        Err((reason, answer)) => Err(CloseError::of(reason, answer)),
     }
 }
 

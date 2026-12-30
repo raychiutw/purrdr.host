@@ -31,6 +31,8 @@ const OPEN_WORKTREES_WAIT: Duration = Duration::from_secs(3);
 /// 送出關閉前確認的期限。連同關閉與上面那一段,要在 app 放棄(20 秒)之前回覆。
 const CLOSE_CHECK_WAIT: Duration = Duration::from_secs(4);
 const GROUP_CLOSE_REQUIRED: &str = "workspace_group_close_required";
+/// 關閉最後一個 Tab 會連帶關掉 worktree 時 herdr 回的;`ui.confirm_close` 關掉時它不問,直接一起關(查自 herdr 0.9.5 的原始碼)。
+const CONFIRMATION_REQUIRED: &str = "confirmation_required";
 
 /// workspace 名稱的長度上限(字元)。
 const MAX_LABEL_LENGTH: usize = 200;
@@ -128,16 +130,24 @@ pub async fn tab_create(herdr: &HerdrClient, request: TabCreate) -> ServerMessag
     }
 }
 
-/// 關閉 tab。
-pub async fn tab_close(herdr: &HerdrClient, request: TabClose) -> ServerMessage {
+/// 關閉 tab(不連同 worktree 群組)。
+pub(crate) async fn tab_close(herdr: &HerdrState, request: TabClose) -> ServerMessage {
     if !is_valid_id(&request.tab_id) {
         return invalid(request.request_id, "invalid tab_id");
     }
-    match herdr.request("tab.close", json!({"tab_id": request.tab_id})).await {
+    let refusal = CloseRefusal {
+        request_id: &request.request_id,
+        method: "tab.close",
+    };
+    let workspace_id = match refusal.unless_checked(check_tab_closes_alone(herdr, &refusal, &request.tab_id)).await {
+        Ok(workspace_id) => workspace_id,
+        Err(reply) => return *reply,
+    };
+    match herdr.client().request("tab.close", json!({"tab_id": request.tab_id})).await {
         Ok(_) => ServerMessage::TabCloseResult(TabCloseResult {
             request_id: request.request_id,
         }),
-        Err(failure) => change_error(request.request_id, "tab.close", failure),
+        Err(failure) => naming_open_worktrees(herdr, change_error(request.request_id, "tab.close", failure), &workspace_id).await,
     }
 }
 
@@ -146,77 +156,141 @@ pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose)
     if !is_valid_id(&request.workspace_id) {
         return invalid(request.request_id, "invalid workspace_id");
     }
-    let check = check_nothing_else_closes(herdr, &request.request_id, &request.workspace_id);
-    match tokio::time::timeout(CLOSE_CHECK_WAIT, check).await {
-        Ok(Ok(())) => {}
-        Ok(Err(reply)) => return *reply,
-        Err(_) => {
-            let reply = error(
-                Some(request.request_id),
-                ErrorCode::HerdrUnavailable,
-                "herdr did not say what else would close in time",
-            );
-            return telling_reach(reply, Reach::Never);
-        }
+    let refusal = CloseRefusal {
+        request_id: &request.request_id,
+        method: "workspace.close",
+    };
+    let check = check_workspace_closes_alone(herdr, &refusal, &request.workspace_id);
+    if let Err(reply) = refusal.unless_checked(check).await {
+        return *reply;
     }
     match herdr.client().request("workspace.close", json!({"workspace_id": request.workspace_id})).await {
         Ok(_) => ServerMessage::WorkspaceCloseResult(WorkspaceCloseResult {
             request_id: request.request_id,
         }),
         Err(failure) => {
-            let mut reply = change_error(request.request_id, "workspace.close", failure);
-            if let ServerMessage::ErrorMessage(error) = &mut reply
-                && error.herdr_code.as_deref() == Some(GROUP_CLOSE_REQUIRED)
-            {
-                let snapshot = tokio::time::timeout(OPEN_WORKTREES_WAIT, herdr.snapshot()).await;
-                error.open_worktrees = snapshot
-                    .ok()
-                    .and_then(Result::ok)
-                    .and_then(|snapshot| open_worktrees(&snapshot, &request.workspace_id));
-            }
-            reply
+            let reply = change_error(request.request_id, "workspace.close", failure);
+            naming_open_worktrees(herdr, reply, &request.workspace_id).await
         }
+    }
+}
+
+/// herdr 因為 worktree 還開著而沒有關閉 `closing` 時,在回覆補上是哪幾個。
+async fn naming_open_worktrees(herdr: &HerdrState, mut reply: ServerMessage, closing: &str) -> ServerMessage {
+    if let ServerMessage::ErrorMessage(error) = &mut reply
+        && matches!(error.herdr_code.as_deref(), Some(GROUP_CLOSE_REQUIRED | CONFIRMATION_REQUIRED))
+    {
+        let snapshot = tokio::time::timeout(OPEN_WORKTREES_WAIT, herdr.snapshot()).await;
+        error.open_worktrees = snapshot.ok().and_then(Result::ok).and_then(|snapshot| open_worktrees(&snapshot, closing));
+    }
+    reply
+}
+
+/// 送出關閉之前就擋下時給 app 的錯誤:什麼都還沒送。
+struct CloseRefusal<'a> {
+    request_id: &'a str,
+    method: &'static str,
+}
+
+impl CloseRefusal<'_> {
+    async fn unless_checked<T>(&self, check: impl Future<Output = Result<T, Box<ServerMessage>>>) -> Result<T, Box<ServerMessage>> {
+        tokio::time::timeout(CLOSE_CHECK_WAIT, check).await.unwrap_or_else(|_| {
+            let message = "herdr did not say what else would close in time";
+            Err(self.unsent(error(Some(self.request_id.to_owned()), ErrorCode::HerdrUnavailable, message)))
+        })
+    }
+
+    fn unsent(&self, reply: ServerMessage) -> Box<ServerMessage> {
+        Box::new(telling_reach(reply, Reach::Never))
+    }
+
+    fn unread(&self, method: &str, failure: HerdrFailure) -> Box<ServerMessage> {
+        self.unsent(herdr_error(self.request_id.to_owned(), method, failure))
+    }
+
+    fn unclear(&self) -> Box<ServerMessage> {
+        let message = "herdr may also close other workspaces of the repository, and it is not known which are open";
+        self.unsent(error(Some(self.request_id.to_owned()), ErrorCode::HerdrError, message))
+    }
+
+    /// 和 herdr 自己拒絕時一樣。
+    fn refused(&self, code: &str, message: &str) -> Box<ServerMessage> {
+        let failure = HerdrFailure::Herdr {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        };
+        Box::new(herdr_error(self.request_id.to_owned(), self.method, failure))
+    }
+
+    fn others_would_close(&self, snapshot: &HerdrSnapshot, closing: &str) -> Box<ServerMessage> {
+        let mut reply = self.refused(GROUP_CLOSE_REQUIRED, "herdr would also close the other workspaces of the repository");
+        if let ServerMessage::ErrorMessage(error) = &mut *reply {
+            error.open_worktrees = open_worktrees(snapshot, closing);
+        }
+        reply
     }
 }
 
 /// 這版 herdr 關閉主要的 checkout 時自己會擋;較舊的會把同一個 repo 的 Workspace 一起關掉並回成功(查自 herdr 0.8.2 的原始碼)。
 /// 0.9.0 正式版之前的測試版說不準。
 fn refuses_to_close_groups(version: Option<&str>) -> bool {
-    version == Some("0.9.0") || version.and_then(parse_version).is_some_and(|version| version > (0, 9, 0))
+    is_released_since(version, "0.9.0", (0, 9, 0))
+}
+
+/// 這版 herdr 在另一個主要的 checkout 也開著時只關自己;較舊的仍會全部關掉(查自 herdr 0.9.3 與 0.9.4 的原始碼)。
+fn spares_worktrees_of_another_main(version: Option<&str>) -> bool {
+    is_released_since(version, "0.9.4", (0, 9, 4))
+}
+
+/// 是這個正式版或更新的;它之前的測試版不算。
+fn is_released_since(version: Option<&str>, release: &str, parsed: (u64, u64, u64)) -> bool {
+    version == Some(release) || version.and_then(parse_version).is_some_and(|version| version > parsed)
 }
 
 /// 確認關閉 `closing` 不會連帶關掉別的 Workspace;不能關時回傳要給 app 的錯誤,什麼都還沒送。
-async fn check_nothing_else_closes(herdr: &HerdrState, request_id: &str, closing: &str) -> Result<(), Box<ServerMessage>> {
-    let failed = |method: &str, failure| Box::new(telling_reach(herdr_error(request_id.to_owned(), method, failure), Reach::Never));
-    let unclear = |message: &str| Box::new(telling_reach(error(Some(request_id.to_owned()), ErrorCode::HerdrError, message), Reach::Never));
-    let refused = |code: &str, message: &str| {
-        let failure = HerdrFailure::Herdr {
-            code: code.to_owned(),
-            message: message.to_owned(),
-        };
-        Box::new(herdr_error(request_id.to_owned(), "workspace.close", failure))
-    };
-    let pong = herdr.client().request("ping", json!({})).await.map_err(|failure| failed("ping", failure))?;
-    if refuses_to_close_groups(pong["version"].as_str()) {
+async fn check_workspace_closes_alone(herdr: &HerdrState, refusal: &CloseRefusal<'_>, closing: &str) -> Result<(), Box<ServerMessage>> {
+    if refuses_to_close_groups(herdr_version(herdr, refusal).await?.as_deref()) {
         return Ok(());
     }
-    let snapshot = herdr.snapshot().await.map_err(|failure| failed(SNAPSHOT_METHOD, failure))?;
+    let snapshot = herdr.snapshot().await.map_err(|failure| refusal.unread(SNAPSHOT_METHOD, failure))?;
     if !snapshot.workspaces.iter().any(|workspace| workspace.workspace_id.as_deref() == Some(closing)) {
-        return Err(refused("workspace_not_found", "the workspace is not open"));
+        return Err(refusal.refused("workspace_not_found", "the workspace is not open"));
     }
-    let Some(beside) = checkouts_beside(&snapshot, closing) else {
-        return Err(unclear(
-            "this herdr also closes the worktrees of the repository, and it is not known which are open",
-        ));
-    };
-    if beside.is_empty() {
+    if checkouts_beside(&snapshot, closing).ok_or_else(|| refusal.unclear())?.is_empty() {
         return Ok(());
     }
-    let mut reply = refused(GROUP_CLOSE_REQUIRED, "this herdr would also close the other workspaces of the repository");
-    if let ServerMessage::ErrorMessage(error) = &mut *reply {
-        error.open_worktrees = open_worktrees(&snapshot, closing);
+    Err(refusal.others_would_close(&snapshot, closing))
+}
+
+/// 確認關閉 `closing` 這個 Tab 不會連帶關掉別的 Workspace,回傳它在哪個 Workspace;不能關時回傳要給 app 的錯誤,什麼都還沒送。
+async fn check_tab_closes_alone(herdr: &HerdrState, refusal: &CloseRefusal<'_>, closing: &str) -> Result<String, Box<ServerMessage>> {
+    let snapshot = herdr.snapshot().await.map_err(|failure| refusal.unread(SNAPSHOT_METHOD, failure))?;
+    let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id.as_deref() == Some(closing)) else {
+        return Err(refusal.refused("tab_not_found", "the tab is not open"));
+    };
+    let workspace_id = tab.workspace_id.clone().ok_or_else(|| refusal.unclear())?;
+    let tabs = snapshot.tabs.iter().filter(|tab| tab.workspace_id.as_ref() == Some(&workspace_id));
+    if tabs.count() > 1 {
+        return Ok(workspace_id);
     }
-    Err(reply)
+    let beside = checkouts_beside(&snapshot, &workspace_id).ok_or_else(|| refusal.unclear())?;
+    if beside.is_empty() {
+        return Ok(workspace_id);
+    }
+    let is_another_main_open = beside.iter().any(|workspace| is_linked(workspace) == Some(false));
+    if is_another_main_open && spares_worktrees_of_another_main(herdr_version(herdr, refusal).await?.as_deref()) {
+        return Ok(workspace_id);
+    }
+    Err(refusal.others_would_close(&snapshot, &workspace_id))
+}
+
+async fn herdr_version(herdr: &HerdrState, refusal: &CloseRefusal<'_>) -> Result<Option<String>, Box<ServerMessage>> {
+    let pong = herdr
+        .client()
+        .request("ping", json!({}))
+        .await
+        .map_err(|failure| refusal.unread("ping", failure))?;
+    Ok(pong["version"].as_str().map(str::to_owned))
 }
 
 /// 擋住關閉 `closing` 的 worktree,判斷和 herdr 0.9.4 之後相同:同一個 repo 的其他 Workspace 都是 worktree。

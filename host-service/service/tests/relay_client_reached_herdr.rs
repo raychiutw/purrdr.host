@@ -78,7 +78,7 @@ impl Prepared {
             ),
             ("tab.create", within(connection.create_tab(&existing(), None)).await.err()),
             ("tab.rename", within(connection.rename_tab(&tab, "帳本")).await.err()),
-            ("tab.close", within(connection.close_tab(&tab)).await.err()),
+            ("tab.close", within(connection.close_tab(&tab)).await.err().map(|error| error.reason)),
             ("workspace.rename", within(connection.rename_workspace(&existing(), "帳本")).await.err()),
             (
                 "workspace.close",

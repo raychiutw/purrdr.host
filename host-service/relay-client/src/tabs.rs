@@ -6,6 +6,7 @@ use crate::capability::Capability;
 use crate::chats::TabId;
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
+use crate::workspaces::CloseError;
 
 /// 主機接受的名稱最多幾個字元。
 const NAME_LENGTH: usize = 200;
@@ -29,11 +30,12 @@ pub(crate) async fn rename(host: &Host, tab: &TabId, name: &str) -> Result<(), E
     }
 }
 
-pub(crate) async fn close(host: &Host, tab: &TabId) -> Result<(), Error> {
+pub(crate) async fn close(host: &Host, tab: &TabId) -> Result<(), CloseError> {
     let tab_id = tab.0.clone();
     let close = |request_id| ClientMessage::TabClose(TabClose { request_id, tab_id });
-    match host.change(Capability::CloseTab, REQUEST_TIMEOUT, Error::TabGone, close).await? {
-        ServerMessage::TabCloseResult(_) => Ok(()),
-        _ => Err(Error::OutcomeUnknown),
+    match host.try_change(Capability::CloseTab, REQUEST_TIMEOUT, Error::TabGone, close).await {
+        Ok(ServerMessage::TabCloseResult(_)) => Ok(()),
+        Ok(_) => Err(Error::OutcomeUnknown.into()),
+        Err((reason, answer)) => Err(CloseError::of(reason, answer)),
     }
 }

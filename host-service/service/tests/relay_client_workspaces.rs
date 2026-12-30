@@ -87,7 +87,7 @@ async fn a_workspace_that_was_not_changed_says_why(way: Way) {
 }
 
 /// 每個 Workspace 的 repo 與是不是 worktree;沒有的不在 Git 專案裡。
-fn checkouts(workspaces: &[(&str, Option<(&str, bool)>)]) -> Value {
+pub(crate) fn checkouts(workspaces: &[(&str, Option<(&str, bool)>)]) -> Value {
     let mut listed = snapshot(&workspaces.iter().map(|(id, _)| (*id, &[][..])).collect::<Vec<_>>());
     for (index, (_, checkout)) in workspaces.iter().enumerate() {
         if let Some((repo, is_linked)) = checkout {
@@ -142,7 +142,7 @@ async fn closing_a_workspace_says_which_worktrees_are_still_open(way: Way) {
     }
 }
 
-fn herdr_version(version: &str) -> Value {
+pub(crate) fn herdr_version(version: &str) -> Value {
     let mut pong = recorded("ping.ndjson");
     pong["result"]["version"] = json!(version);
     pong

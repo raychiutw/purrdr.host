@@ -233,9 +233,22 @@ async fn tab_create_in_missing_workspace_keeps_herdr_error_code() {
     assert_eq!(reply["herdr_code"], "workspace_not_found");
 }
 
+fn with_tabs(tabs: &[&str]) -> Value {
+    let mut listed = recorded("session.snapshot.ndjson");
+    let tabs = tabs
+        .iter()
+        .map(|tab| json!({"tab_id": tab, "workspace_id": tab.split(':').next(), "label": tab}));
+    listed["result"]["snapshot"]["tabs"] = tabs.collect();
+    listed
+}
+
 #[tokio::test]
 async fn tab_close_is_forwarded() {
-    let herdr = herdr_with(vec![("tab.close", platform_recorded("tab.close.ndjson"))]).await;
+    let herdr = herdr_with(vec![
+        ("tab.close", platform_recorded("tab.close.ndjson")),
+        ("session.snapshot", with_tabs(&["w3:t1", "w3:t2"])),
+    ])
+    .await;
     let service = start_service(herdr.socket.clone()).await;
     let mut client = TestClient::connect(&service).await;
     client.request(hello("r1")).await;
@@ -255,15 +268,46 @@ async fn tab_close_rejects_unsafe_ids() {
 
 #[tokio::test]
 async fn tab_close_of_missing_tab_keeps_herdr_error_code() {
-    let herdr = herdr_with(vec![("tab.close", platform_recorded("error.tab-close-not-found.ndjson"))]).await;
+    let herdr = herdr_with(vec![
+        ("tab.close", platform_recorded("error.tab-close-not-found.ndjson")),
+        ("session.snapshot", with_tabs(&["w1:t1", "w1:t99"])),
+    ])
+    .await;
     let service = start_service(herdr.socket.clone()).await;
     let mut client = TestClient::connect(&service).await;
     client.request(hello("r1")).await;
 
-    let reply = client.request(json!({"type": "tab.close", "request_id": "r2", "tab_id": "w1:t99"})).await;
+    for tab_id in ["w1:t99", "w1:t98"] {
+        let reply = client.request(json!({"type": "tab.close", "request_id": "r2", "tab_id": tab_id})).await;
 
-    assert_eq!(reply["code"], "herdr_error");
-    assert_eq!(reply["herdr_code"], "tab_not_found");
+        assert_eq!(reply["code"], "herdr_error");
+        assert_eq!(reply["herdr_code"], "tab_not_found");
+    }
+    assert_eq!(herdr.count("tab.close"), 1, "列表上沒有的不送");
+}
+
+#[tokio::test]
+async fn a_tab_is_not_closed_when_herdr_does_not_list_the_tabs_in_time() {
+    let herdr = FakeHerdr::start_delayed(vec![
+        ("ping", recorded("ping.ndjson"), Duration::ZERO),
+        ("tab.close", platform_recorded("tab.close.ndjson"), Duration::ZERO),
+        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::from_secs(60)),
+    ])
+    .await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello("r1")).await;
+
+    let asked = Instant::now();
+    let reply = client.request(json!({"type": "tab.close", "request_id": "r2", "tab_id": "w2:t1"})).await;
+
+    assert!(asked.elapsed() < Duration::from_secs(9), "{:?}", asked.elapsed());
+    assert_eq!(
+        (&reply["code"], &reply["may_have_reached_herdr"]),
+        (&json!("herdr_unavailable"), &json!(false)),
+        "{reply}"
+    );
+    assert_eq!(herdr.count("tab.close"), 0);
 }
 
 #[tokio::test]

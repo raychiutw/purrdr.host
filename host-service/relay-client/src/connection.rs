@@ -339,8 +339,9 @@ impl Connection {
     }
 
     /// 關閉 Tab,裡面的 Pane、Agent 與程式都會停止;是 Workspace 的最後一個 Tab 時 Workspace 也會關掉。關之前以 [`Connection::workspaces`] 確認會停掉什麼。
+    /// 最後一個 Tab 會連帶關掉同一個 repo 的其他 worktree 時不關,是 [`Error::WorktreesOpen`],主機說得出是哪幾個時在 [`CloseError::open_worktrees`]。
     /// [`Error::TabGone`] 是已經不在了。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,Tab 還在才再關。
-    pub async fn close_tab(&self, tab: &TabId) -> Result<(), Error> {
+    pub async fn close_tab(&self, tab: &TabId) -> Result<(), CloseError> {
         tabs::close(&self.host, tab).await
     }
 
@@ -1574,11 +1575,11 @@ mod tests {
         let tab = crate::TabId::from("t".to_owned());
         let (_relay, connection, mut host) = connected_to("0.13.0").await;
         assert_eq!(connection.rename_tab(&tab, "帳本").await, Err(Error::HostTooOld));
-        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld));
+        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld.into()));
         nothing_was_sent(&connection, &mut host).await;
 
         let (_relay, connection, mut host) = connected_to("0.14.9").await;
-        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld), "改名比關閉早有");
+        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld.into()), "改名比關閉早有");
         let renaming = tokio::spawn({
             let connection = connection.clone();
             async move { connection.rename_tab(&tab, "帳本").await }
@@ -3244,7 +3245,10 @@ mod tests {
                 ("workspace.create", connection.create_workspace("/a", None).map(Result::err).boxed()),
                 ("tab.create", connection.create_tab(&workspace, None).map(Result::err).boxed()),
                 ("tab.rename", connection.rename_tab(&tab, "帳本").map(Result::err).boxed()),
-                ("tab.close", connection.close_tab(&tab).map(Result::err).boxed()),
+                (
+                    "tab.close",
+                    connection.close_tab(&tab).map(|closed| closed.err().map(|error| error.reason)).boxed(),
+                ),
                 ("workspace.rename", connection.rename_workspace(&workspace, "帳本").map(Result::err).boxed()),
                 (
                     "workspace.close",
@@ -3310,7 +3314,7 @@ mod tests {
         for (answer, expected) in results_of_close_send_stop_and_answer {
             let message = OutgoingMessage::to(&chat, "一次").unwrap();
             let changes: [BoxFuture<'_, Option<Error>>; 4] = [
-                connection.close_tab(&tab).map(Result::err).boxed(),
+                connection.close_tab(&tab).map(|closed| closed.err().map(|error| error.reason)).boxed(),
                 connection.send(&message).map(Result::err).boxed(),
                 connection.stop(&chat).map(Result::err).boxed(),
                 connection.answer_approval(&approval, Decision::AllowOnce).map(Result::err).boxed(),
