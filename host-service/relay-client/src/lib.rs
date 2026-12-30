@@ -70,6 +70,7 @@ mod terminal;
 mod text_files;
 mod this_computer;
 mod tool_output;
+mod traffic;
 mod transfers;
 mod usage;
 mod workflows;
@@ -82,6 +83,8 @@ use purrdr_relay_wire::device_link::{DeviceInvitation, parse_device_link};
 use purrdr_relay_wire::pairing_wire::parse_pair_link;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
+
+use crate::traffic::TrafficCounter;
 
 pub use ades::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreate, CannotCreateReason, CreatableKind};
 pub use agent_activation::{ActivationItem, ActivationItemKind, ActivationItemState, ActivationProblem, AgentActivation};
@@ -146,6 +149,7 @@ pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd,
 pub use text_files::{TEXT_LIMIT, TextFile, TextSave, TextVersion};
 pub use this_computer::{HostInstallation, ThisComputer};
 pub use tool_output::OutputPage;
+pub use traffic::{Traffic, TrafficMeter};
 pub use transfers::{
     DIRECT_TRANSFER_LIMIT, RELAY_CONFIRMATION, RELAY_TRANSFER_LIMIT, RelayQuota, RenamedInside, SkipReason, Skipped, TransferProgress, Transferred,
 };
@@ -164,6 +168,7 @@ pub mod test_support {
     pub use crate::https::{HttpsAnswer, HttpsFailure, HttpsRequest};
     pub use crate::ssh::{SshPlace, SshReach};
     pub use crate::tailscale_sign_in::Caller;
+    pub use crate::traffic::TrafficCounter;
     pub use purrdr_relay_wire::device_link::LinkAddress;
 }
 
@@ -180,6 +185,7 @@ impl Unclaimed {
                 connector,
                 credentials,
                 accepts: resume::Accepts::default(),
+                traffic: TrafficCounter::default(),
             }),
             runtime: Handle::current(),
         }
@@ -367,6 +373,7 @@ impl Client {
             connector: self.connector.clone(),
             credentials: credentials.clone(),
             accepts: self.accepts,
+            traffic: TrafficCounter::default(),
         }
     }
 }

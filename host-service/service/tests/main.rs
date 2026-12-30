@@ -184,6 +184,7 @@ mod relay_client_suggestions;
 mod relay_client_tabs;
 mod relay_client_text_files;
 mod relay_client_this_computer;
+mod relay_client_traffic;
 mod relay_client_transfers;
 mod relay_client_workspaces;
 mod relay_client_worktrees;

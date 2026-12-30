@@ -21,6 +21,7 @@ use crate::error::Error;
 use crate::greeting::AfterGreeting;
 use crate::ssh_command::Attempt;
 use crate::tailscale_sign_in::{self, Asking, Caller, Heard};
+use crate::traffic::TrafficCounter;
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// 輸入結束之後等程式自己結束的上限;超過就停掉它。
@@ -274,7 +275,7 @@ pub(crate) async fn join(ssh_pair: impl Into<Launch>, device_name: &str) -> Resu
 }
 
 /// 連上主機服務。`bridge` 是轉送用的指令。
-pub(crate) async fn open(bridge: impl Into<Launch>, device_token: &str) -> Result<Wire<String>, Error> {
+pub(crate) async fn open(bridge: impl Into<Launch>, device_token: &str, traffic: TrafficCounter) -> Result<Wire<String>, Error> {
     let Running {
         mut program,
         input,
@@ -298,5 +299,5 @@ pub(crate) async fn open(bridge: impl Into<Launch>, device_token: &str) -> Resul
         let _ = released.await;
         let _ = timeout(EXIT_TIMEOUT, program.child.wait()).await;
     });
-    Ok(carry(socket, Frame::text, held))
+    Ok(carry(socket, Frame::text, held, traffic))
 }

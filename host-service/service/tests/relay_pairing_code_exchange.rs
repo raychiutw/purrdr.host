@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use purrdr_host_service::connection_transport::ConnectionTransport;
 use purrdr_host_service::device_store::{Approval, DeviceStore, NewPairingCode};
 use purrdr_relay_client::Stage;
-use purrdr_relay_client::test_support::{Connector, Dial, Wire};
+use purrdr_relay_client::test_support::{Connector, Dial, TrafficCounter, Wire};
 use serde_json::{Value, json};
 use support::relay_app::{App, AppChannel, SUITE, lowercase_hex, nonce_from_hex, pairing_app_key_of_link, pairing_code, pairing_commitment};
 
@@ -38,6 +38,7 @@ impl NewDevice {
             relay_url: "https://relay.example".to_owned(),
             room: support::relay_app::hex_of_base64url(link_parameter(link, "rk")),
             app_key: pairing_app_key_of_link(link),
+            traffic: TrafficCounter::default(),
         };
         let mut wire = Connector::connect(&env.relay, dial).await.expect("連結還有效");
         let app = App::from_seed([5; 64]);

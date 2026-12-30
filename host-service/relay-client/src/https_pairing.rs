@@ -409,6 +409,7 @@ mod tests {
     use crate::connector::{BoxFuture, Dial, DialError, Wire};
     use crate::deadline::Deadline;
     use crate::pairing::{Cancelled, Pairing};
+    use crate::traffic::TrafficCounter;
     use crate::{Client, ConnectionMethod};
 
     const CODE: &str = "K7QM-2XPA";
@@ -448,7 +449,7 @@ mod tests {
             })
         }
 
-        fn open(&self, place: Place, _: String, _: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+        fn open(&self, place: Place, _: String, _: Deadline, _: TrafficCounter) -> BoxFuture<'_, Result<Wire<String>, Error>> {
             self.opened.lock().unwrap().push(place);
             Box::pin(async { Err(Error::DeviceRevoked) })
         }

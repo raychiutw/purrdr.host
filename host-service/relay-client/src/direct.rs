@@ -58,6 +58,7 @@ mod tests {
     use crate::deadline::Deadline;
     use crate::error::Error;
     use crate::tailscale_sign_in::Caller;
+    use crate::traffic::TrafficCounter;
     use crate::{Client, Connection};
 
     const TOKEN: &str = "device-token-value";
@@ -81,7 +82,7 @@ mod tests {
             Box::pin(async { joining.unwrap().await.map_err(|_| Error::HostBusy) })
         }
 
-        fn open(&self, _: Place, device_token: String, _: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+        fn open(&self, _: Place, device_token: String, _: Deadline, _: TrafficCounter) -> BoxFuture<'_, Result<Wire<String>, Error>> {
             assert_eq!(device_token, TOKEN);
             let (to_client, incoming) = mpsc::channel(8);
             let (outgoing, from_client) = mpsc::channel(8);
@@ -147,7 +148,7 @@ mod tests {
             Box::pin(async { panic!("不該經中繼") })
         }
 
-        fn open(&self, _: Place, _: String, deadline: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+        fn open(&self, _: Place, _: String, deadline: Deadline, _: TrafficCounter) -> BoxFuture<'_, Result<Wire<String>, Error>> {
             Box::pin(async move {
                 deadline.waits_for_sign_in();
                 sleep(self.0).await;

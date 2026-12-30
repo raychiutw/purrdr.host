@@ -7,6 +7,7 @@ use tokio::process::Command;
 use crate::connector::Wire;
 use crate::error::Error;
 use crate::host_program;
+use crate::traffic::TrafficCounter;
 
 /// 這台電腦的主機服務現在怎麼樣。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +73,8 @@ impl HostInstallation {
         host_program::join(self.command("ssh-pair"), device_name).await
     }
 
-    pub(crate) async fn open(&self, device_token: &str) -> Result<Wire<String>, Error> {
-        host_program::open(self.command("bridge"), device_token).await
+    pub(crate) async fn open(&self, device_token: &str, traffic: TrafficCounter) -> Result<Wire<String>, Error> {
+        host_program::open(self.command("bridge"), device_token, traffic).await
     }
 }
 
@@ -108,7 +109,10 @@ mod tests {
         let (_scratch, installation) = installed("exec sleep 600");
         assert_eq!(installation.state().await, ThisComputer::NotRunning);
         assert_eq!(installation.join("Laptop").await.err(), Some(Error::ConnectionFailed));
-        assert_eq!(installation.open("device-token-value").await.err(), Some(Error::ConnectionFailed));
+        assert_eq!(
+            installation.open("device-token-value", TrafficCounter::default()).await.err(),
+            Some(Error::ConnectionFailed)
+        );
     }
 
     #[tokio::test]

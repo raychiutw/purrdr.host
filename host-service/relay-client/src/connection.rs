@@ -55,6 +55,7 @@ use crate::tabs;
 use crate::terminal::{Terminal, TerminalOpening, TerminalSize};
 use crate::text_files::{self, TextFile, TextSave, TextVersion};
 use crate::tool_output::{self, OutputPage};
+use crate::traffic::{Traffic, TrafficMeter};
 use crate::transfers::{self, RelayQuota, TransferProgress, Transferred};
 use crate::usage::{self, ContextUsage, PlanUsage};
 use crate::workflows::WorkflowUpdates;
@@ -162,6 +163,18 @@ impl Connection {
     /// 跟著連線的狀態。
     pub fn status(&self) -> ConnectionStatuses {
         self.host.trouble.statuses()
+    }
+
+    /// 從連上開始,這條連線到現在收到與送出多少;自動重連之後接著累加。量在哪一層看 [`Traffic`]。
+    /// 上傳與下載也走這條連線,都算在內;配對、加入與沒連上的 [`Client::connect`](crate::Client::connect) 不算。重連時補送的訊息真的又送了一次,照算;重連途中失敗的嘗試已經收送的也算。
+    /// 只為了測試而連上的也有自己的數字,要不要記由使用端決定。
+    pub fn traffic(&self) -> Traffic {
+        self.route.traffic.read()
+    }
+
+    /// 連線放掉之後仍讀得到最後數字的把手。連著時等到 [`Connection::close`] 之後就是最後的數字;直接放掉、正在重連,或網路慢到等關閉逾時的話,幾秒內還可能增加一點。
+    pub fn traffic_meter(&self) -> TrafficMeter {
+        TrafficMeter(self.route.traffic.clone())
     }
 
     /// 主機上現在的聊天;沒有聊天是空的列表。
@@ -1110,15 +1123,17 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    use futures_util::FutureExt;
+    use futures_util::{FutureExt, SinkExt, StreamExt};
     use purrdr_protocol::TabClose;
     use purrdr_relay_wire::frame::Frame;
     use purrdr_relay_wire::pairing_wire::host_fingerprint;
     use purrdr_relay_wire::resume::{ResumeRequest, reply_json};
     use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::Message;
 
     use super::*;
     use crate::agent_activation::{ActivationItemKind, ActivationItemState, ActivationProblem};
+    use crate::connector::tests::plaintext;
     use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, Credentials, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
@@ -1362,6 +1377,60 @@ mod tests {
         tokio::spawn(async move { connection.host.request(message).await })
     }
 
+    /// 真的 WebSocket 後面的主機:依序接起 `lines` 條連線,各自走完才接下一條。結束時回送給 client 與從它收到的內容有多少。
+    async fn relay_over_tcp(lines: usize) -> (Relay, Credentials, JoinHandle<(u64, u64)>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, dials) = mpsc::unbounded_channel();
+        let serving = tokio::spawn(async move {
+            let (mut to_client, mut from_client) = (0, 0);
+            for _ in 0..lines {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let (Wire { mut incoming, outgoing }, far) = wire();
+                sender.send((Instant::now(), Some(far))).unwrap();
+                let mut is_open = true;
+                loop {
+                    tokio::select! {
+                        said = incoming.recv(), if is_open => {
+                            let message = match said {
+                                Some(Incoming::Text(text)) => Message::text(text),
+                                Some(Incoming::Binary(bytes)) => Message::binary(bytes),
+                                Some(Incoming::Ping) => Message::Ping(Vec::new().into()),
+                                Some(Incoming::Closed(_)) | None => {
+                                    is_open = false;
+                                    let _ = socket.close(None).await;
+                                    continue;
+                                }
+                            };
+                            to_client += if message.is_ping() { 0 } else { message.len() as u64 };
+                            socket.send(message).await.unwrap();
+                        }
+                        heard = socket.next() => match heard {
+                            Some(Ok(Message::Binary(bytes))) => {
+                                from_client += bytes.len() as u64;
+                                let _ = outgoing.send(bytes.to_vec()).await;
+                            }
+                            Some(Ok(_)) => {}
+                            Some(Err(_)) | None => break,
+                        },
+                    }
+                }
+            }
+            (to_client, from_client)
+        });
+        let relay = Relay {
+            keys: host_keys(),
+            refusals: Arc::default(),
+            dials,
+        };
+        let mut credentials = relay.credentials();
+        if let Access::Relay(access) = &mut credentials.access {
+            access.relay_url = format!("https://127.0.0.1:{port}");
+        }
+        (relay, credentials, serving)
+    }
+
     async fn status(listed: JoinHandle<Result<Vec<Chat>, Error>>) -> ChatStatus {
         listed.await.unwrap().unwrap()[0].status
     }
@@ -1378,6 +1447,36 @@ mod tests {
             hello,
             json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1, "app_version": "0.56.0", "accepts_herdr_state": true})
         );
+    }
+
+    #[tokio::test]
+    async fn traffic_is_what_went_over_every_line_and_can_be_read_after_the_connection_is_gone() {
+        let (mut relay, credentials, serving) = relay_over_tcp(2).await;
+        let client = Client::with_connector(Arc::new(plaintext()));
+        let connecting = tokio::spawn(async move { client.connect(&credentials).await });
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        let connection = Arc::new(connecting.await.unwrap().unwrap());
+        let meter = connection.traffic_meter();
+        let greeted = connection.traffic();
+        assert!(greeted.received > 0 && greeted.sent > 0, "{greeted:?}");
+
+        let listed = list(&connection);
+        host.request().await;
+        host.heard -= 1;
+        host.relay_closes(None).await;
+        let mut again = relay.answer().await;
+        again.resumes(&host).await;
+        let asked = again.request().await;
+        again.reply(agents(&asked, "working")).await;
+        assert_eq!(status(listed).await, ChatStatus::Working);
+        let listened = meter.read();
+        assert!(listened.received > greeted.received && listened.sent > greeted.sent, "{greeted:?} {listened:?}");
+
+        Arc::into_inner(connection).unwrap().close().await;
+        let (to_client, from_client) = soon(serving).await.unwrap();
+        let last = meter.read();
+        assert_eq!((last.received, last.sent), (to_client, from_client));
     }
 
     #[tokio::test(start_paused = true)]
