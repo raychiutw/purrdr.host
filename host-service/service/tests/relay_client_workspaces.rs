@@ -142,6 +142,51 @@ async fn closing_a_workspace_says_which_worktrees_are_still_open(way: Way) {
     }
 }
 
+fn herdr_version(version: &str) -> Value {
+    let mut pong = recorded("ping.ndjson");
+    pong["result"]["version"] = json!(version);
+    pong
+}
+
+async fn a_herdr_that_would_close_the_worktrees_too_is_not_asked_to(way: Way) {
+    let host = RelayHost::start(herdr_with_workspaces().await).await;
+    let connection = host.connect(way).await;
+    let (main, linked, elsewhere) = (Some(("a", false)), Some(("a", true)), Some(("b", true)));
+    let listed = checkouts(&[("w1", main), ("w2", linked), ("w3", None), ("w4", elsewhere), ("w5", main)]);
+    host.herdr.set_reply("session.snapshot", listed.clone());
+
+    for version in ["0.7.2", "0.8.2", "0.9.0-preview.1", "unknown"] {
+        host.herdr.set_reply("ping", herdr_version(version));
+        let error = within(connection.close_workspace(&workspace("w1"))).await.unwrap_err();
+        assert_eq!(error.reason, Error::WorktreesOpen, "{version}");
+        let open: Vec<_> = error.open_worktrees.unwrap().into_iter().map(|open| open.name).collect();
+        assert_eq!(open, ["w2 name", "w5 name"], "這幾版連另一個主要的 checkout 也會關");
+    }
+    host.herdr.set_reply("ping", herdr_version("0.8.2"));
+    assert_eq!(within(connection.close_workspace(&workspace("w9"))).await, Err(Error::WorkspaceGone.into()));
+
+    let mut without_repo = listed.clone();
+    without_repo["result"]["snapshot"]["workspaces"][1]["worktree"]["repo_key"] = Value::Null;
+    let mut without_kind = listed.clone();
+    without_kind["result"]["snapshot"]["workspaces"][0]["worktree"]["is_linked_worktree"] = Value::Null;
+    for unknown in [without_repo, without_kind, json!({"id": ""})] {
+        host.herdr.set_reply("session.snapshot", unknown);
+        let error = within(connection.close_workspace(&workspace("w1"))).await.unwrap_err();
+        assert_eq!((error.reason, error.open_worktrees), (Error::HerdrFailed, None), "說不準就不關");
+    }
+    assert_eq!(host.herdr.count("workspace.close"), 0);
+
+    host.herdr.set_reply("session.snapshot", listed);
+    for alone in ["w2", "w3"] {
+        assert_eq!(within(connection.close_workspace(&workspace(alone))).await, Ok(()), "只關它自己");
+    }
+    for version in ["0.9.0", "0.10.1", "1.0.0"] {
+        host.herdr.set_reply("ping", herdr_version(version));
+        assert_eq!(within(connection.close_workspace(&workspace("w1"))).await, Ok(()), "{version} 自己會擋");
+    }
+    assert_eq!(host.herdr.count("workspace.close"), 5);
+}
+
 async fn a_workspace_change_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     let host = RelayHost::start(herdr_with_workspaces().await).await;
     let connection = Arc::new(host.connect(way).await);
@@ -236,5 +281,6 @@ crate::each_way! {
     what_closing_a_workspace_ends_is_known_beforehand
     a_workspace_that_was_not_changed_says_why
     closing_a_workspace_says_which_worktrees_are_still_open
+    a_herdr_that_would_close_the_worktrees_too_is_not_asked_to
     a_workspace_change_whose_outcome_is_unknown_is_not_repeated
 }

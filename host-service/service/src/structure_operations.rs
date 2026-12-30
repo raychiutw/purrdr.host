@@ -7,13 +7,14 @@ use serde_json::{Value, json};
 
 use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
-use crate::connection::{change_error, error};
-use crate::herdr_client::HerdrClient;
+use crate::connection::{change_error, error, herdr_error, telling_reach};
+use crate::herdr_client::{HerdrClient, HerdrFailure, Reach};
 use crate::herdr_snapshot::{HerdrSnapshot, HerdrWorkspace};
-use crate::herdr_state::HerdrState;
+use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_policy;
 use crate::http::blocking;
 use crate::launch_options;
+use crate::legacy_app::parse_version;
 use crate::pane_terminal;
 use crate::protocol::{
     AgentStart, AgentStartResult, ClaudePermissionMode, ErrorCode, ResumableAgentKind, ServerMessage, TabClose, TabCloseResult, TabCreate, TabCreateResult,
@@ -27,6 +28,9 @@ use crate::transcript::TranscriptEnvironment;
 const CREATION_WAIT: Duration = Duration::from_secs(50);
 /// 關閉被擋下後最多再花這麼久查是哪幾個 worktree,查不到也要回覆。
 const OPEN_WORKTREES_WAIT: Duration = Duration::from_secs(5);
+/// 送出關閉前確認的期限。連同關閉與上面那一段,要在 app 放棄(20 秒)之前回覆。
+const CLOSE_CHECK_WAIT: Duration = Duration::from_secs(4);
+const GROUP_CLOSE_REQUIRED: &str = "workspace_group_close_required";
 
 /// workspace 名稱的長度上限(字元)。
 const MAX_LABEL_LENGTH: usize = 200;
@@ -142,6 +146,19 @@ pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose)
     if !is_valid_id(&request.workspace_id) {
         return invalid(request.request_id, "invalid workspace_id");
     }
+    let check = check_nothing_else_closes(herdr, &request.request_id, &request.workspace_id);
+    match tokio::time::timeout(CLOSE_CHECK_WAIT, check).await {
+        Ok(Ok(())) => {}
+        Ok(Err(reply)) => return reply,
+        Err(_) => {
+            let reply = error(
+                Some(request.request_id),
+                ErrorCode::HerdrUnavailable,
+                "herdr did not say what else would close in time",
+            );
+            return telling_reach(reply, Reach::Never);
+        }
+    }
     match herdr.client().request("workspace.close", json!({"workspace_id": request.workspace_id})).await {
         Ok(_) => ServerMessage::WorkspaceCloseResult(WorkspaceCloseResult {
             request_id: request.request_id,
@@ -149,7 +166,7 @@ pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose)
         Err(failure) => {
             let mut reply = change_error(request.request_id, "workspace.close", failure);
             if let ServerMessage::ErrorMessage(error) = &mut reply
-                && error.herdr_code.as_deref() == Some("workspace_group_close_required")
+                && error.herdr_code.as_deref() == Some(GROUP_CLOSE_REQUIRED)
             {
                 let snapshot = tokio::time::timeout(OPEN_WORKTREES_WAIT, herdr.snapshot()).await;
                 error.open_worktrees = snapshot
@@ -162,25 +179,87 @@ pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose)
     }
 }
 
-/// 擋住關閉 `closing` 的 worktree,判斷和 herdr 0.9.4 之後相同:`closing` 是主要的 checkout,同一個 repo 的其他 Workspace 都是 worktree。
+/// 這版 herdr 關閉主要的 checkout 時自己會擋;較舊的會把同一個 repo 的 Workspace 一起關掉並回成功(查自 herdr 0.8.2 的原始碼)。
+/// 不是正式版的說不準。
+fn refuses_to_close_groups(version: Option<&str>) -> bool {
+    let release = version.filter(|version| version.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.'));
+    release.and_then(parse_version).is_some_and(|version| version >= (0, 9, 0))
+}
+
+/// 確認關閉 `closing` 不會連帶關掉別的 Workspace;不能關時回傳要給 app 的錯誤,什麼都還沒送。
+async fn check_nothing_else_closes(herdr: &HerdrState, request_id: &str, closing: &str) -> Result<(), ServerMessage> {
+    let failed = |method: &str, failure| telling_reach(herdr_error(request_id.to_owned(), method, failure), Reach::Never);
+    let unclear = |message: &str| telling_reach(error(Some(request_id.to_owned()), ErrorCode::HerdrError, message), Reach::Never);
+    let refused = |code: &str, message: &str| {
+        let failure = HerdrFailure::Herdr {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        };
+        herdr_error(request_id.to_owned(), "workspace.close", failure)
+    };
+    let pong = herdr.client().request("ping", json!({})).await.map_err(|failure| failed("ping", failure))?;
+    if refuses_to_close_groups(pong["version"].as_str()) {
+        return Ok(());
+    }
+    let snapshot = herdr.snapshot().await.map_err(|failure| failed(SNAPSHOT_METHOD, failure))?;
+    if !snapshot.workspaces.iter().any(|workspace| workspace.workspace_id.as_deref() == Some(closing)) {
+        return Err(refused("workspace_not_found", "the workspace is not open"));
+    }
+    let Some(beside) = checkouts_beside(&snapshot, closing) else {
+        return Err(unclear(
+            "this herdr also closes the worktrees of the repository, and it is not known which are open",
+        ));
+    };
+    if beside.is_empty() {
+        return Ok(());
+    }
+    let mut reply = refused(GROUP_CLOSE_REQUIRED, "this herdr would also close the other workspaces of the repository");
+    if let ServerMessage::ErrorMessage(error) = &mut reply {
+        error.open_worktrees = named(&beside);
+    }
+    Err(reply)
+}
+
+/// 擋住關閉 `closing` 的 worktree,判斷和 herdr 0.9.4 之後相同:同一個 repo 的其他 Workspace 都是 worktree。
 /// 被擋下之後列表又變了、欄位不全,都是不知道。
 fn open_worktrees(snapshot: &HerdrSnapshot, closing: &str) -> Option<Vec<Workspace>> {
+    let beside = checkouts_beside(snapshot, closing)?;
+    let are_linked = beside.iter().all(|workspace| is_linked(workspace) == Some(true));
+    named(&beside).filter(|open| !open.is_empty() && are_linked)
+}
+
+fn is_linked(workspace: &HerdrWorkspace) -> Option<bool> {
+    workspace.worktree.as_ref()?.is_linked
+}
+
+/// `closing` 是主要的 checkout 時,同一個 repo 還開著的其他 Workspace;不是主要的就沒有。說不準是 `None`。
+fn checkouts_beside<'a>(snapshot: &'a HerdrSnapshot, closing: &str) -> Option<Vec<&'a HerdrWorkspace>> {
     let is_closing = |workspace: &&HerdrWorkspace| workspace.workspace_id.as_deref() == Some(closing);
-    let main = snapshot.workspaces.iter().find(is_closing)?.worktree.as_ref()?;
-    let repo = main.repo_key.as_deref().filter(|_| main.is_linked == Some(false))?;
-    let others = snapshot.workspaces.iter().filter(|workspace| !is_closing(workspace));
-    let open = others
-        .filter_map(|workspace| workspace.worktree.as_ref().map(|worktree| (workspace, worktree)))
-        .filter(|(_, worktree)| worktree.repo_key.as_deref().is_none_or(|key| key == repo))
-        .map(|(workspace, worktree)| {
-            let is_known = worktree.repo_key.is_some() && worktree.is_linked == Some(true);
-            is_known.then_some(Workspace {
-                workspace_id: workspace.workspace_id.clone()?,
-                label: workspace.label.clone()?,
-            })
+    let Some(main) = snapshot.workspaces.iter().find(is_closing)?.worktree.as_ref() else {
+        return Some(Vec::new());
+    };
+    if main.is_linked? {
+        return Some(Vec::new());
+    }
+    let repo = main.repo_key.as_deref()?;
+    let mut beside = Vec::new();
+    for workspace in snapshot.workspaces.iter().filter(|workspace| !is_closing(workspace)) {
+        let Some(worktree) = &workspace.worktree else { continue };
+        if worktree.repo_key.as_deref()? == repo {
+            beside.push(workspace);
+        }
+    }
+    Some(beside)
+}
+
+fn named(workspaces: &[&HerdrWorkspace]) -> Option<Vec<Workspace>> {
+    let named = |workspace: &&HerdrWorkspace| {
+        Some(Workspace {
+            workspace_id: workspace.workspace_id.clone()?,
+            label: workspace.label.clone()?,
         })
-        .collect::<Option<Vec<_>>>()?;
-    (!open.is_empty()).then_some(open)
+    };
+    workspaces.iter().map(named).collect()
 }
 
 /// 以 workspace 的 repo 建立 worktree 並開成新的 workspace。

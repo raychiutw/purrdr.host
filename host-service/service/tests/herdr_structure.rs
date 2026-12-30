@@ -350,6 +350,34 @@ async fn workspace_close_answers_even_when_herdr_does_not_say_which_worktrees_ar
 }
 
 #[tokio::test]
+async fn an_old_herdr_that_does_not_answer_in_time_is_not_asked_to_close() {
+    let mut old = recorded("ping.ndjson");
+    old["result"]["version"] = json!("0.8.2");
+    let herdr = FakeHerdr::start_delayed(vec![
+        ("ping", old, Duration::ZERO),
+        ("workspace.close", platform_recorded("workspace.close.ndjson"), Duration::ZERO),
+        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::from_secs(60)),
+    ])
+    .await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello("r1")).await;
+
+    let asked = Instant::now();
+    let reply = client
+        .request(json!({"type": "workspace.close", "request_id": "r2", "workspace_id": "w1"}))
+        .await;
+
+    assert!(asked.elapsed() < Duration::from_secs(9), "{:?}", asked.elapsed());
+    assert_eq!(
+        (&reply["code"], &reply["may_have_reached_herdr"]),
+        (&json!("herdr_unavailable"), &json!(false)),
+        "{reply}"
+    );
+    assert_eq!(herdr.count("workspace.close"), 0);
+}
+
+#[tokio::test]
 async fn workspace_close_rejects_unsafe_ids() {
     for workspace_id in ["-w1", "w1 w2", ""] {
         rejected_without_reaching_herdr(
