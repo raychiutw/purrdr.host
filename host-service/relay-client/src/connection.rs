@@ -1031,10 +1031,9 @@ impl Exchange {
         let id_of_shell = shell.clone();
         if let Some(before) = self.shells.insert(shell, id)
             && before != id
+            && let Some(replaced) = self.streams.remove(&before)
         {
-            if let Some(replaced) = self.streams.remove(&before) {
-                let _ = replaced.pushes.try_send(shells::attached_again(id_of_shell));
-            }
+            let _ = replaced.pushes.try_send(shells::attached_again(id_of_shell));
         }
         if let Some(stream) = self.streams.get_mut(&id) {
             stream.close = close;
