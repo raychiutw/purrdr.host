@@ -327,16 +327,29 @@ mod herdr_versions {
         assert_eq!(ran.lines().count(), 1, "{ran}");
     }
 
+    async fn an_update_is_not_begun_while_the_newest_version_is_unknown(way: Way) {
+        let computer = Host::new();
+        write_executable(&computer.herdr_path(), &herdr("0.9.4", REPLACES_ITSELF));
+        let host = with_herdr(&computer, false).await;
+        let connection = host.connect(way).await;
+        assert_eq!(within(connection.herdr_versions()).await.unwrap().newest, NewestHerdr::Unknown);
+
+        within(connection.update_herdr()).await.unwrap();
+        let HerdrUpdateProgress::Failed { reason, .. } = finished(&connection).await else {
+            panic!("說不出接不接得上時不更新");
+        };
+        assert_eq!(reason, HerdrUpdateFailure::Network);
+        assert!(!computer.path("ran").exists());
+    }
+
     async fn an_update_tells_why_it_failed_and_a_watcher_cannot_start_one(way: Way) {
         let computer = Host::new();
         write_executable(
             &computer.herdr_path(),
             &herdr("0.9.4", "echo 'update failed: download failed'; echo again; exit 1"),
         );
-        let host = with_herdr(&computer, false).await;
+        let host = with_herdr(&computer, true).await;
         let connection = host.connect(way).await;
-        assert_eq!(within(connection.herdr_versions()).await.unwrap().newest, NewestHerdr::Unknown);
-
         within(connection.update_herdr()).await.unwrap();
         let failed = |detail| HerdrUpdateProgress::Failed {
             reason: HerdrUpdateFailure::Network,
@@ -375,6 +388,7 @@ mod herdr_versions {
 
     crate::each_way! {
         herdr_is_updated_once_even_when_the_connection_drops
+        an_update_is_not_begun_while_the_newest_version_is_unknown
         an_update_tells_why_it_failed_and_a_watcher_cannot_start_one
         a_herdr_from_homebrew_comes_with_the_command
     }
