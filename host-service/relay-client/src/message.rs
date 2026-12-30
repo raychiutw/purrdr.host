@@ -632,7 +632,9 @@ mod tests {
                 items.map(|item| item["path"].as_str().unwrap().to_owned()).collect()
             };
             if read["state"] != "found" {
-                assert!(images.iter().all(|(_, paths)| paths.is_empty()) && files.is_empty(), "{}", case["name"]);
+                let attached = case["parts"].as_array().unwrap().iter().filter(|part| part["type"] == "images");
+                let expected: Vec<_> = attached.map(|part| (part["count"].as_u64().unwrap(), Vec::new())).collect();
+                assert_eq!((images, files), (expected, Vec::new()), "{}", case["name"]);
                 continue;
             }
             told += 1;

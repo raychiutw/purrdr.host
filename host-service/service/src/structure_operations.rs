@@ -242,9 +242,10 @@ fn spares_worktrees_of_another_main(version: Option<&str>) -> bool {
     is_released_since(version, (0, 9, 4))
 }
 
-/// 這版 herdr 不關 Workspace 的最後一個 Tab,回 `tab_close_failed`(查自 herdr 0.7.5 與 0.8.0 的原始碼)。
+/// 這版 herdr 不關 Workspace 的最後一個 Tab,回 `tab_close_failed`(查自 herdr 0.7.5 與 0.8.0 的原始碼)。帶後綴的測試版可能已經會關,不算。
 fn keeps_last_tabs(version: Option<&str>) -> bool {
-    version.and_then(parse_version).is_some_and(|version| version < (0, 8, 0))
+    let released = version.filter(|version| !version.contains(['-', '+']));
+    released.and_then(parse_version).is_some_and(|version| version < (0, 8, 0))
 }
 
 /// 是這個正式版或更新的;它之前的測試版不算。

@@ -112,7 +112,7 @@ async fn closing_the_last_tab_does_not_close_the_other_worktrees(way: Way) {
     let named = Some(vec!["w2 name".to_owned(), "w5 name".to_owned()]);
 
     host.herdr.set_reply("session.snapshot", last_tab_beside_worktrees());
-    for version in ["0.8.0", "0.8.2", "0.9.0", "0.9.5", "unknown"] {
+    for version in ["0.7.5-preview.1", "0.8.0", "0.8.2", "0.9.0", "0.9.5", "unknown"] {
         host.herdr.set_reply("ping", herdr_version(version));
         assert_eq!(why_not_closed(&connection, "w1:t1").await, (Error::WorktreesOpen, named.clone()), "{version}");
     }
