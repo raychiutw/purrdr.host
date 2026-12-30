@@ -237,10 +237,11 @@ impl ConversationFacts {
                 }
                 let content = message.and_then(|message| message.get("content")).and_then(Value::as_array);
                 for block in content.into_iter().flatten().filter_map(Value::as_object) {
-                    if string(block, "type") == Some("tool_use") && string(block, "name") == Some("TodoWrite") {
-                        if let Some(items) = block.get("input").and_then(|input| input.get("todos")).and_then(Value::as_array) {
-                            self.todos = Some(items.iter().filter_map(|item| todo(item, "content")).collect());
-                        }
+                    if string(block, "type") == Some("tool_use")
+                        && string(block, "name") == Some("TodoWrite")
+                        && let Some(items) = block.get("input").and_then(|input| input.get("todos")).and_then(Value::as_array)
+                    {
+                        self.todos = Some(items.iter().filter_map(|item| todo(item, "content")).collect());
                     }
                 }
             }
