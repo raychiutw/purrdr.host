@@ -345,12 +345,12 @@ impl MemorySource {
         }
     }
 
-    /// 沒有呼叫過的沒有用量可回報。
     /// 之後問用量都沒有回答。
     pub fn fail_usage(&self) {
         self.state().usage_fails = true;
     }
 
+    /// 沒有呼叫過的沒有用量可回報。
     pub fn use_plan(&self, usage: SessionUsage) {
         self.state().usage = usage;
     }
@@ -469,7 +469,13 @@ impl AgentControlling for MemorySource {
                 controls.effort.value = Some(value.to_owned());
             }
         }
-        Box::pin(std::future::ready(result))
+        let gate = state.result_gate.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            result
+        })
     }
 }
 

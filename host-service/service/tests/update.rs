@@ -1100,7 +1100,7 @@ fn linux_helper_needs_systemd_run_and_does_not_pass_the_release_source() {
         arguments.starts_with("--user --collect --quiet --setenv=PURRDR_UPDATE_LAUNCHED=1 /bin/true update --yes"),
         "{arguments}"
     );
-    assert!(!arguments.contains("--setenv"), "{arguments}");
+    assert_eq!(arguments.matches("--setenv").count(), 1, "{arguments}");
 }
 
 fn beta(platform: InstallPlatform, server: &FakeReleaseServer, version: &str, prerelease: bool) {

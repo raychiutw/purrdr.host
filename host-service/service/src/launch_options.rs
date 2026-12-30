@@ -17,8 +17,8 @@ use crate::transcript::{self, TranscriptEnvironment};
 /// 清單裡的值與旗標值的長度上限。
 const MAXIMUM_VALUE_LENGTH: usize = 64;
 
-/// `agent.start` 的 `permission_mode` 收得到的值。
 const AUTO: &str = "auto";
+/// `agent.start` 的 `permission_mode` 收得到的值。
 const CLAUDE_PERMISSION_MODES: [&str; 5] = ["manual", "acceptEdits", "plan", AUTO, BYPASS_PERMISSIONS];
 
 /// 值可以直接放在命令列、不必加引號:英數字、`.`、`_`、`-`,不能以 `-` 開頭。

@@ -23,6 +23,7 @@ use crate::connection::sendable_status;
 use crate::herdr_client::HerdrFailure;
 use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_source::HerdrSource;
+use crate::pane_lock::{PaneLocks, PaneTurn};
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
     Ade, AdeSetup, AdeState, Agent, AgentCapability, AgentControlsState, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus,
@@ -117,6 +118,7 @@ pub(crate) struct AgentSessions {
     changes: Arc<watch::Sender<()>>,
     requests: SourceRequests,
     observer: Option<AgentObserver>,
+    pane_locks: PaneLocks,
     pushes: Option<SourcePushes>,
     switch_observations: SwitchObservations,
 }
@@ -227,6 +229,7 @@ impl AgentSessions {
         herdr: HerdrSource,
         sources: Vec<Arc<dyn AgentSource>>,
         observer: Option<AgentObserver>,
+        pane_locks: PaneLocks,
         pushes: Option<SourcePushes>,
     ) -> (Self, JoinSet<()>) {
         let sessions = AgentSessions {
@@ -241,6 +244,7 @@ impl AgentSessions {
             changes: Arc::new(watch::channel(()).0),
             requests: SourceRequests::default(),
             observer,
+            pane_locks,
             pushes,
             switch_observations: SwitchObservations::default(),
         };
@@ -296,7 +300,8 @@ impl AgentSessions {
         self.changes.send_replace(());
         if let Some(observer) = &self.observer {
             for (pane_id, session) in finished {
-                tokio::spawn(self.clone().send_queued(observer.clone(), index, pane_id, session));
+                let turn = self.pane_locks.enqueue(&pane_id);
+                tokio::spawn(self.clone().send_queued(observer.clone(), index, pane_id, session, turn));
             }
         }
     }
@@ -316,8 +321,12 @@ impl AgentSessions {
         self.requests.close_leaving(id, outcome);
     }
 
-    async fn send_queued(self, observer: AgentObserver, index: usize, pane_id: String, session: SourceSession) {
+    /// 和 app 的寫入排同一個順位:主機替終端機裡的 Agent 切換設定時,送的字會被當成按鍵。等過的,輪到時又在忙就等它下次做完。
+    async fn send_queued(self, observer: AgentObserver, index: usize, pane_id: String, session: SourceSession, mut turn: PaneTurn) {
         let (sessions, pane) = (&self, pane_id.as_str());
+        if turn.wait().await && !sessions.listed(pane).is_ok_and(|(_, session)| agent_observer::is_finished(session.status)) {
+            return;
+        }
         let newly_paused = agent_observer::send_first(&observer, pane, |item| async move {
             let sent = match sessions.current(pane, Some(&item.expected_session)) {
                 Ok((source, target)) => sessions.act(source, target, Action::Send { text: item.text }, &item.item_id).await,
@@ -938,7 +947,7 @@ mod tests {
             TranscriptEnvironment::default(),
             &ObserverOptions::default(),
         );
-        let (sessions, _watching) = AgentSessions::start(herdr, vec![Arc::new(SilentSource)], None, None);
+        let (sessions, _watching) = AgentSessions::start(herdr, vec![Arc::new(SilentSource)], None, PaneLocks::default(), None);
         let mut changes = sessions.changes.subscribe();
         while sessions.current("silent:a", None).is_err() {
             changes.changed().await.unwrap();

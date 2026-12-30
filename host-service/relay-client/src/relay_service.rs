@@ -155,7 +155,7 @@ fn json(content: String) -> Option<WebBody> {
 }
 
 impl Cloudflare {
-    /// 部署中繼服務,已經有的就更新;只會往新的版本更新,不知道部署的是哪一版時不蓋掉它,回 [`CloudflareError::VersionUnknown`]。中斷或結果不明之後可以直接重來:先看實際狀態,不會多建立一個。
+    /// 部署中繼服務,已經有的就更新;只會往新的版本更新,不知道部署的是哪一版時不蓋掉它,回 [`CloudflareError::VersionUnknown`]。中斷或結果不明之後可以直接重來:先看實際狀態,不會多建立一個。上次停在公開之前的,重來時會先公開,新的位址要幾分鐘才連得上,所以可能先回 [`CloudflareError::VersionUnknown`],過幾分鐘再重來就好。
     pub async fn deploy_relay(&self, how: &RelayDeploy, mut progress: impl FnMut(RelayDeployStep)) -> Result<RelayDeployed, CloudflareError> {
         progress(RelayDeployStep::CheckingToken);
         let token = self.check_token().await?;

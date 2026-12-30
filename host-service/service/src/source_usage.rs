@@ -70,6 +70,9 @@ impl SourceUsage {
         if answered && !entry.usage.may_change && matches!(served, Ok(Some(_))) {
             entry.asked = Some(Instant::now());
         }
+        if matches!(entry.usage.host_login, Some(HostLogin::Account { .. })) {
+            none = NoUsage::NotAnswered;
+        }
         served.map(|served| served.ok_or(none))
     }
 

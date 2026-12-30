@@ -631,6 +631,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         herdr_source,
         config.agent_sources,
         observer.as_ref().map(|(observer, _)| observer.clone()),
+        pane_locks.clone(),
         source_pushes,
     );
     let agent_answers = agent_answers::AgentAnswers::new(agent_state.clone(), agent_requests.clone(), screen_requests, config.question_confirmation_wait);

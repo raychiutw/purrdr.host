@@ -356,6 +356,20 @@ async fn another_tools_chat_on_another_plan_shows_what_the_tool_says(way: Way) {
     }
 }
 
+async fn a_known_account_without_an_answer_is_not_called_unknown(way: Way) {
+    let tool = MemorySource::new("seedling", "Seedling 2", vec![chat_of("chat-1", Some("claude"))]);
+    tool.use_plan(SessionUsage {
+        host_login: Some(HostLogin::Account {
+            email: "you@example.com".to_owned(),
+            id: "another-organization".to_owned(),
+        }),
+        ..SessionUsage::default()
+    });
+    let (_fixture, connection, chats) = beside(way, &tool).await;
+
+    assert_eq!(within(connection.other_plan_usage(&chats[0])).await, Err(Error::UsageUnavailable));
+}
+
 async fn why_another_tools_chat_has_no_usage_can_be_told_apart(way: Way) {
     let mut mute = chat_of("chat-5", Some("claude"));
     mute.capabilities = vec![AgentCapability::Send];
@@ -448,6 +462,9 @@ fn tests() -> Vec<(String, Way, Test)> {
         }),
         ("another_tools_chat_on_another_plan_shows_what_the_tool_says", |way| {
             Box::pin(another_tools_chat_on_another_plan_shows_what_the_tool_says(way))
+        }),
+        ("a_known_account_without_an_answer_is_not_called_unknown", |way| {
+            Box::pin(a_known_account_without_an_answer_is_not_called_unknown(way))
         }),
         ("why_another_tools_chat_has_no_usage_can_be_told_apart", |way| {
             Box::pin(why_another_tools_chat_has_no_usage_can_be_told_apart(way))

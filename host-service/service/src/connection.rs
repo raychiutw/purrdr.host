@@ -1177,7 +1177,7 @@ impl SharedHandlers {
         Ok(message)
     }
 
-    /// Claude 與 Codex 的方案用量;`Ok(None)` 是沒有用量可回報。
+    /// Claude 與 Codex 的方案用量;`Ok(Err(_))` 是沒有用量可回報與原因。
     async fn usage_of_pane(
         &self,
         agent: AgentKind,

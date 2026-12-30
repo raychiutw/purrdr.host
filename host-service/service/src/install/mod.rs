@@ -1039,7 +1039,6 @@ impl<S: HostSystem> Installer<S> {
         if let Err(failure) = crate::codex_launcher::CodexLauncher::for_home(self.environment.home.clone()).restore() {
             warnings.push(format!("the Codex launcher was not removed: {failure:?}"));
         }
-        // Codex 的終端機標題(raychiutw/purrdr.host#171)。
         let agent_files = crate::transcript::TranscriptEnvironment {
             home: Some(self.environment.home.clone()),
             codex_home: self.environment.codex_home.clone(),
@@ -1065,7 +1064,6 @@ impl<S: HostSystem> Installer<S> {
         let herdr = self.herdr_cli.clone().unwrap_or_else(|| HerdrCli::search(session));
         let integration = crate::agent_integration::AgentIntegration::new(herdr.clone(), home.clone());
         let plugin = crate::push_plugin::PushPlugin::new(herdr, home);
-        // 呼叫端已經在 tokio 裡,不能在同一個執行緒上再等一次。
         let restored = std::thread::scope(|scope| {
             scope
                 .spawn(|| {

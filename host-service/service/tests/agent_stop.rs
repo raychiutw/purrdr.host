@@ -472,7 +472,7 @@ async fn the_list_is_closed_again_even_when_the_app_is_gone() {
     assert_eq!(fixture.sent_keys().last(), Some(&json!(["esc"])));
 }
 
-/// 前一個還在做、後一個還在排隊時 app 離開:前一個做完,後一個不執行。
+/// 前一個還在做、後一個還在排隊時 app 離開:前一個做完,後一個不執行,再後面的也不會提早。
 #[tokio::test]
 async fn one_that_is_still_queued_when_the_app_leaves_is_not_stopped() {
     let fixture = Fixture::start("working", "claude", &STOPS_THE_REVIEWER).await;
@@ -489,7 +489,6 @@ async fn one_that_is_still_queued_when_the_app_leaves_is_not_stopped() {
     client.send(request_one(REVIEWER)).await;
     client.request(json!({"type": "agents.list", "request_id": "l1"})).await;
     drop(client);
-    timeout(HANG_LIMIT, sent(6)).await.expect("斷線後清單還開著");
 
     let after = json!({"type": "pane.send_keys", "request_id": "k1", "pane_id": "w1:p1", "keys": ["up"]});
     timeout(HANG_LIMIT, fixture.send(after)).await.expect("後一個還佔著這個 Pane");
