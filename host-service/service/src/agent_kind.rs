@@ -47,7 +47,7 @@ pub struct ScreenReadProfile {
     pub status_bar: bool,
     /// 主機能由畫面判斷主回合與背景子代理並停止(Claude Code,raychiutw/purrdr.host#429,`agent.stop`)。
     pub stop: bool,
-    /// 主機能列出背景子代理並只停其中一個(`agent.background`、`agent.stop` 的 target `agent`;#549、#579)。
+    /// 主機能列出背景 Agent 並只停其中一個(`agent.background`、`agent.stop` 的 target `agent`;#549、#579)。
     pub stop_one: bool,
     pub composer: bool,
     pub preview: PreviewRules,

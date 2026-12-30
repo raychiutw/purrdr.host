@@ -265,7 +265,7 @@ pub(crate) async fn stop_in_pane(state: &HerdrState, pane_id: &str, target: Agen
     Ok(report)
 }
 
-/// 只停 `agent_id` 那一個背景子代理。識別碼只在這段對話的紀錄裡找,找不到就是不在了。
+/// 只停 `agent_id` 那一個背景 Agent。識別碼只在這段對話的紀錄裡找,找不到就是不在了。
 async fn stop_one_in_pane(state: &HerdrState, environment: &TranscriptEnvironment, pane_id: &str, agent_id: String) -> Result<Report, StopFailure> {
     let subject = subject(state, pane_id).await?;
     if !subject.can_stop_one(environment).await {
@@ -334,7 +334,7 @@ impl Subject {
         }
     }
 
-    /// 還在跑的背景子代理。
+    /// 還在跑的背景 Agent。
     async fn running(&self, environment: &TranscriptEnvironment) -> Result<Vec<Running>, TranscriptFailure> {
         let kind = self.kind;
         self.read(environment, move |environment, transcript| match kind {

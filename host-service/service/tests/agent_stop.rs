@@ -183,7 +183,7 @@ impl Fixture {
         writeln!(file, "{record}").unwrap();
     }
 
-    /// 三個背景子代理還在跑,其中兩個同名。
+    /// 三個背景 Agent 還在跑,其中兩個同名。
     fn launch_agents(&self) {
         let folder = self.home.path().join(TRANSCRIPT);
         let subagents = folder.join(SESSION).join("subagents");
@@ -405,7 +405,7 @@ async fn an_idle_agent_has_no_background_agents_left() {
     assert_eq!((&listed["can_stop_one"], &listed["agents"]), (&json!(true), &json!([])));
 }
 
-/// 主回合結束後 herdr 說閒著,子代理還在等自己開的指令。紀錄也可能是關掉之前留下的,所以畫面上要看得到它。
+/// 主回合結束後 herdr 說閒著,子 Agent 還在等自己開的指令。紀錄也可能是關掉之前留下的,所以畫面上要看得到它。
 #[tokio::test]
 async fn an_idle_agent_still_lists_those_that_wait_for_their_own_work() {
     for (screen, listed) in [

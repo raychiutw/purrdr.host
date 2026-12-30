@@ -1,6 +1,6 @@
-//! 對話紀錄裡還在跑的背景子代理(raychiutw/purrdr.host#549)。只有 Claude Code 會寫這些紀錄。
+//! 對話紀錄裡還在跑的背景 Agent(raychiutw/purrdr.host#549)。只有 Claude Code 會寫這些紀錄。
 //!
-//! 啟動、叫回來與結束都在主對話紀錄裡,帶子代理的識別碼;種類在 `subagents/` 的 `meta.json`。
+//! 啟動、叫回來與結束都在主對話紀錄裡,帶子 Agent 的識別碼;種類在 `subagents/` 的 `meta.json`。
 //! 識別碼不會出現在終端機畫面上,停止時只能用名稱對,所以名稱分不出來的不給識別碼。
 
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ use crate::agent_stop_one::{Target, is_shown_as};
 use crate::transcript::TranscriptFailure;
 use crate::transcript_reads::{is_safe_delegation_id, subagents_folder};
 
-/// 子代理這一輪做完、自己開的背景工作還在跑時,通知裡的字樣(2.1.358,#578);狀態寫的是 `completed`。
+/// 子 Agent 這一輪做完、自己開的背景工作還在跑時,通知裡的字樣(2.1.358,#578);狀態寫的是 `completed`。
 const STILL_WAITING: &str = "stopped with background work of its own still running";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub(crate) enum Fate {
     Ended,
 }
 
-/// 紀錄裡啟動過的背景子代理:識別碼與名稱依啟動順序,以及每一個現在的狀態。
+/// 紀錄裡啟動過的背景 Agent:識別碼與名稱依啟動順序,以及每一個現在的狀態。
 struct Launched {
     names: Vec<(String, String)>,
     fates: HashMap<String, Fate>,
@@ -155,7 +155,7 @@ fn meta(folder: &Path, id: &str) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(folder.join(format!("agent-{id}.meta.json"))).ok()?).ok()
 }
 
-/// 子代理自己啟動的子代理也會列在同一份清單上,但不在主對話紀錄裡;不知道有沒有結束,一律當成同名。
+/// 子 Agent 自己啟動的子 Agent 也會列在同一份清單上,但不在主對話紀錄裡;不知道有沒有結束,一律當成同名。
 fn nested_names(folder: &Path) -> Vec<String> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok);
     entries

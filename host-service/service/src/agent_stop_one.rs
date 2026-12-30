@@ -1,6 +1,6 @@
-//! 在 Claude Code 自己的背景工作清單(`/tasks`)裡只停一個子代理(raychiutw/purrdr.host#549;實測見 ADR-0037)。
+//! 在 Claude Code 自己的背景工作清單(`/tasks`)裡只停一個子 Agent(raychiutw/purrdr.host#549;實測見 ADR-0037)。
 //!
-//! 清單會自己變:停了或結束一個,游標就落在下一個。所以不在清單上停,先打開那一個的詳細頁——它固定在同一個子代理上,
+//! 清單會自己變:停了或結束一個,游標就落在下一個。所以不在清單上停,先打開那一個的詳細頁——它固定在同一個子 Agent 上,
 //! 結束了也不會換成別的——確認標題與種類都對才按 `x`。不管結果如何都關掉清單,回到原本的畫面。
 //!
 //! 只在輸入框是空的時候打 `/tasks`(`agent_controls_switch::send_command`),使用者打到一半的字不會動到。
@@ -15,7 +15,7 @@ const COMMAND: &str = "/tasks";
 /// 清單比畫面長時一次往下一頁;夠看完幾百個。
 const MAXIMUM_STEPS: usize = 40;
 
-/// 在畫面上認一個子代理要看的東西。
+/// 在畫面上認一個子 Agent 要看的東西。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     pub name: String,

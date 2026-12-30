@@ -803,6 +803,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_allowance_a_large_file_uses_is_a_daily_one() {
+        assert!(Error::RelayQuotaUnconfirmed.to_string().contains("daily allowance"));
+    }
+
+    #[test]
     fn large_files_follow_the_way_they_go() {
         let rule = |through_relay, quota| Rule {
             through_relay,

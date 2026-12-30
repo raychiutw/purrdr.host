@@ -55,7 +55,7 @@ fn those_that_ended_are_not_listed_until_they_are_called_back() {
     assert_eq!(session.running(), [("a1".to_owned(), true), ("a3".to_owned(), true)]);
 }
 
-/// 2.1.358 的通知。狀態也是 `completed`,差在說明;結果是子代理自己寫的,不看。
+/// 2.1.358 的通知。狀態也是 `completed`,差在說明;結果是子 Agent 自己寫的,不看。
 #[test]
 fn those_that_wait_for_their_own_work_are_listed_but_not_offered_to_be_stopped() {
     let mut session = Session::new();
