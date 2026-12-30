@@ -761,6 +761,37 @@ async fn updates_carry_metadata_and_progress_only_when_they_change() {
 }
 
 #[tokio::test]
+async fn claude_tasks_follow_the_conversation_and_go_away_once_they_are_uncertain() {
+    let recorded = include_str!("../../../fixtures/claude-2.1.358/tasks.jsonl").replace(r#""permissionMode":"default","#, "");
+    let lines: Vec<&str> = recorded.split_inclusive('\n').collect();
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&lines[..4].concat());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let opened = client.request(open_request("r2", "c1", &path, 10)).await;
+    assert_eq!(opened["page"]["progress"]["todos"], json!([{"text": "整理標籤", "status": "pending"}]));
+
+    append(&transcript, &lines[4..].concat());
+    let changed = client.receive().await;
+    assert_eq!(
+        changed["page"]["progress"]["todos"],
+        json!([
+            {"text": "整理標籤", "status": "completed"},
+            {"text": "更新說明文件", "status": "in_progress"},
+            {"text": "接著做", "status": "pending"},
+        ])
+    );
+
+    let call = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "x", "name": "TaskUpdate", "input": {"taskId": "8", "status": "completed"}}]}});
+    let result = json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": "好"}]},
+        "toolUseResult": {"success": true, "taskId": "8", "updatedFields": ["status"], "statusChange": {"from": "pending", "to": "completed"}}});
+    append(&transcript, &format!("{call}\n{result}\n"));
+    let uncertain = client.receive().await;
+    assert_eq!(uncertain["page"]["progress"], json!({}), "清單說不準了也要說");
+}
+
+#[tokio::test]
 async fn a_metadata_only_change_is_pushed_without_messages() {
     let fixture = Fixture::codex().await;
     let meta = json!({"type": "session_meta", "payload": {"id": CODEX_SESSION}});

@@ -591,6 +591,51 @@ async fn an_open_terminal_conversation_follows_its_todos_until_they_are_cleared(
     }
 }
 
+fn claude_task(call: &str, name: &str, input: &Value, result: &Value) -> String {
+    let asked = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": name, "input": input}]}});
+    let answered = json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": "好"}]},
+        "toolUseResult": result});
+    format!("{asked}\n{answered}\n")
+}
+
+#[tokio::test]
+async fn claude_tasks_in_a_terminal_go_away_once_they_are_uncertain() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.change_row(ROOT, json!({"agent": "claude"}));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.jsonl");
+    let created = claude_task(
+        "a",
+        "TaskCreate",
+        &json!({"subject": "寫測試"}),
+        &json!({"task": {"id": "1", "subject": "寫測試"}}),
+    );
+    std::fs::write(&path, created).unwrap();
+    orca.change_agent_status(
+        PANE_KEY,
+        json!({"agentType": "claude", "providerSession": {"key": "session_id", "id": format!("provider-{ROOT}"), "transcriptPath": path}}),
+    );
+    orca.write_transcript(
+        ROOT,
+        json!({"id": "1", "role": "user", "blocks": [{"type": "text", "text": "哈囉"}], "timestamp": 1_767_225_600_000_u64}),
+    );
+    let (_service, mut client) = app(&orca).await;
+    assert_eq!(
+        open(&mut client, None).await["progress"],
+        json!({"todos": [{"text": "寫測試", "status": "pending"}]})
+    );
+
+    let changed = claude_task(
+        "b",
+        "TaskUpdate",
+        &json!({"taskId": "8", "status": "completed"}),
+        &json!({"success": true, "taskId": "8", "updatedFields": ["status"], "statusChange": {"from": "pending", "to": "completed"}}),
+    );
+    let mut transcript = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut transcript, changed.as_bytes()).unwrap();
+    assert_eq!(update(&mut client).await["progress"], json!({}));
+}
+
 /// 開著時讀到 5,000,接著對話紀錄變成 `rewritten`、Orca 回報倒帶:回傳開啟與重來的兩頁。
 async fn context_across_a_restart(rewritten: &str) -> (Value, Value) {
     let orca = orca_with_a_named_terminal().await;
