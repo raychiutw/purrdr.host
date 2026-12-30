@@ -15,7 +15,7 @@
 //! Codex 即時層(raychiutw/purrdr.host#206)不執行子行程(不在 PROCESS_ALLOWED,絕不自己開 `codex app-server`),
 //! 唯一的新連線是 Codex 自己開的共用 daemon control socket,只送握手、查已載入的 thread 與加入(見下面的守門測試)。
 //! 代為安裝與啟動 herdr(raychiutw/purrdr.host#432、ADR-0040)執行固定網址下載的 herdr 官方安裝腳本與 `herdr server`
-//! (`herdr_setup.rs`,見下面的守門測試);更新只執行 herdr 自己的 `herdr update`(`herdr_update.rs`,#575)。
+//! (`herdr_setup.rs`,見下面的守門測試);更新只執行 herdr 自己的 `herdr update`(`herdr_update.rs`)。
 //! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
 use std::path::{Path, PathBuf};

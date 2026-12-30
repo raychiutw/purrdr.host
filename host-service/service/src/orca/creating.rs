@@ -1,4 +1,4 @@
-//! 在 Orca 新增專案對話、Bot 與 Bot 群組(#524),以及新增前要選的項目。
+//! 在 Orca 新增專案對話、Bot 與 Bot 群組,以及新增前要選的項目。
 //!
 //! 新的工作區分兩步:先 `worktree.create`,再對它 `agent.launchReplay`。一次做完的 `create-worktree` 在 Agent
 //! 沒有啟動時不說工作區有沒有建好。兩步都帶同一個識別碼,重送時 Orca 回原來的結果。

@@ -261,12 +261,12 @@ impl Error {
         }
     }
 
-    /// 主機以錯誤回應時的原因。
     /// 等核准時以這個原因結束,就表示主機上沒有留下這台裝置。
     pub(crate) fn settles_pairing(&self) -> bool {
         matches!(self, Error::Denied | Error::LinkExpired | Error::DeviceRevoked)
     }
 
+    /// 主機以錯誤回應時的原因。
     pub(crate) fn of_host(answer: &ErrorMessage) -> Self {
         match answer.code {
             ErrorCode::DeviceTokenInvalid | ErrorCode::DeviceTokenRevoked => Error::DeviceRevoked,

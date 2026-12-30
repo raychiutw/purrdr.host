@@ -88,7 +88,7 @@ pub trait AgentUsage {
     fn usage(&self, target: ActTarget) -> BoxFuture<'static, Result<SessionUsage, SourceFailure>>;
 }
 
-/// 來源自己管對話的模型、推理強度與權限模式時實作(#523)。
+/// 來源自己管對話的模型、推理強度與權限模式時實作。
 pub trait AgentControlling {
     /// `None` 是來源不管這段對話的設定,由主機讀它的終端機。
     fn controls(&self, target: ActTarget) -> BoxFuture<'static, Result<Option<AgentControlsState>, ActFailure>>;
@@ -348,7 +348,7 @@ pub struct ReadRequest {
     pub at: ReadAt,
     pub limit: usize,
     pub max_bytes: Option<u64>,
-    /// app 看得懂 `agentMessages` 與 `quiet` 片段(raychiutw/purrdr.host#567)。
+    /// app 看得懂 `agentMessages` 與 `quiet` 片段。
     pub agent_messages: bool,
 }
 

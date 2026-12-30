@@ -313,7 +313,7 @@ struct WireAgentMessage {
     body: String,
 }
 
-/// 主機送來的一頁。`of_subagent` 是假的時,背景子 Agent 自己的訊息不屬於這個對話,略過。
+/// 主機送來的一頁。`of_subagent` 是假的時,背景 Agent 自己的訊息不屬於這個對話,略過。
 pub(crate) fn messages(texts: &[String], of_subagent: bool) -> Vec<Message> {
     texts
         .iter()

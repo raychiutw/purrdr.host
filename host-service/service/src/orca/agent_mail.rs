@@ -1,4 +1,4 @@
-//! Orca 轉交的 Agent 訊息(raychiutw/purrdr.host#567)。是不是 Agent 寄的只看 journal 的寄件者欄位(`from`),不靠訊息文字猜;
+//! Orca 轉交的 Agent 訊息。是不是 Agent 寄的只看 journal 的寄件者欄位(`from`),不靠訊息文字猜;
 //! 信封裡的主旨與內文依 Orca 給的欄位範圍(UTF-16)取出。
 
 use std::ops::Range;

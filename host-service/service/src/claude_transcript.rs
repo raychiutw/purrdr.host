@@ -116,7 +116,7 @@ pub enum TranscriptPart {
     Images {
         count: usize,
     },
-    /// Agent 互相寄的訊息(raychiutw/purrdr.host#567,`agent_messages`);只送給看得懂的 app。
+    /// Agent 互相寄的訊息(`agent_messages`);只送給看得懂的 app。
     AgentMessages {
         direction: AgentMessageDirection,
         items: Vec<AgentMessage>,

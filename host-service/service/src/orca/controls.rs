@@ -1,4 +1,4 @@
-//! Orca 原生聊天的模型、推理強度與權限模式(#523):`agentSession.options` 與 `agentSession.setOption`。
+//! Orca 原生聊天的模型、推理強度與權限模式:`agentSession.options` 與 `agentSession.setOption`。
 //!
 //! Orca 只記下選擇;Agent 有沒有用上要看它後來的回報:模型與推理強度看 `current.confirmed`,權限模式看狀態裡的
 //! `runningPermissionMode`。都沒有回報就是下一輪才生效。

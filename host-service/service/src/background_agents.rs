@@ -1,4 +1,4 @@
-//! 對話紀錄裡還在跑的背景 Agent(raychiutw/purrdr.host#549)。只有 Claude Code 會寫這些紀錄。
+//! 對話紀錄裡還在跑的背景 Agent。只有 Claude Code 會寫這些紀錄。
 //!
 //! 啟動、叫回來與結束都在主對話紀錄裡,帶子 Agent 的識別碼;種類在 `subagents/` 的 `meta.json`。
 //! 識別碼不會出現在終端機畫面上,停止時只能用名稱對,所以名稱分不出來的不給識別碼。
@@ -13,7 +13,7 @@ use crate::agent_stop_one::{Target, is_shown_as};
 use crate::transcript::TranscriptFailure;
 use crate::transcript_reads::{is_safe_delegation_id, subagents_folder};
 
-/// 子 Agent 這一輪做完、自己開的背景工作還在跑時,通知裡的字樣(2.1.358,#578);狀態寫的是 `completed`。
+/// 子 Agent 這一輪做完、自己開的背景工作還在跑時,通知裡的字樣(2.1.358);狀態寫的是 `completed`。
 const STILL_WAITING: &str = "stopped with background work of its own still running";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

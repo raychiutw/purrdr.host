@@ -1,4 +1,4 @@
-//! 移動、複製、改名與上傳遇到同名時取代、保留兩者或略過(raychiutw/purrdr.host#551、ADR-0031)。
+//! 移動、複製、改名與上傳遇到同名時取代、保留兩者或略過(ADR-0031)。
 
 use crate::support;
 use crate::support::HANG_LIMIT;

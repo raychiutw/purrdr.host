@@ -7,7 +7,7 @@
 //! - **背景 agents 窗格**:最後一個 `⏺ main`(或 `● main`)標頭之後的列,`<記號> <種類>  <任務>  <經過時間> · ↓ <tokens> tokens`。
 //!   標頭之後第一個非空行不是列、或行首是認得的列記號卻湊不成一列(欄位改版),整份是 `unknown`,不給半套清單
 //!   (列數與 token 會對不上);列之後遇到不是列也不是 `↓ N more` 的行,窗格就在那裡結束。
-//!   只在等自己開的背景工作的那一列寫的是 `<記號> <種類>  waiting on 1 shell · <任務> · since 3:49 AM`(2.1.358,#578),沒有經過時間與 tokens。
+//!   只在等自己開的背景工作的那一列寫的是 `<記號> <種類>  waiting on 1 shell · <任務> · since 3:49 AM`(2.1.358),沒有經過時間與 tokens。
 //! - **狀態列**:輸入框(上分隔線、`❯` 輸入列、下分隔線)下方、背景 agents 窗格標頭之前的各行;只有 Claude 內建的
 //!   `? for shortcuts` 不算。湊不出完整輸入框(畫面截斷、輸入超過一行)是正常狀態,回 `none`、不記診斷。
 //!   警告種類:`limit`(limit reached／exceeded)、`warning`(⚠ 或 warning 字樣)。
@@ -44,7 +44,7 @@ const WARNING_SYMBOL: char = '⚠';
 /// 停掉的背景子代理列,經過時間前的字樣。
 const STOPPED_PREFIX: &str = "stopped · ";
 
-/// 自己這一輪做完、在等自己開的背景工作的列,任務前的字樣(2.1.358,#578)。
+/// 自己這一輪做完、在等自己開的背景工作的列,任務前的字樣(2.1.358)。
 const WAITING_PREFIX: &str = "waiting on ";
 
 /// 摘要分段的分隔字元。
