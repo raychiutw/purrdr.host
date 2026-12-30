@@ -190,10 +190,11 @@ impl FakeSsh {
         asked
     }
 
-    /// 網路斷了:停掉最後執行、還開著的那一個 `ssh`。
+    /// 網路斷了:停掉最後執行、還開著的那一個 `ssh`,連同它執行的遠端指令;外層的 shell 不一定換成遠端指令,只停它不會斷線。
     pub fn is_cut_off(&self) {
         let last = self.processes().pop().unwrap();
-        assert!(Command::new("kill").args(["-9", &last]).status().unwrap().success());
+        let group = format!("-{last}");
+        assert!(Command::new("kill").args(["-s", "KILL", "--", &group]).status().unwrap().success());
     }
 
     /// 登入成功的次數。
