@@ -392,3 +392,32 @@ async fn a_windows_host_is_only_looked_at() {
     assert_eq!(removed.unwrap_err().reason, Error::HostUnsupported);
     assert_eq!((machine.installs(), machine.ssh.read("uninstalls").as_str()), (0, ""));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_installing_and_removing_wait_for_a_tailscale_sign_in() {
+    let mut machine = Machine::new();
+    let (settings, mut sign_ins) = machine.ssh.settings().with_tailscale_sign_ins();
+    machine.client = Client::with_ssh(None, settings);
+    machine.ssh.wants_a_tailscale_sign_in();
+    let (host, _) = tokio::join!(machine.host(), within(machine.ssh.sign_in(&mut sign_ins)));
+
+    machine.ssh.remove("signed_in");
+    machine.ssh.wants_a_tailscale_sign_in_only_for("install.sh");
+    let (refused, ()) = tokio::join!(machine.install(&host), async { drop(within(sign_ins.next()).await.unwrap()) });
+    let (installed, stages) = refused;
+    assert_eq!(installed.unwrap_err().reason, Error::TailscaleSignInRequired);
+    assert_eq!(
+        (stages.last(), machine.installs()),
+        (Some(&InstallStage::Installing), 0),
+        "沒有登入就沒有執行,不必再看結果"
+    );
+
+    let ((installed, _), _) = tokio::join!(machine.install(&host), within(machine.ssh.sign_in(&mut sign_ins)));
+    assert!(matches!(installed, Ok(HostInstall::Installed { .. })), "{installed:?}");
+    assert_eq!(machine.installs(), 1);
+
+    machine.ssh.remove("signed_in");
+    machine.ssh.wants_a_tailscale_sign_in_only_for("uninstall");
+    let (removed, _) = tokio::join!(within(machine.client.remove_host_service(&host)), within(machine.ssh.sign_in(&mut sign_ins)));
+    assert!(matches!(removed, Ok(HostRemoval::Removed { .. })), "{removed:?}");
+}

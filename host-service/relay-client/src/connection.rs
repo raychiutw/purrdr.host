@@ -22,6 +22,7 @@ use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
 use crate::credentials::ConnectionMethod;
+use crate::deadline::Deadline;
 use crate::devices::{self, PairedDevice};
 use crate::error::Error;
 use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName};
@@ -87,7 +88,8 @@ impl std::fmt::Debug for Connection {
 
 impl Connection {
     pub(crate) async fn open(route: Route) -> Result<Self, Error> {
-        let link = timeout(CONNECT_TIMEOUT, route.link(&mut None)).await.map_err(|_| Error::ConnectionFailed)??;
+        let deadline = Deadline::after(CONNECT_TIMEOUT);
+        let link = deadline.limit(route.link(&mut None, &deadline)).await??;
         Ok(Connection::over(route, link))
     }
 
@@ -820,11 +822,20 @@ impl Connection {
 
 /// 新開一條連線移除這台裝置;連不上就在期限內再試。`attempted` 是先前送出過撤銷。
 pub(crate) async fn revoke(route: Route, attempted: Arc<AtomicBool>) -> Result<(), Error> {
+    revoke_until(Deadline::after(REVOKE_TIMEOUT), route, attempted).await
+}
+
+/// 沒有人等著結果時,移除剛加入的裝置。
+pub(crate) async fn revoke_unattended(route: Route) {
+    let _ = revoke_until(Deadline::unattended(REVOKE_TIMEOUT), route, Arc::default()).await;
+}
+
+async fn revoke_until(deadline: Deadline, route: Route, attempted: Arc<AtomicBool>) -> Result<(), Error> {
     let mut reason = Error::ConnectionFailed;
     let connecting = async {
         let mut backoff = Backoff::default();
         loop {
-            match route.link(&mut None).await {
+            match route.link(&mut None, &deadline).await {
                 Ok(link) => return Ok(link),
                 Err(Loss::Refused(error)) => return Err(error),
                 Err(loss) => {
@@ -834,7 +845,7 @@ pub(crate) async fn revoke(route: Route, attempted: Arc<AtomicBool>) -> Result<(
             }
         }
     };
-    match timeout(REVOKE_TIMEOUT, connecting).await {
+    match deadline.limit(connecting).await {
         Ok(Ok(link)) => {
             let connection = Connection::over(route, link);
             let result = connection.ask_to_revoke(&attempted).await;
@@ -843,8 +854,8 @@ pub(crate) async fn revoke(route: Route, attempted: Arc<AtomicBool>) -> Result<(
         }
         Ok(Err(Error::DeviceRevoked)) => Ok(()),
         Ok(Err(Error::AccessRefused)) if attempted.load(Ordering::Relaxed) => Ok(()),
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err(reason),
+        Err(Error::ConnectionFailed) => Err(reason),
+        Ok(Err(error)) | Err(error) => Err(error),
     }
 }
 
@@ -964,7 +975,8 @@ impl Exchange {
     async fn reconnect(&mut self, route: &Route, kept: &mut Option<ResumableSession>, delay: Duration) -> Option<Result<Link, Loss>> {
         let mut attempt = pin!(async {
             sleep(delay).await;
-            timeout(CONNECT_TIMEOUT, route.link(kept)).await.unwrap_or(Err(Loss::DROPPED))
+            let deadline = Deadline::after(CONNECT_TIMEOUT);
+            deadline.limit(route.link(kept, &deadline)).await.unwrap_or_else(|reason| Err(reason.into()))
         });
         loop {
             tokio::select! {

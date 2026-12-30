@@ -14,6 +14,7 @@ mod connector;
 mod controls;
 mod conversation;
 mod credentials;
+mod deadline;
 mod delegated;
 mod devices;
 mod direct;
@@ -64,6 +65,7 @@ mod status_bar;
 mod stop;
 mod suggestions;
 mod tabs;
+mod tailscale_sign_in;
 mod terminal;
 mod text_files;
 mod this_computer;
@@ -139,6 +141,7 @@ pub use status::{ConnectionStatus, ConnectionStatuses};
 pub use status_bar::StatusBar;
 pub use stop::{BackgroundAgent, ForceStopOutcome, OtherStopOutcome, StopOneOutcome, StopOutcome, StopReport};
 pub use suggestions::{SuggestionChange, Suggestions};
+pub use tailscale_sign_in::{TailscaleSignIn, TailscaleSignIns};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalOpening, TerminalSize};
 pub use text_files::{TEXT_LIMIT, TextFile, TextSave, TextVersion};
 pub use this_computer::{HostInstallation, ThisComputer};
@@ -156,8 +159,10 @@ pub use worktrees::{GitProject, WorktreeError};
 pub mod test_support {
     pub use crate::cloudflare::{Web, WebAnswer, WebBody, WebFailure, WebRequest};
     pub use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Place, Wire};
+    pub use crate::deadline::Deadline;
     pub use crate::https::{HttpsAnswer, HttpsFailure, HttpsRequest};
     pub use crate::ssh::{SshPlace, SshReach};
+    pub use crate::tailscale_sign_in::Caller;
     pub use purrdr_relay_wire::device_link::LinkAddress;
 }
 
@@ -187,7 +192,7 @@ impl Unclaimed {
 impl Drop for Unclaimed {
     fn drop(&mut self) {
         if let Some(route) = self.route.take() {
-            self.runtime.spawn(connection::revoke(route, Arc::default()));
+            self.runtime.spawn(connection::revoke_unattended(route));
         }
     }
 }
@@ -337,9 +342,10 @@ impl Client {
 
     async fn join(&self, place: connector::Place, device_name: String) -> Result<Credentials, Error> {
         let connector = self.connector.clone();
+        let (_present, caller) = tailscale_sign_in::Caller::present();
         let (answer, answered) = oneshot::channel();
         tokio::spawn(async move {
-            let joined = connector.join(place.clone(), device_name).await;
+            let joined = connector.join(place.clone(), device_name, caller).await;
             let _ = answer.send(joined.map(|device_token| Unclaimed::new(connector, Credentials::direct(place, device_token))));
         });
         answered.await.unwrap_or(Err(Error::ConnectionFailed))?.claim().ok_or(Error::ConnectionFailed)

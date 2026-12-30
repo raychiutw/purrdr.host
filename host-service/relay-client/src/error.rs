@@ -40,6 +40,14 @@ pub enum Error {
     SshPasswordRequired,
     /// 主機不接受 `ssh` 的金鑰,也沒有別的登入方式。
     SshKeyRefused,
+    /// 主機的 Tailscale SSH 要使用者先在瀏覽器登入,但沒有人處理([`SshSettings::with_tailscale_sign_ins`](crate::SshSettings::with_tailscale_sign_ins))或使用者取消了。
+    TailscaleSignInRequired,
+    /// 等使用者在瀏覽器登入 Tailscale,等到期限過了。
+    TailscaleSignInTimedOut,
+    /// 主機的 Tailscale SSH 不讓這個帳號登入,或存取規則不允許。
+    TailscaleNotAllowed,
+    /// 連不到主機的 Tailscale 位址;通常是這台電腦的 Tailscale 沒有開啟,也可能是主機不在線上,`ssh` 分不出來。
+    TailscaleOffline,
     /// 沒有這台主機的金鑰紀錄;要重新加入並核對指紋。
     SshHostKeyUnknown,
     /// 主機的金鑰和之前的不同,或已經作廢;沒有登入。
@@ -413,6 +421,14 @@ impl std::fmt::Display for Error {
             }
             Error::SshKeyRefused => {
                 "The host did not accept this computer's SSH keys; make sure the right key is loaded (`ssh-add`) and allowed on the host, then try again."
+            }
+            Error::TailscaleSignInRequired => "The host uses Tailscale SSH and wants you to sign in to Tailscale first; try again and finish signing in in the browser.",
+            Error::TailscaleSignInTimedOut => "Signing in to Tailscale took too long; try again and finish signing in in the browser.",
+            Error::TailscaleNotAllowed => {
+                "Tailscale does not allow this account to use SSH on this host; check that you signed in with the right account and that the SSH access rules of your tailnet allow this host and user."
+            }
+            Error::TailscaleOffline => {
+                "The Tailscale address of the host could not be reached; check that Tailscale is turned on and signed in on this computer, and that the host is online."
             }
             Error::SshHostKeyUnknown => "There is no record of this host's SSH key on this computer any more; add the host again and check its fingerprint.",
             Error::SshHostKeyChanged => {

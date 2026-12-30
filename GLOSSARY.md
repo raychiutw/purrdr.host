@@ -158,6 +158,10 @@ _Avoid_: 憑證指紋、主機指紋
 以 `purrdr tailscale set` 讓主機服務經 Tailscale Serve 取得 HTTPS 位址的設定，可有可無，與安裝主機服務分開;`purrdr tailscale off` 只移除 Purrdr 自己設的 serve。中繼模式與 SSH 都不需要它(ADR-0035)。
 _Avoid_: 直連設定、Tailscale 安裝
 
+**Tailscale 登入**(Tailscale sign-in):
+主機的 Tailscale SSH 要使用者先在瀏覽器登入 Tailscale,才讓那一次 SSH 繼續(ADR-0045)。使用者打開的那一頁是登入頁。與 Tailscale 設定無關;主機服務不參與。
+_Avoid_: Tailscale 驗證、重新授權
+
 **標準安裝／自訂安裝**(Standard install／Custom install):
 安裝主機服務的兩種走法。標準安裝直接套用建議的設定(預設值，已安裝過時沿用上次的設定);自訂安裝由使用者逐項調整後才安裝。兩種安裝完成後的主機服務沒有差別。
 _Avoid_: 快速安裝／進階安裝、預設安裝

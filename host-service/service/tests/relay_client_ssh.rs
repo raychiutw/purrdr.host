@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::support;
 
 use purrdr_host_service::running_service;
-use purrdr_relay_client::{Client, ConnectionMethod, Credentials, Error, SshDestination, SshJoin, SshSettings};
+use purrdr_relay_client::{Client, ConnectionMethod, ConnectionStatus, Credentials, Error, SshDestination, SshJoin, SshSettings, TailscaleSignIns};
 use support::fake_ssh::{ANOTHER_FINGERPRINT, FINGERPRINT};
 use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, recorded};
@@ -166,6 +166,22 @@ async fn each_reason_it_did_not_work_is_told_apart() {
             Error::SshUnreachable,
         ),
         ("unreachable", "ssh: connect to host studio port 22: Connection refused", Error::SshUnreachable),
+        (
+            "unreachable",
+            "ssh: Could not resolve hostname studio.tail1234.ts.net: nodename nor servname provided, or not known",
+            Error::TailscaleOffline,
+        ),
+        (
+            "unreachable",
+            "ssh: connect to host 100.101.102.103 port 22: Operation timed out",
+            Error::TailscaleOffline,
+        ),
+        (
+            "turned_away",
+            "tailscale: tailnet policy does not permit you to SSH to this node secret-detail\n",
+            Error::TailscaleNotAllowed,
+        ),
+        ("turned_away", "tailscale: failed to fetch next SSH action\n", Error::ConnectionFailed),
         ("unreachable", "Connection closed by UNKNOWN port 65535", Error::SshUnreachable),
         ("unreachable", "something nobody has seen secret-detail", Error::ConnectionFailed),
     ] {
@@ -295,4 +311,133 @@ async fn no_program_is_left_behind() {
     .await;
     drop(joining);
     all_end(host.ssh.processes()).await;
+}
+
+fn signing_in(host: &RelayHost) -> (Client, TailscaleSignIns) {
+    let (settings, sign_ins) = host.ssh.settings().with_tailscale_sign_ins();
+    (Client::with_ssh(None, settings), sign_ins)
+}
+
+/// 使用者看到登入頁,在瀏覽器登入完。
+async fn sign_in(host: &RelayHost, sign_ins: &mut TailscaleSignIns) {
+    let asked = within(host.ssh.sign_in(sign_ins)).await;
+    assert_eq!(asked.destination(), &studio());
+    assert!(!format!("{asked:?} {sign_ins:?}").contains("l1a2b3c4d5"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_and_connecting_go_on_by_themselves_after_a_tailscale_sign_in() {
+    let host = host().await;
+    host.ssh.wants_a_tailscale_sign_in();
+    let (client, mut sign_ins) = signing_in(&host);
+
+    let (credentials, ()) = tokio::join!(joined(&client), sign_in(&host, &mut sign_ins));
+    assert_eq!(devices(&host), 1);
+    let runs = host.ssh.processes().len();
+
+    host.ssh.remove("signed_in");
+    let (connection, ()) = tokio::join!(within(client.connect(&credentials)), sign_in(&host, &mut sign_ins));
+    assert!(!within(connection.unwrap().chats()).await.unwrap().is_empty());
+    assert_eq!(host.ssh.processes().len(), runs + 1, "同一次 ssh 繼續,沒有重新開始");
+
+    host.ssh.remove("signed_in");
+    let (revoked, ()) = tokio::join!(within(client.revoke(&credentials)), sign_in(&host, &mut sign_ins));
+    assert_eq!((revoked, devices(&host)), (Ok(()), 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tailscale_sign_in_can_be_given_up_at_any_time() {
+    let host = host().await;
+    let (client, mut sign_ins) = signing_in(&host);
+    let credentials = joined(&client).await;
+    host.ssh.wants_a_tailscale_sign_in();
+
+    let dismiss = async |sign_ins: &mut TailscaleSignIns| drop(within(sign_ins.next()).await.unwrap());
+    let (joining, ()) = tokio::join!(join(&client), dismiss(&mut sign_ins));
+    assert_eq!(joining.err(), Some(Error::TailscaleSignInRequired));
+    let (connecting, ()) = tokio::join!(within(client.connect(&credentials)), dismiss(&mut sign_ins));
+    assert_eq!(connecting.err(), Some(Error::TailscaleSignInRequired));
+
+    host.ssh.wants_a_tailscale_sign_in_only_for("ssh-pair");
+    let destination = studio();
+    let mut joining = Box::pin(client.join_ssh(&destination, "Laptop of Someone"));
+    let asked = tokio::select! {
+        _ = &mut joining => panic!("還沒登入就結束了"),
+        asked = within(sign_ins.next()) => asked.unwrap(),
+    };
+    drop(joining);
+    within(asked.over()).await;
+    all_end(host.ssh.processes()).await;
+    assert_eq!(devices(&host), 1);
+
+    drop(sign_ins);
+    assert_eq!(join(&client).await.err(), Some(Error::TailscaleSignInRequired), "沒有人處理");
+    assert_eq!(join(&host.client_over_ssh()).await.err(), Some(Error::TailscaleSignInRequired), "沒有設定");
+    all_end(host.ssh.processes()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fingerprint_is_confirmed_before_any_tailscale_sign_in() {
+    let host = host().await;
+    host.ssh.is_new_to_the_user();
+    host.ssh.wants_a_tailscale_sign_in();
+    let (client, mut sign_ins) = signing_in(&host);
+    let Ok(SshJoin::ConfirmHostKey(host_key)) = join(&client).await else {
+        panic!("要先確認")
+    };
+
+    within(client.trust_ssh_host_key(&host_key)).await.unwrap();
+    assert_eq!(host.ssh.logins(), 0);
+    let (credentials, ()) = tokio::join!(joined(&client), sign_in(&host, &mut sign_ins));
+
+    host.ssh.changes_host_key();
+    host.ssh.remove("signed_in");
+    assert_eq!(join(&client).await.err(), Some(Error::SshHostKeyChanged));
+    assert_eq!(within(client.connect(&credentials)).await.err(), Some(Error::SshHostKeyChanged));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnecting_asks_for_a_tailscale_sign_in_and_stops_when_it_is_given_up() {
+    let host = host().await;
+    let (client, mut sign_ins) = signing_in(&host);
+    let credentials = joined(&client).await;
+    let connection = within(client.connect(&credentials)).await.unwrap();
+    let mut status = connection.status();
+    host.ssh.wants_a_tailscale_sign_in();
+
+    host.ssh.is_cut_off();
+    sign_in(&host, &mut sign_ins).await;
+    assert!(!within(connection.chats()).await.unwrap().is_empty());
+
+    host.ssh.remove("signed_in");
+    host.ssh.is_cut_off();
+    drop(within(sign_ins.next()).await.unwrap());
+    within(async { while status.next().await != Some(ConnectionStatus::Ended(Error::TailscaleSignInRequired)) {} }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_banners_are_not_sign_in_pages() {
+    let host = host().await;
+    host.ssh.write(
+        "banner",
+        "Authorized use only: https://example.com/a/x https://login.tailscale.com.example.com/a/x http://login.tailscale.com/a/x\n",
+    );
+    let (client, _sign_ins) = signing_in(&host);
+    joined(&client).await;
+}
+
+/// 拒絕時 Tailscale 只說理由,不說登入過了;說了之後才被拒絕,是主機自己的 SSH 不接受金鑰。
+#[tokio::test(flavor = "multi_thread")]
+async fn being_turned_away_after_signing_in_is_told_from_the_key_being_refused() {
+    for (says_signed_in, expected) in [(false, Error::TailscaleNotAllowed), (true, Error::SshKeyRefused)] {
+        let host = host().await;
+        host.ssh.wants_a_tailscale_sign_in();
+        if !says_signed_in {
+            host.ssh.write("silent", "");
+        }
+        host.ssh.write("turned_away", "You may not use this machine.\n");
+        let (client, mut sign_ins) = signing_in(&host);
+        let (joining, ()) = tokio::join!(join(&client), sign_in(&host, &mut sign_ins));
+        assert_eq!(joining.err(), Some(expected));
+    }
 }

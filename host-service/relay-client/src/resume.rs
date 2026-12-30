@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::connector::{Connector, DialError, Incoming, Wire};
 use crate::credentials::{Access, Credentials, RelayAccess};
+use crate::deadline::Deadline;
 use crate::direct::DirectWire;
 use crate::error::Error;
 use crate::secure_wire::SecureWire;
@@ -104,6 +105,7 @@ impl From<Error> for Loss {
             | Error::CertificateUntrusted
             | Error::RelayUnreachable
             | Error::SshUnreachable
+            | Error::TailscaleOffline
             | Error::RelayBusy
             | Error::DeviceLimit
             | Error::HostBusy => Loss::Dropped(error),
@@ -216,11 +218,15 @@ pub(crate) struct Accepts {
 impl Route {
     /// 連上主機並接回 `kept`;接不回(或沒有要接的)就開新的 session 並打過招呼。失敗時 `kept` 留著還接得回的 session。
     /// 直接連線沒有接回,總是新的 session。
-    pub(crate) async fn link(&self, kept: &mut Option<ResumableSession>) -> Result<Link, Loss> {
+    /// 途中要等使用者登入時移動 `deadline`;期限由呼叫端看。
+    pub(crate) async fn link(&self, kept: &mut Option<ResumableSession>, deadline: &Deadline) -> Result<Link, Loss> {
         match &self.credentials.access {
             Access::Relay(relay) => self.link_through_relay(relay, kept).await,
             Access::Direct(place) => {
-                let wire = self.connector.open(place.clone(), self.credentials.device_token.clone()).await?;
+                let wire = self
+                    .connector
+                    .open(place.clone(), self.credentials.device_token.clone(), deadline.clone())
+                    .await?;
                 let mut link = Link::new(Line::Direct(DirectWire(wire)), false);
                 link.greet(self.accepts).await?;
                 Ok(link)

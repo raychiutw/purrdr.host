@@ -13,12 +13,14 @@ use tokio::time::{Instant, MissedTickBehavior, timeout};
 use yawc::close::CloseCode;
 use yawc::{Frame, HttpRequestBuilder, OpCode, Options, WebSocket, WebSocketError};
 
+use crate::deadline::Deadline;
 use crate::error::Error;
 use crate::host_setup::{HostTask, TaskOutput};
 use crate::https::{Https, HttpsAnswer, HttpsFailure, HttpsRequest};
 use crate::ssh::{SshPlace, SshReach, SshSettings};
 use crate::ssh_destination::SshDestination;
 use crate::ssh_host_key::SshHostKey;
+use crate::tailscale_sign_in::Caller;
 use crate::this_computer::{HostInstallation, ThisComputer};
 
 const QUEUE: usize = 128;
@@ -114,8 +116,8 @@ pub trait Connector: Send + Sync {
         Box::pin(async { Err(Error::SshNotInstalled) })
     }
 
-    /// 以那台電腦的登入身分換一個裝置權杖。
-    fn join(&self, _place: Place, _device_name: String) -> BoxFuture<'_, Result<String, Error>> {
+    /// 以那台電腦的登入身分換一個裝置權杖。`caller` 不等了就不再等使用者登入。
+    fn join(&self, _place: Place, _device_name: String, _caller: Caller) -> BoxFuture<'_, Result<String, Error>> {
         Box::pin(async { Err(Error::HostNotInstalled) })
     }
 
@@ -124,8 +126,8 @@ pub trait Connector: Send + Sync {
         Box::pin(async { Err(HttpsFailure::Unreachable) })
     }
 
-    /// 直接連上主機服務。權杖不被接受時照樣連上,由主機說明原因後關閉。
-    fn open(&self, _place: Place, _device_token: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+    /// 直接連上主機服務。權杖不被接受時照樣連上,由主機說明原因後關閉。期限由呼叫端看,途中要等使用者登入時移動 `deadline`。
+    fn open(&self, _place: Place, _device_token: String, _deadline: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
         Box::pin(async { Err(Error::HostNotInstalled) })
     }
 }
@@ -214,11 +216,11 @@ impl Connector for WebSocketConnector {
         Box::pin(async move { self.ssh()?.is_running(&place).await })
     }
 
-    fn join(&self, place: Place, device_name: String) -> BoxFuture<'_, Result<String, Error>> {
+    fn join(&self, place: Place, device_name: String, caller: Caller) -> BoxFuture<'_, Result<String, Error>> {
         Box::pin(async move {
             match place {
                 Place::ThisComputer => self.installed()?.join(&device_name).await,
-                Place::Ssh(place) => self.ssh()?.join(&place, &device_name).await,
+                Place::Ssh(place) => self.ssh()?.join(&place, &device_name, caller).await,
                 Place::Https(_) => Err(Error::ConnectionFailed),
             }
         })
@@ -228,11 +230,11 @@ impl Connector for WebSocketConnector {
         Box::pin(async move { self.https.request(&server, request).await })
     }
 
-    fn open(&self, place: Place, device_token: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+    fn open(&self, place: Place, device_token: String, deadline: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
         Box::pin(async move {
             match place {
                 Place::ThisComputer => self.installed()?.open(&device_token).await,
-                Place::Ssh(place) => self.ssh()?.open(&place, &device_token).await,
+                Place::Ssh(place) => self.ssh()?.open(&place, &device_token, deadline).await,
                 Place::Https(server) => self.https.open(&server, &device_token).await,
             }
         })

@@ -407,6 +407,7 @@ mod tests {
 
     use super::*;
     use crate::connector::{BoxFuture, Dial, DialError, Wire};
+    use crate::deadline::Deadline;
     use crate::pairing::{Cancelled, Pairing};
     use crate::{Client, ConnectionMethod};
 
@@ -447,7 +448,7 @@ mod tests {
             })
         }
 
-        fn open(&self, place: Place, _: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+        fn open(&self, place: Place, _: String, _: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
             self.opened.lock().unwrap().push(place);
             Box::pin(async { Err(Error::DeviceRevoked) })
         }

@@ -317,13 +317,14 @@ pub(crate) async fn remove(connector: &dyn Connector, host: &SshHost) -> Result<
         Err(_) => Vec::new(),
     };
     let deadline = Instant::now() + SETTLE_TIMEOUT;
-    while presence(connector, &host.place).await != Ok(HostServicePresence::NotInstalled) {
-        if Instant::now() >= deadline {
-            return Err(Error::OutcomeUnknown.into());
+    loop {
+        match presence(connector, &host.place).await {
+            Ok(HostServicePresence::NotInstalled) => return Ok(HostRemoval::Removed { warnings }),
+            Err(reason) if needs_the_user(reason) => return Err(Error::OutcomeUnknown.into()),
+            _ if Instant::now() >= deadline => return Err(Error::OutcomeUnknown.into()),
+            _ => sleep(SETTLE_INTERVAL).await,
         }
-        sleep(SETTLE_INTERVAL).await;
     }
-    Ok(HostRemoval::Removed { warnings })
 }
 
 /// 等主機上的安裝結束,裝好的再等它起來。一直看不出來是空的。
@@ -341,6 +342,7 @@ async fn settled(connector: &dyn Connector, place: &SshPlace) -> Option<HostServ
                     return Some(presence);
                 }
             }
+            Err(reason) if needs_the_user(reason) => return None,
             _ if began.elapsed() >= SETTLE_TIMEOUT => return None,
             _ => {}
         }
@@ -352,7 +354,20 @@ async fn settled(connector: &dyn Connector, place: &SshPlace) -> Option<HostServ
 fn never_logged_in(reason: Error) -> bool {
     matches!(
         reason,
-        Error::SshNotInstalled | Error::SshPasswordRequired | Error::SshKeyRefused | Error::SshHostKeyUnknown | Error::SshHostKeyChanged
+        Error::SshNotInstalled
+            | Error::SshPasswordRequired
+            | Error::SshKeyRefused
+            | Error::SshHostKeyUnknown
+            | Error::SshHostKeyChanged
+            | Error::TailscaleOffline
+    ) || needs_the_user(reason)
+}
+
+/// 使用者沒有登入 Tailscale 或不被允許;再看幾次也一樣,還會一直要使用者登入。
+fn needs_the_user(reason: Error) -> bool {
+    matches!(
+        reason,
+        Error::TailscaleSignInRequired | Error::TailscaleSignInTimedOut | Error::TailscaleNotAllowed
     )
 }
 

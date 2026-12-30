@@ -1,6 +1,7 @@
 //! 執行系統的 `ssh`:固定的選項、遠端指令,以及從它自己的紀錄看出為什麼不成功(ADR-0045)。
 
 use std::io::ErrorKind;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use tokio::process::Command;
 use crate::error::Error;
 use crate::host_program::Launch;
 use crate::host_setup::{HostTask, RELEASES};
-use crate::ssh_destination::SshDestination;
+use crate::tailscale_sign_in::{Asking, Heard, Rejection};
 
 /// 登入(可能經過跳板機)加上 Windows 啟動 PowerShell 的上限。
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -156,7 +157,7 @@ pub(crate) enum Purpose {
 }
 
 /// `known_hosts` 是 Purrdr 自己的檔案。
-pub(crate) fn launch(program: &Path, known_hosts: &Path, destination: &SshDestination, purpose: Purpose, remote: &str) -> Result<Launch, Error> {
+pub(crate) fn launch(program: &Path, known_hosts: &Path, asking: Asking, purpose: Purpose, remote: &str) -> Result<Launch, Error> {
     let attempt = Attempt::new().map_err(|_| Error::ConnectionFailed)?;
     let (own_record, purpose_options): (bool, &[&str]) = match purpose {
         Purpose::Look(record) => (record == HostKeyRecord::Purrdr, &["StrictHostKeyChecking=ask", "LogLevel=DEBUG1"]),
@@ -182,6 +183,7 @@ pub(crate) fn launch(program: &Path, known_hosts: &Path, destination: &SshDestin
             command.args(["-o", &format!("{option}={KNOWN_HOSTS}")]);
         }
     }
+    let destination = &asking.destination;
     if let Some(port) = destination.port() {
         command.args(["-p", &port.to_string()]);
     }
@@ -189,7 +191,7 @@ pub(crate) fn launch(program: &Path, known_hosts: &Path, destination: &SshDestin
     command.env("LC_ALL", "C").env("SSH_ASKPASS_REQUIRE", "never").env_remove("SSH_ASKPASS");
     #[cfg(unix)]
     command.process_group(0);
-    Ok(Launch::over_ssh(command, PATIENCE, attempt))
+    Ok(Launch::over_ssh(command, PATIENCE, attempt, asking))
 }
 
 /// 執行一次 `ssh` 用的暫存資料夾;放掉就刪除。
@@ -232,19 +234,27 @@ impl Attempt {
         log.lines().filter_map(shown).next_back()
     }
 
-    /// 執行完卻不成功的原因。遠端的輸出不在 `ssh` 自己的紀錄裡。
-    pub(crate) fn explain(&self, code: Option<i32>) -> Error {
-        match code {
-            Some(SSH_FAILED) | None => why_ssh_failed(&self.log()),
-            Some(NOT_FOUND) => Error::HostNotInstalled,
-            Some(code) if code == i32::from(BRIDGE_NOT_RUNNING) => Error::HostNotRunning,
-            Some(USAGE) => Error::HostTooOld,
-            Some(_) => Error::ConnectionFailed,
+    /// 遠端指令的結束碼;`ssh` 自己失敗時是原因。
+    pub(crate) fn outcome(&self, code: Option<i32>, heard: Heard) -> Result<i32, Error> {
+        match code.filter(|_| !Attempt::failed_itself(code)) {
+            Some(code) => Ok(code),
+            None => Err(why_not_logged_in(&self.log(), heard)),
         }
     }
 
     pub(crate) fn failed_itself(code: Option<i32>) -> bool {
         matches!(code, Some(SSH_FAILED) | None)
+    }
+
+    /// 執行完卻不成功的原因。遠端的輸出不在 `ssh` 自己的紀錄裡。
+    pub(crate) fn explain(&self, code: Option<i32>, heard: Heard) -> Error {
+        match self.outcome(code, heard) {
+            Err(reason) => reason,
+            Ok(NOT_FOUND) => Error::HostNotInstalled,
+            Ok(code) if code == i32::from(BRIDGE_NOT_RUNNING) => Error::HostNotRunning,
+            Ok(USAGE) => Error::HostTooOld,
+            Ok(_) => Error::ConnectionFailed,
+        }
     }
 }
 
@@ -274,6 +284,38 @@ fn delete_when_released(mut delete: impl FnMut() -> std::io::Result<()> + Send +
             }
         }
     });
+}
+
+/// Tailscale 在橫幅裡說的先算;要使用者登入、沒有說登入好了就被拒絕的,也是 Tailscale 不允許。
+fn why_not_logged_in(log: &str, heard: Heard) -> Error {
+    match why_ssh_failed(log) {
+        Error::SshKeyRefused | Error::SshPasswordRequired if heard.rejection == Some(Rejection::Broken) => Error::ConnectionFailed,
+        Error::SshKeyRefused | Error::SshPasswordRequired if heard.asked_to_sign_in => Error::TailscaleNotAllowed,
+        Error::SshHostKeyChanged => Error::SshHostKeyChanged,
+        Error::SshHostKeyUnknown => Error::SshHostKeyUnknown,
+        _ if heard.rejection == Some(Rejection::NotAllowed) => Error::TailscaleNotAllowed,
+        Error::SshUnreachable if log.lines().any(is_tailscale_address_unreachable) => Error::TailscaleOffline,
+        reason => reason,
+    }
+}
+
+/// `ssh` 說連不到的是不是 Tailscale 的位址;對方拒絕連線代表網路是通的。只寫 MagicDNS 的短名稱時看不出來。
+fn is_tailscale_address_unreachable(line: &str) -> bool {
+    let unresolved = line
+        .strip_prefix("ssh: Could not resolve hostname ")
+        .and_then(|rest| Some(rest.split_once(": ")?.0));
+    let unconnected = line
+        .strip_prefix("ssh: connect to host ")
+        .filter(|rest| !rest.contains("Connection refused"))
+        .and_then(|rest| rest.split_whitespace().next());
+    let Some(host) = unresolved.or(unconnected) else {
+        return false;
+    };
+    match host.parse() {
+        Ok(IpAddr::V4(address)) => matches!(address.octets(), [100, 64..=127, ..]),
+        Ok(IpAddr::V6(address)) => matches!(address.segments(), [0xfd7a, 0x115c, 0xa1e0, ..]),
+        Err(_) => host.trim_end_matches('.').to_ascii_lowercase().ends_with(".ts.net"),
+    }
 }
 
 /// 依 OpenSSH 的訊息分類;認不得的不猜。
@@ -349,11 +391,58 @@ mod tests {
     #[test]
     fn exit_codes_of_the_remote_command_are_not_mistaken_for_ssh_failing() {
         let attempt = attempt("me@studio: Permission denied (publickey).\n");
-        assert_eq!(attempt.explain(Some(255)), Error::SshKeyRefused);
-        assert_eq!(attempt.explain(Some(127)), Error::HostNotInstalled);
-        assert_eq!(attempt.explain(Some(3)), Error::HostNotRunning);
-        assert_eq!(attempt.explain(Some(2)), Error::HostTooOld);
-        assert_eq!(attempt.explain(Some(1)), Error::ConnectionFailed);
+        assert_eq!(attempt.explain(Some(255), Heard::default()), Error::SshKeyRefused);
+        assert_eq!(attempt.explain(Some(127), Heard::default()), Error::HostNotInstalled);
+        assert_eq!(attempt.explain(Some(3), Heard::default()), Error::HostNotRunning);
+        assert_eq!(attempt.explain(Some(2), Heard::default()), Error::HostTooOld);
+        assert_eq!(attempt.explain(Some(1), Heard::default()), Error::ConnectionFailed);
+    }
+
+    #[test]
+    fn a_tailscale_address_that_cannot_be_reached_is_told_apart() {
+        for (log, expected) in [
+            (
+                "ssh: Could not resolve hostname studio.tail1234.ts.net: nodename nor servname provided, or not known\r\n",
+                Error::TailscaleOffline,
+            ),
+            (
+                "ssh: connect to host studio.tail1234.ts.net port 22: Operation timed out\r\n",
+                Error::TailscaleOffline,
+            ),
+            ("ssh: connect to host 100.101.102.103 port 22: No route to host\r\n", Error::TailscaleOffline),
+            (
+                "ssh: connect to host fd7a:115c:a1e0::1 port 22: Operation timed out\r\n",
+                Error::TailscaleOffline,
+            ),
+            ("ssh: connect to host 100.101.102.103 port 22: Connection refused\r\n", Error::SshUnreachable),
+            ("ssh: connect to host 100.128.0.1 port 22: Operation timed out\r\n", Error::SshUnreachable),
+            (
+                "ssh: connect to host ts.net.example.com port 22: Operation timed out\r\n",
+                Error::SshUnreachable,
+            ),
+            (
+                "ssh: Could not resolve hostname studio: nodename nor servname provided, or not known\r\n",
+                Error::SshUnreachable,
+            ),
+        ] {
+            assert_eq!(attempt(log).explain(Some(255), Heard::default()), expected, "{log}");
+        }
+    }
+
+    #[test]
+    fn being_turned_away_by_tailscale_is_told_from_the_host_refusing_the_key() {
+        let attempt = attempt("me@studio: Permission denied (publickey).\r\n");
+        for (asked_to_sign_in, rejection, expected) in [
+            (false, None, Error::SshKeyRefused),
+            (true, None, Error::TailscaleNotAllowed),
+            (false, Some(Rejection::NotAllowed), Error::TailscaleNotAllowed),
+            (false, Some(Rejection::Broken), Error::ConnectionFailed),
+            (true, Some(Rejection::Broken), Error::ConnectionFailed),
+        ] {
+            let heard = Heard { asked_to_sign_in, rejection };
+            assert_eq!(attempt.explain(Some(255), heard), expected, "{heard:?}");
+            assert_eq!(attempt.outcome(Some(1), heard), Ok(1));
+        }
     }
 
     #[test]
