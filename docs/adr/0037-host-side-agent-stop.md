@@ -34,6 +34,7 @@ app 的「停止」是直接送 Esc。Claude Code 主回合結束、只剩背景
 - **Codex 與 Antigravity 照識別碼停,不看名稱**(raychiutw/purrdr.host#579)。Codex 的 `/subagents` 清單每一列都有對話的識別碼;
   Antigravity 的清單只有名稱,但詳細頁有,同名的就一個一個打開看。所以這兩種沒有分不出來的情形。
 - **Codex 做完一定切回原本的那一段。** 停一個要先切到它的對話,而那裡不收使用者的訊息;留在那裡,之後從 app 送的訊息都進不去。
+  狀態列寫的是原本那一段,或 `/subagents` 標 `(current)` 的是它,才算切回。那個子 Agent 正在等核准時兩個都看不到,這時不按任何鍵,回報畫面可能還留在那裡。
   試兩次都切不回去就回 `is_left_on_agent`,請使用者到終端機切回。
 - **Codex 留下的背景指令如實回報。** 按 Esc 只中斷那一個子 Agent 的這一輪,它開的指令繼續跑,所以 `leaves_shells` 是 true。
   停掉後從它那一段的畫面讀出還剩幾個,放在 `background_shells`;看不出來就不給,不當成零。Antigravity 的指令會跟著停。

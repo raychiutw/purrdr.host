@@ -1,4 +1,4 @@
-//! Codex 的背景子 Agent:從對話紀錄列出還在跑的,以及在它自己的介面裡只停一個(raychiutw/purrdr.host#579;實測見 ADR-0037)。
+//! Codex 的背景 Agent:從對話紀錄列出還在跑的,以及在它自己的介面裡只停一個(實測見 ADR-0037)。
 //!
 //! 每個子 Agent 是一段自己的對話,有自己的 rollout;`/subagents` 清單的每一列都有對話的識別碼。切到那一段再按 Esc,
 //! 只中斷它這一輪,主回合與其他子 Agent 照常;它開的背景指令不會跟著停,所以連同還剩幾個一起回報。
@@ -100,6 +100,8 @@ fn records(rollout: &Path, markers: &[&str]) -> Result<Vec<Value>, TranscriptFai
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
     id: String,
+    /// `Main [default]` 或 `/root/alpha`。
+    label: String,
     is_current: bool,
     has_cursor: bool,
 }
@@ -137,9 +139,11 @@ fn row(line: &str) -> Option<Row> {
     let (number, rest) = unmarked.unwrap_or(line).split_once(". • ")?;
     number.parse::<u32>().ok()?;
     let (label, id) = rest.rsplit_once(char::is_whitespace)?;
+    let name = label.trim_end().strip_suffix("(current)");
     Some(Row {
         id: id.to_owned(),
-        is_current: label.trim_end().ends_with("(current)"),
+        label: name.unwrap_or(label).trim().to_owned(),
+        is_current: name.is_some(),
         has_cursor: unmarked.is_some(),
     })
 }
@@ -172,13 +176,21 @@ fn composer(screen: &str) -> Option<Composer> {
     let first = above[..last].iter().rposition(String::is_empty).map_or(0, |blank| blank + 1);
     let status = above[first..last].join("\n");
     let footer: String = plain[end..].concat().split_whitespace().collect();
-    (!footer.is_empty()).then(|| Composer {
+    let is_choice = is_numbered(plain[at].trim_start_matches('›')) && !footer.contains('·');
+    (!footer.is_empty() && !is_choice).then(|| Composer {
         is_empty: written(&typed[at..end]).is_empty() && !written(&plain[at..end]).is_empty(),
         content: written(&typed[at..end]),
         status,
         footer,
         above,
     })
+}
+
+/// `1. Yes, proceed (y)`:要回答的對話框也以 `›` 標出選到的那一個。
+fn is_numbered(line: &str) -> bool {
+    line.trim_start()
+        .split_once(". ")
+        .is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,8 +212,17 @@ impl Composer {
 
     /// 現在切到的是不是 `agent`。
     fn is_showing(&self, agent: &Running) -> bool {
-        let path: String = format!("`{ROOT}{}`", agent.name).split_whitespace().collect();
-        self.footer.contains(&path)
+        self.is_at(&format!("{ROOT}{}", agent.name))
+    }
+
+    /// 現在切到的是不是清單上叫 `label` 的那一段;子 Agent 的路徑在狀態列有反引號。
+    fn is_at(&self, label: &str) -> bool {
+        let label = if label.starts_with(ROOT) {
+            format!("`{label}`")
+        } else {
+            format!("·{label}")
+        };
+        self.footer.contains(&label.split_whitespace().collect::<String>())
     }
 
     /// `1 background terminal running · …`;沒有這一段就是沒有在跑的,有卻讀不出個數是空的。
@@ -320,7 +341,7 @@ pub(crate) async fn stop_one(pane: &mut impl Pane, agent: &Running) -> Seen {
         Ok(rows) => rows,
         Err(outcome) => return Seen::without_commands(outcome),
     };
-    let Some(home) = rows.iter().find(|row| row.is_current).map(|row| row.id.clone()) else {
+    let Some(home) = rows.iter().find(|row| row.is_current).cloned() else {
         close_menu(pane).await;
         return Seen::without_commands(AgentStopOutcome::Unreadable);
     };
@@ -331,7 +352,7 @@ pub(crate) async fn stop_one(pane: &mut impl Pane, agent: &Running) -> Seen {
         Choice::Lost => Seen::without_commands(AgentStopOutcome::Unreadable),
     };
     close_menu(pane).await;
-    let is_back = choice == Choice::NotListed || home == agent.id || go_back(pane, agent, &home).await;
+    let is_back = choice == Choice::NotListed || home.id == agent.id || go_back(pane, agent, &home).await;
     Seen {
         is_left_on_agent: !is_back,
         ..seen
@@ -387,18 +408,26 @@ async fn turn_of(pane: &mut impl Pane, agent: &Running) -> Option<Turn> {
     None
 }
 
-/// 切回原本的那一段,回有沒有確認切回去了。畫面剛好在重畫時會失敗,再試一次。
-async fn go_back(pane: &mut impl Pane, agent: &Running, home: &str) -> bool {
-    let is_back = |composer: &Composer| (!composer.is_showing(agent)).then_some(());
+/// 切回原本的那一段,回有沒有確認切回去了:狀態列寫的是那一段,或清單說現在就在那一段。它在等回答時看不到這兩個,不算切回。
+/// 畫面剛好在重畫時會失敗,再試一次。
+async fn go_back(pane: &mut impl Pane, agent: &Running, home: &Row) -> bool {
+    let is_back = |composer: &Composer| composer.is_at(&home.label).then_some(());
     for _ in 0..2 {
-        if wait_for_styled(pane, |composer| Some(composer.is_showing(agent))).await == Some(false) {
+        let place = |composer: &Composer| match composer.is_at(&home.label) {
+            true => Some(true),
+            false => composer.is_showing(agent).then_some(false),
+        };
+        if wait_for_styled(pane, place).await == Some(true) {
             return true;
         }
-        if let Ok(rows) = open(pane).await
-            && choose(pane, rows, home).await == Choice::Made
-            && wait_for_styled(pane, is_back).await.is_some()
-        {
-            return true;
+        if let Ok(rows) = open(pane).await {
+            if rows.iter().any(|row| row.is_current && row.id == home.id) {
+                close_menu(pane).await;
+                return true;
+            }
+            if choose(pane, rows, &home.id).await == Choice::Made && wait_for_styled(pane, is_back).await.is_some() {
+                return true;
+            }
         }
         close_menu(pane).await;
     }

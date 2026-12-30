@@ -1,5 +1,5 @@
 {
-  "description": "agent.stop 的共用案例(raychiutw/purrdr.host#429)。screens 依序是主機每次讀到的畫面(agent-stop-screens/ 的檔名,Claude Code 2.1.355 真實錄製;null 表示讀不到),讀完後重複最後一個。sent 是主機送出的按鍵,一次 pane.send_keys 一項。有 stop_one 的是只停一個背景 Agent(#549,Claude Code 2.1.358 真實錄製;one-detail-completed 與 one-classic-typed 依實際看到的畫面改寫;one-classic-* 是傳統版面):stop_one 是要停的那一個的名稱與種類,screens 是主機每送一次之後看到的畫面,outcome 是只看畫面的結果,主機還會以對話紀錄確認,打字記成 text:<內容>。waits-* 是 2.1.358 有背景 Agent 在等自己開的指令時的畫面(#578,隔離的環境錄製,提示詞改寫過)。agent 是 codex、agy 的 stop_one 案例(#579)是 Codex 0.173.0 與 Antigravity 1.6.5 的畫面,同樣錄製與改寫;id 是對話紀錄裡的識別碼,background_shells 是停掉的那一個留下的背景指令數。*-gamma*、*-without-target、*-unknown、*-unreadable 與 agy-detail-done 依實際看到的畫面改寫。",
+  "description": "agent.stop 的共用案例(raychiutw/purrdr.host#429)。screens 依序是主機每次讀到的畫面(agent-stop-screens/ 的檔名,Claude Code 2.1.355 真實錄製;null 表示讀不到),讀完後重複最後一個。sent 是主機送出的按鍵,一次 pane.send_keys 一項。有 stop_one 的是只停一個背景 Agent(#549,Claude Code 2.1.358 真實錄製;one-detail-completed 與 one-classic-typed 依實際看到的畫面改寫;one-classic-* 是傳統版面):stop_one 是要停的那一個的名稱與種類,screens 是主機每送一次之後看到的畫面,outcome 是只看畫面的結果,主機還會以對話紀錄確認,打字記成 text:<內容>。waits-* 是 2.1.358 有背景 Agent 在等自己開的指令時的畫面(#578,隔離的環境錄製,提示詞改寫過)。agent 是 codex、agy 的 stop_one 案例(#579)是 Codex 0.173.0 與 Antigravity 1.6.5 的畫面,同樣錄製與改寫;id 是對話紀錄裡的識別碼,background_shells 是停掉的那一個留下的背景指令數。*-gamma*、*-without-target、*-unknown、*-unreadable、codex-back-cut 與 agy-detail-done 依實際看到的畫面改寫;codex-agent-approval 是把主對話的核准對話框放進子 Agent 的畫面,沒有實際錄過。",
   "cases": [
     {
       "name": "主回合在跑:送一次 Esc,確認停下",
@@ -382,6 +382,74 @@
     {"name": "Codex 只停一個:清單上沒有它,關掉清單", "agent": "codex", "screens": ["codex-waiting", "codex-typed", "codex-menu-without-target", "codex-menu-without-target", "codex-menu-without-target", "codex-back"], "stop_one": {"id": "01a2c420-529e-75c3-ae0b-e80764ab3db1", "name": "alpha", "kind": null}, "expect": {"outcome": "gone"}, "sent": ["text:/subagents", "keys:enter", "keys:down", "keys:up", "keys:esc"]},
     {"name": "Codex 只停一個:清單打開了但讀不懂,關掉清單", "agent": "codex", "screens": ["codex-waiting", "codex-typed", "codex-menu-unreadable", "codex-waiting"], "stop_one": {"id": "01a2c420-529e-75c3-ae0b-e80764ab3db1", "name": "alpha", "kind": null}, "expect": {"outcome": "unreadable"}, "sent": ["text:/subagents", "keys:enter", "keys:esc"]},
     {"name": "Codex 只停一個:停了但切不回原本的那一段,說畫面還留在那裡", "agent": "codex", "screens": ["codex-waiting", "codex-typed", "codex-menu", "codex-menu-on-target", "codex-agent", "codex-agent-stopped"], "stop_one": {"id": "01a2c420-529e-75c3-ae0b-e80764ab3db1", "name": "alpha", "kind": null}, "expect": {"outcome": "stopped", "background_shells": 1, "is_left_on_agent": true}, "sent": ["text:/subagents", "keys:enter", "keys:down", "keys:enter", "keys:esc", "text:/subagents", "text:/subagents"]},
+    {
+      "name": "Codex 只停一個:那一個正在等核准時不按鍵,說畫面還留在那裡",
+      "agent": "codex",
+      "screens": [
+        "codex-waiting",
+        "codex-typed",
+        "codex-menu",
+        "codex-menu-on-target",
+        "codex-agent-approval"
+      ],
+      "stop_one": {
+        "id": "01a2c420-529e-75c3-ae0b-e80764ab3db1",
+        "name": "alpha",
+        "kind": null
+      },
+      "expect": {
+        "outcome": "unreadable",
+        "is_left_on_agent": true
+      },
+      "sent": [
+        "text:/subagents",
+        "keys:enter",
+        "keys:down",
+        "keys:enter"
+      ]
+    },
+    {
+      "name": "Codex 只停一個:狀態列看不出切回哪一段時,看清單上目前的是哪一段",
+      "agent": "codex",
+      "screens": [
+        "codex-waiting",
+        "codex-typed",
+        "codex-menu",
+        "codex-menu-on-target",
+        "codex-agent",
+        "codex-agent-stopped",
+        "codex-agent-typed",
+        "codex-menu-after",
+        "codex-menu-on-main",
+        "codex-back-cut",
+        "codex-typed",
+        "codex-menu",
+        "codex-back-cut"
+      ],
+      "stop_one": {
+        "id": "01a2c420-529e-75c3-ae0b-e80764ab3db1",
+        "name": "alpha",
+        "kind": null
+      },
+      "expect": {
+        "outcome": "stopped",
+        "background_shells": 1
+      },
+      "sent": [
+        "text:/subagents",
+        "keys:enter",
+        "keys:down",
+        "keys:enter",
+        "keys:esc",
+        "text:/subagents",
+        "keys:enter",
+        "keys:up",
+        "keys:enter",
+        "text:/subagents",
+        "keys:enter",
+        "keys:esc"
+      ]
+    },
     {"name": "Codex 只停一個:輸入框有草稿時什麼都不送", "agent": "codex", "screens": ["codex-draft"], "stop_one": {"id": "01a2c420-529e-75c3-ae0b-e80764ab3db1", "name": "alpha", "kind": null}, "expect": {"outcome": "input_not_empty"}, "sent": []},
     {"name": "Codex 只停一個:沒有這個指令時收回打的字", "agent": "codex", "screens": ["codex-waiting", "codex-typed-unknown", "codex-waiting"], "stop_one": {"id": "01a2c420-529e-75c3-ae0b-e80764ab3db1", "name": "alpha", "kind": null}, "expect": {"outcome": "unsupported"}, "sent": ["text:/subagents", "keys:backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace"]},
     {"name": "Codex 只停一個:認不得的畫面什麼都不送", "agent": "codex", "screens": ["agy-waiting"], "stop_one": {"id": "01a2c420-529e-75c3-ae0b-e80764ab3db1", "name": "alpha", "kind": null}, "expect": {"outcome": "unsupported"}, "sent": []},
