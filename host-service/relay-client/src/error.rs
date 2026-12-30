@@ -100,6 +100,8 @@ pub enum Error {
     ShellGone,
     /// 這項功能不能經中繼使用;什麼都沒送。
     NotThroughRelay,
+    /// 主機沒有設定中繼,或它的主機服務沒有啟用中繼;什麼都沒做。是哪一種看 [`Connection::relay`](crate::Connection::relay)。
+    RelayNotConfigured,
     /// 名稱是空白、太長或含有不能用的字元;什麼都沒做。
     InvalidName,
     /// 不是主機上的完整路徑;什麼都沒做。
@@ -476,6 +478,7 @@ impl std::fmt::Display for Error {
             Error::ShellLimit => "This device already has as many shells open on the host as it allows, so no new one was opened; end one of them first.",
             Error::ShellGone => "This shell has ended; open a new one.",
             Error::NotThroughRelay => "This does not work through the relay, so nothing was sent; connect to the host directly over HTTPS or SSH.",
+            Error::RelayNotConfigured => "The relay is not set up on this host, so nothing was done; set it up on the host and try again.",
             Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line; names of files and folders cannot contain slashes.",
             Error::InvalidFolder => "This is not a full path on the host, so nothing was done; enter the whole path, starting from the top folder.",
             Error::FolderNotFound => "The host does not have this folder, so nothing was done; check the path or choose another folder.",

@@ -2,6 +2,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use purrdr_relay_wire::pairing_wire::host_fingerprint;
+
+use crate::handshake::key_from_hex;
 use crate::resume::Link;
 
 /// 主機服務不一定有的功能。沒有時,需要它的操作回 [`Error::HostTooOld`](crate::Error::HostTooOld),什麼都不送。
@@ -128,6 +131,8 @@ pub enum Capability {
     LoginShells,
     /// 主機使用中繼的狀態與今天的用量。
     RelayUsage,
+    /// 替已加入的裝置換一份經中繼連線的憑證。主機服務沒有啟用中繼時也沒有。
+    RelayCredentials,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -196,6 +201,7 @@ impl Capability {
             Capability::HerdrUpdate => Sign::Feature("herdr_update", (0, 31, 0)),
             Capability::StatusBar => Sign::Since((0, 29, 1)),
             Capability::RelayUsage => Sign::Since((0, 26, 0)),
+            Capability::RelayCredentials => Sign::Feature("relay_access", (0, 26, 0)),
             Capability::FileManagement => Sign::Feature("file_management", (0, 24, 0)),
             Capability::FolderUploads => Sign::Feature("folder_upload", (0, 22, 0)),
             Capability::LargeFolderUploads => Sign::Feature("large_folder_upload", (0, 31, 0)),
@@ -272,6 +278,7 @@ struct Facts {
     read_only: bool,
     features: Vec<String>,
     host_id: Option<String>,
+    host_fingerprint: Option<String>,
     home: Option<String>,
     host_service_version: String,
     version: Option<Version>,
@@ -284,6 +291,10 @@ impl Greeting {
             read_only: welcome.read_only,
             features: welcome.features.unwrap_or_default(),
             host_id: welcome.host_id,
+            host_fingerprint: welcome
+                .host_identity
+                .and_then(|identity| key_from_hex(&identity.noise_public_key))
+                .map(|key| host_fingerprint(&key)),
             home: welcome.home_directory,
             version: version(&welcome.host_service_version),
             host_service_version: welcome.host_service_version,
@@ -296,6 +307,11 @@ impl Greeting {
 
     pub(crate) fn host_id(&self) -> Option<String> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).host_id.clone()
+    }
+
+    /// 經中繼連線時用來核對主機的指紋;太舊的主機沒有。
+    pub(crate) fn host_fingerprint(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).host_fingerprint.clone()
     }
 
     /// 主機使用者家目錄的完整路徑。

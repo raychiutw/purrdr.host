@@ -21,7 +21,7 @@ use crate::changes::{self, Changes, Diffs, FileDiff};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
-use crate::credentials::ConnectionMethod;
+use crate::credentials::{ConnectionMethod, Credentials};
 use crate::deadline::Deadline;
 use crate::devices::{self, DeviceId, PairedDevice};
 use crate::error::Error;
@@ -38,6 +38,7 @@ use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, L
 use crate::new_devices::{self, NewDeviceAnswer, NewDeviceId, NewDevices};
 use crate::notes::{self, Note, NoteAction};
 use crate::other_sources::{self, OtherChat, OtherChatUpdates, OtherChats, SourceId};
+use crate::relay_credentials;
 use crate::relay_usage::{self, HostRelay};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
@@ -603,6 +604,22 @@ impl Connection {
         relay_usage::read(&self.host).await
     }
 
+    /// 替這台裝置換一份經中繼連到同一台主機的憑證,給 [`Client::connect`](crate::Client::connect) 用;不必重新配對。
+    /// 沿用這條連線的裝置權杖,在主機上仍是同一台裝置:以任一份憑證移除它,兩份都失效。
+    ///
+    /// 每次呼叫主機都換一把新的 app 金鑰,這台裝置先前經中繼的憑證馬上失效,正用它連著的連線也會被關閉。所以不可輪詢或同時呼叫好幾次,
+    /// 只在使用者要加上中繼,或存著的憑證一直不能用時呼叫,拿到就存起來取代舊的。
+    /// 剛拿到時中繼服務可能還沒收到主機的新清單,連線會是 [`Error::AccessRefused`] 或 [`Error::HostOffline`]:過幾秒用同一份再連,不要再換一份。
+    ///
+    /// 不自動重送。[`Error::OutcomeUnknown`] 時金鑰可能已經換掉、新的沒有收到,先前經中繼的憑證當成不能用;這條連線的憑證不受影響。
+    /// 要恢復就在連得上時再呼叫一次,以新拿到的為準。途中放掉回傳的 future 也一樣。
+    ///
+    /// 主機太舊是 [`Error::HostTooOld`],沒有設定或啟用中繼是 [`Error::RelayNotConfigured`],唯讀裝置是 [`Error::ReadOnly`],這條連線本身經中繼是 [`Error::NotThroughRelay`];這幾種都沒有換金鑰。
+    pub async fn relay_credentials(&self) -> Result<Credentials, Error> {
+        self.not_through_relay()?;
+        relay_credentials::issue(&self.host, &self.route.credentials.device_token).await
+    }
+
     /// 同 [`Connection::plan_usage`],給 [`Connection::other_chats`] 裡的聊天,問的是這段對話用的帳號;需要 [`Capability::OtherUsage`]。
     /// 和主機登入的是同一個帳號時,拿到的就是 [`Connection::plan_usage`] 的那一份;怎麼判斷同一個方案見 [`PlanAccount`](crate::PlanAccount)。
     /// 這種 Agent 沒有是 [`Error::UsageUnsupported`],主機判斷不出是哪個帳號是 [`Error::UsageAccountUnknown`],問不到是 [`Error::UsageUnavailable`],工具不能用是 [`Error::SourceUnavailable`]。
@@ -1145,12 +1162,14 @@ mod tests {
     };
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
+    const APP_KEY_FINGERPRINT: &str = "61e60ad66e020f901974dab7da02ca5f848e8196c60bb1946e484101e6574303";
+    const ROOM: &str = "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd";
     const TOKEN: &str = "device-token-value";
 
     fn credentials(fingerprint: String) -> Credentials {
         let relay = RelayAccess {
             relay_url: "https://relay.example".to_owned(),
-            room: "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd".to_owned(),
+            room: ROOM.to_owned(),
             host_fingerprint: fingerprint,
             app_key: APP_KEY.to_owned(),
         };
@@ -1270,12 +1289,16 @@ mod tests {
         }
 
         async fn starts_over_at(&mut self, version: &str, features: &[&str]) {
+            self.greets(json!({"host_service_version": version, "features": features})).await;
+        }
+
+        /// 不接回,打招呼時另外說這些。
+        async fn greets(&mut self, told: Value) {
             self.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
             let hello = self.request().await;
             assert_eq!(hello["type"], "hello");
             let mut welcome = welcome(&hello["request_id"]);
-            welcome["host_service_version"] = json!(version);
-            welcome["features"] = json!(features);
+            welcome.as_object_mut().unwrap().extend(told.as_object().unwrap().clone());
             self.reply(welcome).await;
         }
 
@@ -1353,12 +1376,16 @@ mod tests {
     }
 
     async fn connected_with(version: &str, features: &[&str]) -> (Relay, Arc<Connection>, Host) {
+        connected_to_one_that_says(json!({"host_service_version": version, "features": features})).await
+    }
+
+    async fn connected_to_one_that_says(told: Value) -> (Relay, Arc<Connection>, Host) {
         let (mut relay, client) = Relay::new();
         let credentials = relay.credentials();
         let connecting = tokio::spawn(async move { client.connect(&credentials).await });
         let mut host = relay.answer().await;
         assert_eq!(host.asked.last_received_seq, 0);
-        host.starts_over_at(version, features).await;
+        host.greets(told).await;
         (relay, Arc::new(connecting.await.unwrap().unwrap()), host)
     }
 
@@ -2010,6 +2037,78 @@ mod tests {
             let (relay, ()) = tokio::join!(connection.relay(), answering);
             let relay = relay.unwrap();
             assert_eq!((relay.state, relay.is_out_of_quota, relay.usage), (state, is_out_of_quota, None), "{told}");
+        }
+    }
+
+    fn with_a_relay() -> Value {
+        json!({"host_service_version": "0.30.0", "features": ["relay_access"],
+               "host_identity": {"noise_public_key": APP_KEY, "signing_public_key": APP_KEY}})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relay_credentials_are_not_asked_of_a_host_that_cannot_issue_them() {
+        for (version, expected) in [
+            ("0.25.0", Error::HostTooOld),
+            ("0.30.0", Error::RelayNotConfigured),
+            ("unknown", Error::HostTooOld),
+        ] {
+            let (_relay, connection, mut host) = connected_to(version).await;
+            assert_eq!(relay_credentials::issue(&connection.host, TOKEN).await.unwrap_err(), expected, "{version}");
+            nothing_was_sent(&connection, &mut host).await;
+        }
+        let mut anonymous = with_a_relay();
+        anonymous["host_identity"]["noise_public_key"] = json!("zz");
+        let (_relay, connection, mut host) = connected_to_one_that_says(anonymous).await;
+        assert_eq!(
+            relay_credentials::issue(&connection.host, TOKEN).await.unwrap_err(),
+            Error::ConnectionFailed,
+            "認不出主機時不換金鑰"
+        );
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relay_credentials_whose_answer_was_lost_are_not_asked_again_until_the_caller_does() {
+        let (mut relay, connection, mut host) = connected_to_one_that_says(with_a_relay()).await;
+        let lost = async {
+            assert_eq!(host.request().await["type"], "relay.access");
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.greets(with_a_relay()).await;
+            host
+        };
+        let (issued, mut host) = tokio::join!(relay_credentials::issue(&connection.host, TOKEN), lost);
+        assert_eq!(issued.unwrap_err(), Error::OutcomeUnknown);
+        nothing_was_sent(&connection, &mut host).await;
+
+        let whole = json!({"type": "relay.access.result", "paired": true, "relay_url": "https://relay.example", "room_id": ROOM, "app_key": APP_KEY});
+        for (field, value) in [
+            ("relay_url", json!("http://relay.example")),
+            ("room_id", json!("1")),
+            ("app_key", Value::Null),
+            ("", Value::Null),
+        ] {
+            let answering = async {
+                let asked = host.request().await;
+                let mut reply = whole.clone();
+                reply["request_id"] = asked["request_id"].clone();
+                if !field.is_empty() {
+                    reply[field] = value;
+                }
+                host.reply(reply).await;
+            };
+            let (issued, ()) = tokio::join!(relay_credentials::issue(&connection.host, TOKEN), answering);
+            if !field.is_empty() {
+                assert_eq!(issued.unwrap_err(), Error::OutcomeUnknown, "{field}:舊的金鑰已經換掉了");
+                continue;
+            }
+            let issued = issued.unwrap();
+            let dial = issued.dial();
+            assert_eq!(
+                (dial.relay_url.as_str(), dial.room.as_str(), dial.app_key.as_str()),
+                ("https://relay.example", ROOM, APP_KEY)
+            );
+            assert_eq!((issued.device_token(), issued.host_fingerprint()), (TOKEN, APP_KEY_FINGERPRINT));
         }
     }
 

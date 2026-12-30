@@ -44,6 +44,7 @@ mod other_sources;
 mod pairing;
 mod previews;
 mod refresh;
+mod relay_credentials;
 mod relay_service;
 mod relay_setup_code;
 mod relay_usage;
