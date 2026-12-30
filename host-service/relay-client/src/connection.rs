@@ -2139,6 +2139,8 @@ mod tests {
             ("files_not_found", Error::UploadFailed),
             ("directory_not_allowed", Error::FileAccessDenied),
             ("files_protected", Error::HoldsProtected),
+            ("files_disk_full", Error::HostDiskFull),
+            ("files_in_use", Error::FileInUse),
         ] {
             let refusing = async {
                 for answer in [
@@ -2689,12 +2691,12 @@ mod tests {
             let asked = host.request().await;
             assert_eq!((&asked["type"], &asked["cwd"]), (&json!("git.diff"), &json!("/w")));
             let files = json!([{"path": "a", "change": "modified", "omitted": "too_large"}, {"path": "b", "change": "later", "omitted": "later"}]);
-            host.reply(json!({"type": "git.diff.result", "request_id": asked["request_id"], "truncated": true, "files": files}))
+            host.reply(json!({"type": "git.diff.result", "request_id": asked["request_id"], "truncated": true, "incomplete": true, "files": files}))
                 .await;
         };
         let (diffs, ()) = tokio::join!(connection.diffs(&chat), answering);
         let diffs = diffs.unwrap();
-        assert!(diffs.truncated);
+        assert!(diffs.truncated && diffs.is_incomplete);
         assert_eq!(diffs.files[0].content, crate::DiffContent::TooLarge);
         assert_eq!(
             (&diffs.files[1].change, &diffs.files[1].content),

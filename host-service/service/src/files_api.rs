@@ -91,8 +91,16 @@ pub fn io_code(error: &io::Error) -> ErrorCode {
         io::ErrorKind::NotFound => ErrorCode::FilesNotFound,
         io::ErrorKind::AlreadyExists => ErrorCode::FilesAlreadyExists,
         io::ErrorKind::NotADirectory => ErrorCode::FilesNotDirectory,
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => ErrorCode::FilesDiskFull,
+        io::ErrorKind::ResourceBusy | io::ErrorKind::ExecutableFileBusy => ErrorCode::FilesInUse,
+        _ if is_held_open(error) => ErrorCode::FilesInUse,
         _ => ErrorCode::InternalError,
     }
+}
+
+/// Windows:別的程式開著檔案(`ERROR_SHARING_VIOLATION`、`ERROR_LOCK_VIOLATION`)。
+fn is_held_open(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 /// 稽核用的穩定錯誤碼字串。
@@ -172,6 +180,15 @@ mod tests {
         assert_eq!(io_code(&Error::from(ErrorKind::AlreadyExists)), ErrorCode::FilesAlreadyExists);
         assert_eq!(io_code(&Error::from(ErrorKind::NotADirectory)), ErrorCode::FilesNotDirectory);
         assert_eq!(io_code(&Error::from(ErrorKind::NotFound)), ErrorCode::FilesNotFound);
+        for full in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            assert_eq!(io_code(&Error::from(full)), ErrorCode::FilesDiskFull);
+        }
+        for in_use in [ErrorKind::ResourceBusy, ErrorKind::ExecutableFileBusy] {
+            assert_eq!(io_code(&Error::from(in_use)), ErrorCode::FilesInUse);
+        }
+        for held in [32, 33] {
+            assert_eq!(io_code(&Error::from_raw_os_error(held)) == ErrorCode::FilesInUse, cfg!(windows));
+        }
         assert_eq!(io_code(&Error::from(ErrorKind::Other)), ErrorCode::InternalError);
     }
 

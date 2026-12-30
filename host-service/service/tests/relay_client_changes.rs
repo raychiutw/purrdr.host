@@ -38,6 +38,7 @@ async fn the_changed_files_are_listed_with_what_happened_to_each(way: Way) {
     let changes = within(connection.changes(&chat)).await.unwrap();
 
     assert_eq!(changes.branch.as_deref(), Some("main"));
+    assert!(!changes.is_incomplete);
     let expected = [
         (".env", &FileChange::Modified),
         ("README.md", &FileChange::Modified),

@@ -106,6 +106,18 @@ mod platform {
             }
         }
 
+        /// 讓 `new` 的權限和要被它取代的 `old` 一樣;`old` 是 symlink 時不改。
+        pub fn keep_permissions(&self, old: &str, new: &str) -> io::Result<()> {
+            let stat = |name| rustix::fs::statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW);
+            let (old, now) = (stat(old)?, stat(new)?);
+            let permissions = |mode| Mode::from_raw_mode(mode) & (Mode::RWXU | Mode::RWXG | Mode::RWXO);
+            let wanted = permissions(old.st_mode);
+            if FileType::from_raw_mode(old.st_mode).is_file() && wanted != permissions(now.st_mode) {
+                rustix::fs::chmodat(&self.handle, new, wanted, AtFlags::empty())?;
+            }
+            Ok(())
+        }
+
         /// 硬連結 `from` 成 `to`;`to` 已存在(含 symlink)回 `AlreadyExists`,不覆蓋、不跟隨。
         pub fn link(&self, from: &str, to: &str) -> io::Result<()> {
             Ok(rustix::fs::linkat(&self.handle, from, &self.handle, to, AtFlags::empty())?)
@@ -168,6 +180,10 @@ mod platform {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error),
             }
+        }
+
+        pub fn keep_permissions(&self, _old: &str, _new: &str) -> io::Result<()> {
+            Ok(())
         }
 
         pub fn link(&self, from: &str, to: &str) -> io::Result<()> {

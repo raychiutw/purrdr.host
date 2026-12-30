@@ -186,6 +186,10 @@ pub enum Error {
     DifferentKind,
     /// 要被取代的資料夾裡有主機保護的項目;什麼都沒做。
     HoldsProtected,
+    /// 主機的磁碟滿了,或帳號的配額用完;這一項沒有做。
+    HostDiskFull,
+    /// 主機上有別的程式正在用;這一項沒有做。
+    FileInUse,
     /// 不是 UTF-8 的文字檔;只能下載。
     NotText,
     /// 主機上的檔案或要存的內容超過 [`TEXT_LIMIT`](crate::TEXT_LIMIT);什麼都沒寫。
@@ -290,6 +294,8 @@ impl Error {
             ErrorCode::FilesNotDirectory => Error::NotAFolder,
             ErrorCode::FilesKindMismatch => Error::DifferentKind,
             ErrorCode::FilesProtected => Error::HoldsProtected,
+            ErrorCode::FilesDiskFull => Error::HostDiskFull,
+            ErrorCode::FilesInUse => Error::FileInUse,
             ErrorCode::FilesNotUtf8 => Error::NotText,
             ErrorCode::FilesTooLarge => Error::FileTooLarge,
             ErrorCode::FilesVersionMismatch => Error::FileChanged,
@@ -505,6 +511,8 @@ impl std::fmt::Display for Error {
             Error::NotAFolder => "This path is a file, not a folder.",
             Error::DifferentKind => "One of these is a file and the other is a folder, so it was not replaced; use another name, or move the other one first.",
             Error::HoldsProtected => "The folder with this name holds something the host protects, so it was not replaced; use another name, or look at it on the host.",
+            Error::HostDiskFull => "The disk on the host is full, so this was not done; free some space there, then try again.",
+            Error::FileInUse => "Another program on the host is using this, so it was left alone; close it there, then try again.",
             Error::NotText => "This is not a text file, so it cannot be edited here; download it instead.",
             Error::TextTooLarge => "This file or text is larger than 1 MB, which is the most that can be edited here; download the file, or make the text shorter.",
             Error::OutsideAllowedRoots => {

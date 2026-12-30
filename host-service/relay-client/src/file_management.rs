@@ -81,7 +81,7 @@ pub struct FileEntry {
 pub struct ItemOutcome<T> {
     /// 要求時給的完整路徑。
     pub path: String,
-    /// [`Error::HostBusy`] 是主機沒說的其他原因,例如磁碟滿了。
+    /// [`Error::HostBusy`] 是主機沒說的其他原因。
     pub result: Result<T, Error>,
 }
 

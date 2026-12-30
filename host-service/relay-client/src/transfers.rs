@@ -226,6 +226,8 @@ impl<S> Plan<S> {
                 | Error::FolderNotFound
                 | Error::FileChanged
                 | Error::FileExists
+                | Error::HostDiskFull
+                | Error::FileInUse
                 | Error::NotAFile
                 | Error::NotAFolder
                 | Error::LocalFile

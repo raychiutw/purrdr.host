@@ -373,6 +373,7 @@ impl PendingFolderUpload {
             Some(FileConflictChoice::Replace) => {
                 for _ in 0..MAXIMUM_PLACEMENTS {
                     if let Some(name) = self.to_replace()? {
+                        self.directory.keep_permissions(&name, content).map_err(FolderUploadFailure::Storage)?;
                         self.directory.rename(content, &name).map_err(FolderUploadFailure::Storage)?;
                         return stored(name, false, Some(FileConflictResult::Replaced));
                     }

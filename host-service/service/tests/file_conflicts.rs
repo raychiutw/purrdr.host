@@ -695,7 +695,7 @@ async fn with_a_folder_to_replace() -> (Fixture, PathBuf, PathBuf) {
 async fn a_full_disk_leaves_the_old_one_and_nothing_half_written() {
     let (fixture, source, destination) = with_a_folder_to_replace().await;
     let outcome = fixture.on(&FullDisk, Mode::Copy, &source, &destination);
-    assert_eq!((outcome.error.is_some(), outcome.conflict), (true, None), "{outcome:?}");
+    assert_eq!((outcome.error, outcome.conflict), (Some(ErrorCode::FilesDiskFull), None), "{outcome:?}");
     assert_eq!(fixture.tree(), ["dest/docs/old.txt", "docs/new.txt"]);
 }
 
@@ -1133,4 +1133,24 @@ async fn what_happened_is_in_the_audit_log() {
         .map(|event| event["result"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(results, ["skipped", "kept_both", "replaced"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_upload_that_replaces_a_file_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::start().await;
+    let destination = fixture.home.join("dest");
+    let (mut client, _) = fixture.client().await;
+    let mode = |name: &str| std::fs::metadata(destination.join(name)).unwrap().permissions().mode() & 0o777;
+
+    for (name, permissions) in [("notes.txt", 0o600), ("run.sh", 0o755)] {
+        let file = fixture.write(&format!("dest/{name}"), "old");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(permissions)).unwrap();
+
+        let uploaded = upload(&mut client, &destination, name, "new", Some("replace")).await;
+
+        assert_eq!(uploaded["conflict"], "replaced", "{uploaded}");
+        assert_eq!((fixture.read(&format!("dest/{name}")).as_str(), mode(name)), ("new", permissions));
+    }
 }

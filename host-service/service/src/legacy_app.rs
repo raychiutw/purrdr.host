@@ -71,6 +71,8 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         | ErrorCode::FilesNotDirectory
         | ErrorCode::FilesKindMismatch
         | ErrorCode::FilesProtected
+        | ErrorCode::FilesDiskFull
+        | ErrorCode::FilesInUse
         | ErrorCode::FilesUnsupported => ErrorCode::InternalError,
         other => other,
     }

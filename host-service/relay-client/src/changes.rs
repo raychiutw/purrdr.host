@@ -17,6 +17,8 @@ pub struct Changes {
     /// 現在的分支;不在分支上時是空的。
     pub branch: Option<String>,
     pub files: Vec<ChangedFile>,
+    /// 資料夾裡的項目太多,可能還有沒列出來的新檔;已經 `git add` 過的一定都在。
+    pub is_incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub struct Diffs {
     pub files: Vec<FileDiff>,
     /// 全部加起來太大,有的檔案只剩 [`DiffContent::TooLarge`];用 [`Connection::diff`](crate::Connection::diff) 一次讀一個。
     pub truncated: bool,
+    /// 同 [`Changes::is_incomplete`]。
+    pub is_incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +195,7 @@ pub(crate) async fn list(host: &Host, chat: &Chat) -> Result<Changes, Error> {
     });
     Ok(Changes {
         branch: status.branch,
+        is_incomplete: status.incomplete == Some(true),
         files: once_per_rename(files.collect(), |file| (&file.path, &file.change)),
     })
 }
@@ -215,6 +220,7 @@ pub(crate) async fn diffs(host: &Host, chat: &Chat) -> Result<Diffs, Error> {
     let files = result.files.into_iter().map(FileDiff::of).collect();
     let files = once_per_rename(files, |file| (&file.path, &file.change));
     Ok(Diffs {
+        is_incomplete: result.incomplete == Some(true),
         truncated: result.truncated && files.iter().any(|file| file.content == DiffContent::TooLarge),
         files,
     })

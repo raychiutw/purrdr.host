@@ -2247,6 +2247,7 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 branch: changes.branch,
                 files: changes.files,
+                incomplete: changes.is_incomplete.then_some(true),
             }),
             Err(failure) => git_error(request.request_id, failure),
         }
@@ -2259,10 +2260,11 @@ impl SharedHandlers {
         };
         let only = request.path.clone();
         match blocking(move || git_changes::diff(&cwd, only.as_deref())).await {
-            Ok((files, truncated)) => ServerMessage::GitDiffResult(GitDiffResult {
+            Ok(diffs) => ServerMessage::GitDiffResult(GitDiffResult {
                 request_id: request.request_id,
-                files,
-                truncated,
+                files: diffs.files,
+                truncated: diffs.truncated,
+                incomplete: diffs.is_incomplete.then_some(true),
             }),
             Err(failure) => git_error(request.request_id, failure),
         }
@@ -3866,7 +3868,13 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
         FolderUploadFailure::NotFound => error(Some(request_id), ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"),
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
         FolderUploadFailure::KindMismatch => error(Some(request_id), ErrorCode::FilesKindMismatch, "a folder with the same name is there"),
-        FolderUploadFailure::Storage(storage_error) => error(Some(request_id), ErrorCode::InternalError, &format!("cannot write the upload: {storage_error}")),
+        FolderUploadFailure::Storage(storage_error) => {
+            let code = match files_api::io_code(&storage_error) {
+                code @ (ErrorCode::FilesDiskFull | ErrorCode::FilesInUse) => code,
+                _ => ErrorCode::InternalError,
+            };
+            error(Some(request_id), code, &format!("cannot write the upload: {storage_error}"))
+        }
     }
 }
 
