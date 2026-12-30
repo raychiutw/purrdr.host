@@ -1,6 +1,7 @@
 //! 聊天的 Agent 工作資料夾裡改過的檔案與差異。只有讀取;內容與種類都由主機和最後一次 commit 比出來。
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use purrdr_protocol::{ClientMessage, GitChangeKind, GitDiff, GitDiffOmitted, GitDiffResult, GitFileDiff, GitStatus, ServerMessage};
 
@@ -9,6 +10,9 @@ use crate::chats::Chat;
 use crate::error::Error;
 use crate::host::Host;
 use crate::stop;
+
+/// 差異可能有十幾 MiB,經中繼又慢時一般的時限不夠。
+const DIFF_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 改過的檔案,照路徑排。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,7 +213,7 @@ async fn ask_diff(host: &Host, chat: &Chat, path: Option<&str>) -> Result<GitDif
             path: path.map(str::to_owned),
         })
     };
-    match host.read(Capability::Changes, Error::HostTooOld, ask).await? {
+    match host.read_within(DIFF_TIMEOUT, Capability::Changes, Error::HostTooOld, ask).await? {
         ServerMessage::GitDiffResult(result) => Ok(result),
         _ => Err(Error::ConnectionFailed),
     }
