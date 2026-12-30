@@ -69,6 +69,7 @@ fn status_bar_reading(state: StructuredReadingState) -> StatusBarReading {
         warning: None,
         bottom_rows: None,
         screen_rows: None,
+        whole_screen: None,
     }
 }
 
@@ -88,6 +89,7 @@ fn found_status_bar(lines: Vec<String>, warning: Option<StatusBarWarning>) -> St
         warning,
         bottom_rows: None,
         screen_rows: None,
+        whole_screen: None,
     }
 }
 

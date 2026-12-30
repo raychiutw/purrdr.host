@@ -417,6 +417,23 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
     }
 }
 
+/// `pane.read` 要求了 `lines` 就只回最下面那幾列,同真的 herdr。
+fn cut_to_requested_lines(request: &Value, reply: &mut Value) {
+    let Some(lines) = request["params"]["lines"].as_u64().filter(|_| request["method"] == "pane.read") else {
+        return;
+    };
+    let Some(text) = reply["result"]["read"]["text"].as_str() else {
+        return;
+    };
+    let rows: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some(cut) = rows.len().checked_sub(lines as usize).filter(|cut| *cut > 0) else {
+        return;
+    };
+    let kept = rows[cut..].concat();
+    reply["result"]["read"]["text"] = Value::String(kept);
+    reply["result"]["read"]["truncated"] = Value::Bool(true);
+}
+
 /// 回應一個請求;回 false 表示這條連線該結束(沒有設定這個 method 的回應)。
 async fn reply_to<W: AsyncWrite + Unpin>(
     request: &Value,
@@ -432,6 +449,7 @@ async fn reply_to<W: AsyncWrite + Unpin>(
         tokio::time::sleep(delay).await;
         let mut reply = serde_json::json!({"result": {"type": "pane_read", "read": {"pane_id": "w1:pB", "source": "visible", "format": "text", "text": text, "truncated": false}}});
         reply["id"] = request["id"].clone();
+        cut_to_requested_lines(request, &mut reply);
         write_line(writing, &reply).await;
         return true;
     }
@@ -449,6 +467,7 @@ async fn reply_to<W: AsyncWrite + Unpin>(
         reply = serde_json::json!({"error": {"code": "invalid_request", "message": "invalid request: missing field `pane_id`"}});
     }
     reply["id"] = request["id"].clone();
+    cut_to_requested_lines(request, &mut reply);
     write_line(writing, &reply).await;
     if let Some(Some(filters)) = filters
         && reply.get("result").is_some()

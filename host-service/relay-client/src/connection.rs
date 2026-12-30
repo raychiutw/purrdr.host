@@ -2266,8 +2266,11 @@ mod tests {
 
         let bar = read(result(json!({"state": "found", "bottom_rows": 7, "screen_rows": 24}))).await.unwrap();
         assert_eq!((bar.rows_in(size(24)), bar.rows_in(size(30))), (Some(7), None));
+        let tall = json!({"state": "found", "bottom_rows": 7, "screen_rows": 40, "whole_screen": true});
+        assert_eq!(read(result(tall)).await.unwrap().rows_in(size(40)), Some(7));
         for uncertain in [
             result(json!({"state": "found", "lines": ["x"]})),
+            result(json!({"state": "found", "bottom_rows": 7, "screen_rows": 40})),
             result(json!({"state": "found", "bottom_rows": 0, "screen_rows": 24})),
             result(json!({"state": "found", "bottom_rows": 24, "screen_rows": 24})),
             result(json!({"state": "found", "bottom_rows": -1, "screen_rows": 24})),

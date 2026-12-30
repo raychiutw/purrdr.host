@@ -4963,14 +4963,17 @@ extension HostServiceProtocol {
         public var bottomRows: Int?
         /// 判讀當下 pane.read 的畫面總列數(每列以換行結尾,結尾換行不算多一列),與 bottom_rows 同時出現。app 只在它等於手機目前終端機列數時才套用 bottom_rows,Pane 尺寸不同就不隱藏。
         public var screenRows: Int?
+        /// true 代表 screen_rows 是整個畫面的列數,沒有截掉(raychiutw/purrdr.host#573),與 bottom_rows 同時出現。舊版主機沒有這欄,而且只讀畫面最後 40 列:screen_rows 是 40 時,Pane 可能比 40 列高,使用端要當成不確定。
+        public var wholeScreen: Bool?
 
-        public init(state: StructuredReadingState, lines: [String]? = nil, summary: String? = nil, warning: StatusBarWarning? = nil, bottomRows: Int? = nil, screenRows: Int? = nil) {
+        public init(state: StructuredReadingState, lines: [String]? = nil, summary: String? = nil, warning: StatusBarWarning? = nil, bottomRows: Int? = nil, screenRows: Int? = nil, wholeScreen: Bool? = nil) {
             self.state = state
             self.lines = lines
             self.summary = summary
             self.warning = warning
             self.bottomRows = bottomRows
             self.screenRows = screenRows
+            self.wholeScreen = wholeScreen
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4980,6 +4983,7 @@ extension HostServiceProtocol {
             case warning
             case bottomRows = "bottom_rows"
             case screenRows = "screen_rows"
+            case wholeScreen = "whole_screen"
         }
     }
 }

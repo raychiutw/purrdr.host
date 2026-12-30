@@ -25,6 +25,13 @@ async fn the_status_bar_is_found_when_asked_and_not_while_a_menu_is_open(way: Wa
     let bar = read().await;
     assert_eq!((rows(bar, 8), rows(bar, 24)), (Some(3), None));
 
+    let mut tall = screen("  Opus 5.5 | ledger | main\n  ⏵⏵ bypass permissions on\n\n");
+    let text = format!("{}{}", "earlier output\n".repeat(52), tall["result"]["read"]["text"].as_str().unwrap());
+    tall["result"]["read"]["text"] = json!(text);
+    host.herdr.set_reply("pane.read", tall);
+    let bar = read().await;
+    assert_eq!((rows(bar, 60), rows(bar, 40)), (Some(3), None), "比 40 列高");
+
     host.herdr.set_reply("pane.read", screen("  /clear  Clear the conversation\n  /compact\n"));
     assert_eq!(read().await, None, "選單開著");
     host.herdr

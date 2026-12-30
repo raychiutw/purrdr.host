@@ -251,13 +251,69 @@ async fn agents_pane_and_status_bar_share_one_text_read() {
     assert_eq!(
         reply["status_bar"],
         json!({"state": "found", "lines": ["Opus 4.7 · demo · main", "5h 92% · 7d 61% · ctx 88%", "⚠ Context almost full"],
-               "summary": "5h 92% · 7d 61% · ctx 88%", "warning": {"kind": "warning", "text": "⚠ Context almost full"}, "bottom_rows": 7, "screen_rows": 12})
+               "summary": "5h 92% · 7d 61% · ctx 88%", "warning": {"kind": "warning", "text": "⚠ Context almost full"}, "bottom_rows": 7, "screen_rows": 12, "whole_screen": true})
     );
     assert_eq!(reply.get("live_preview"), None);
     assert_eq!(reply.get("suggestion"), None);
     let reads = fixture.pane_reads();
     assert_eq!(reads.len(), 1, "兩項共用一次讀取:{reads:?}");
     assert_eq!(reads[0]["params"]["format"], "text");
+}
+
+/// `rows` 列高的畫面,最下面是輸入框與 2 列狀態列。
+fn tall_claude_screen(rows: usize) -> String {
+    format!(
+        "{}{BORDER}\n❯\n{BORDER}\n  Opus 5.5 | demo | main\n  ctx 1%\n",
+        "earlier output\n".repeat(rows - 5)
+    )
+}
+
+#[tokio::test]
+async fn the_status_bar_is_placed_on_the_whole_screen_of_a_tall_pane() {
+    for rows in [39, 40, 41, 80] {
+        let fixture = Fixture::start(&tall_claude_screen(rows)).await;
+
+        let reply = fixture.state("w1:p1", json!(["live_preview", "suggestion", "agents_pane", "status_bar"])).await;
+
+        let bar = &reply["status_bar"];
+        assert_eq!(
+            (&bar["bottom_rows"], &bar["screen_rows"], &bar["whole_screen"]),
+            (&json!(2), &json!(rows), &json!(true)),
+            "{rows}:{reply}"
+        );
+        assert_eq!(fixture.pane_reads().len(), 1, "仍只讀一次");
+    }
+}
+
+#[tokio::test]
+async fn a_status_bar_on_a_screen_herdr_cut_short_has_no_place() {
+    let fixture = Fixture::start("").await;
+    let mut cut = screen(&tall_claude_screen(30));
+    cut["result"]["read"]["truncated"] = json!(true);
+    fixture.herdr.set_reply("pane.read", cut);
+
+    let bar = fixture.state("w1:p1", json!(["status_bar"])).await["status_bar"].clone();
+
+    assert_eq!(bar["state"], "found", "{bar}");
+    for item in ["bottom_rows", "screen_rows", "whole_screen"] {
+        assert_eq!(bar.get(item), None, "{bar}");
+    }
+}
+
+#[tokio::test]
+async fn the_other_items_still_look_at_the_last_forty_rows_only() {
+    let screen = format!("⏺ {PROSE}\n\n{}{BORDER}\n❯\n{BORDER}\n  ctx 1%\n", "\n".repeat(40));
+    let fixture = Fixture::start(&screen).await;
+
+    let alone = fixture.state("w1:p1", json!(["live_preview", "agents_pane"])).await;
+    let together = fixture.state("w1:p1", json!(["live_preview", "agents_pane", "status_bar"])).await;
+
+    assert_eq!(alone["live_preview"]["state"], "none", "{alone}");
+    for item in ["live_preview", "agents_pane"] {
+        assert_eq!(alone[item], together[item], "一起要狀態列時結果一樣");
+    }
+    let lines: Vec<Value> = fixture.pane_reads().iter().map(|read| read["params"]["lines"].clone()).collect();
+    assert_eq!(lines, [json!(40), Value::Null]);
 }
 
 #[tokio::test]

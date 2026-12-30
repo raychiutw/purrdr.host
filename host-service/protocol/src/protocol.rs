@@ -2419,6 +2419,9 @@ pub struct StatusBarReading {
     /// 判讀當下 pane.read 的畫面總列數(每列以換行結尾,結尾換行不算多一列),與 bottom_rows 同時出現。app 只在它等於手機目前終端機列數時才套用 bottom_rows,Pane 尺寸不同就不隱藏。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_rows: Option<i64>,
+    /// true 代表 screen_rows 是整個畫面的列數,沒有截掉(raychiutw/purrdr.host#573),與 bottom_rows 同時出現。舊版主機沒有這欄,而且只讀畫面最後 40 列:screen_rows 是 40 時,Pane 可能比 40 列高,使用端要當成不確定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_screen: Option<bool>,
 }
 
 /// text:有可顯示的內容;none:畫面上沒有(正常情況);unknown:畫面看起來有這項內容但主機看不懂(主機記一筆診斷,只記 Agent 種類、版本與哪一項,不記內容),app 不顯示並可提示;unsupported:這個 Agent 沒有這項。app 遇到未知的值當 unknown。
