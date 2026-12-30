@@ -580,8 +580,8 @@ async fn an_open_terminal_conversation_follows_its_todos_until_they_are_cleared(
     let mut transcript = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     for (plan, listed) in [
         (
-            json!([{"step": "寫測試", "status": "completed"}]),
-            json!([{"text": "寫測試", "status": "completed"}]),
+            json!([{"step": "用 ghp_abcdefghijklmnopqrstuvwxyz0123456789 測", "status": "completed"}]),
+            json!([{"text": "用 [REDACTED] 測", "status": "completed"}]),
         ),
         (json!([]), json!([])),
     ] {
