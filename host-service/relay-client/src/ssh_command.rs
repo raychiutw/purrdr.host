@@ -147,6 +147,8 @@ pub(crate) enum HostKeyRecord {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Purpose {
+    /// 只印出這個目的地用到的設定,不連線。
+    Describe,
     /// 看主機金鑰有沒有見過;沒見過就停在登入之前。
     Look(HostKeyRecord),
     /// 拿到主機現在的金鑰,不交出任何登入用的金鑰。
@@ -160,6 +162,7 @@ pub(crate) enum Purpose {
 pub(crate) fn launch(program: &Path, known_hosts: &Path, asking: Asking, purpose: Purpose, remote: &str) -> Result<Launch, Error> {
     let attempt = Attempt::new().map_err(|_| Error::ConnectionFailed)?;
     let (own_record, purpose_options): (bool, &[&str]) = match purpose {
+        Purpose::Describe => (false, &[]),
         Purpose::Look(record) => (record == HostKeyRecord::Purrdr, &["StrictHostKeyChecking=ask", "LogLevel=DEBUG1"]),
         Purpose::Learn => (true, &["StrictHostKeyChecking=accept-new", "LogLevel=INFO", "PreferredAuthentications=none"]),
         Purpose::Use(record) => (record == HostKeyRecord::Purrdr, &["StrictHostKeyChecking=yes", "LogLevel=INFO"]),
@@ -170,6 +173,9 @@ pub(crate) fn launch(program: &Path, known_hosts: &Path, asking: Asking, purpose
     };
     let mut command = Command::new(program);
     command.current_dir(&attempt.directory).args(["-T", "-a", "-x", "-E", LOG]);
+    if matches!(purpose, Purpose::Describe) {
+        command.arg("-G");
+    }
     for option in OPTIONS.iter().chain(purpose_options) {
         command.args(["-o", option]);
     }

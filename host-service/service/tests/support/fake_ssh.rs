@@ -14,12 +14,14 @@ const ANOTHER_HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCB9XIwA1iK
 
 const SCRIPT: &str = r#"
 printf '%s %s\n' "$$" "$*" >> "$D/runs"
+port=22
 refuse() { printf '%s\n' "$1" >> "$log"; exit 255; }
 unverified() { refuse 'Host key verification failed.'; }
 while [ "$1" != -- ]; do
   case $1 in
     -E) log=$2; shift ;;
-    -p) shift ;;
+    -G) describes=yes ;;
+    -p) port=$2; shift ;;
     -o) case $2 in
           StrictHostKeyChecking=*) checking=${2#*=} ;;
           UserKnownHostsFile=*) known=${2#*=} ;;
@@ -30,14 +32,25 @@ while [ "$1" != -- ]; do
   shift
 done
 [ "$LC_ALL" = C ] || refuse 'not in English'
+host=${2##*@}
+[ -f "$D/config" ] && . "$D/config"
+if [ "$describes" = yes ]; then
+  [ -f "$D/bad_config" ] && refuse "$(cat "$D/bad_config")"
+  printf 'host %s\nuser me\nhostname %s\nport %s\n' "${2##*@}" "$host" "$port"
+  [ -n "$key_alias" ] && printf 'hostkeyalias %s\n' "$key_alias"
+  exit 0
+fi
+name=$host
+[ "$port" = 22 ] || name="[$host]:$port"
+name=${key_alias:-$name}
 if [ -f "$D/stuck" ]; then sleep 600 & printf '%s jump\n' "$!" >> "$D/runs"; sleep 600; fi
 [ -f "$D/unreachable" ] && refuse "$(cat "$D/unreachable")"
 server=$(cat "$D/host_key")
 [ "$level" = DEBUG1 ] && echo "debug1: Server host key: ssh-ed25519 $(cat "$D/fingerprint")" >> "$log"
-recorded=$(sed -n 's/^studio //p' "${known:-$D/user_known_hosts}")
+recorded=$(awk -v name="$name" '$1 == name { print $2, $3 }' "${known:-$D/user_known_hosts}")
 if [ -z "$recorded" ]; then
   case $checking in
-    accept-new) echo "studio $server" >> "$known" ;;
+    accept-new) echo "$name $server" >> "$known" ;;
     yes) echo 'No ED25519 host key is known for studio and you have requested strict checking.' >> "$log"; unverified ;;
     *) [ -f "$D/other_kind_recorded" ] && echo 'WARNING: RSA key found for host studio' >> "$log"; unverified ;;
   esac
@@ -111,7 +124,7 @@ impl FakeSsh {
         );
         ssh.write("host_key", HOST_KEY);
         ssh.write("fingerprint", FINGERPRINT);
-        ssh.write("user_known_hosts", &format!("studio {HOST_KEY}\n"));
+        ssh.write("user_known_hosts", &format!("studio {HOST_KEY}\n[studio]:2222 {HOST_KEY}\n"));
         ssh.write("greeting", "");
         ssh
     }
@@ -155,6 +168,11 @@ impl FakeSsh {
     /// 使用者沒連過這台主機。
     pub fn is_new_to_the_user(&self) {
         self.write("user_known_hosts", "");
+    }
+
+    /// 使用者的 `ssh` 設定:看得到、改得了 `$host`、`$port` 與 `$key_alias` 的 shell 指令。
+    pub fn is_configured(&self, config: &str) {
+        self.write("config", config);
     }
 
     /// 主機換了金鑰。

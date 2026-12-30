@@ -116,6 +116,110 @@ async fn a_host_key_that_changed_is_always_refused() {
     assert_eq!(host.ssh.logins(), logins, "都沒有登入");
 }
 
+fn to(destination: &str) -> SshDestination {
+    SshDestination::parse(destination).unwrap()
+}
+
+/// 使用者第一次加入時確認了指紋,Purrdr 記下金鑰。
+async fn confirmed(client: &Client, destination: &SshDestination) {
+    let Ok(SshJoin::ConfirmHostKey(host_key)) = within(client.join_ssh(destination, "Laptop")).await else {
+        panic!("{destination} 要先確認")
+    };
+    within(client.trust_ssh_host_key(&host_key)).await.unwrap();
+}
+
+async fn has_to_be_confirmed(client: &Client, destination: &SshDestination) -> bool {
+    matches!(within(client.join_ssh(destination, "Laptop")).await.unwrap(), SshJoin::ConfirmHostKey(_))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forgotten_host_is_confirmed_again_and_the_others_are_not() {
+    let host = host().await;
+    host.ssh.write("user_known_hosts", "nas ssh-ed25519 AAAA\n");
+    let (client, settings) = (host.client_over_ssh(), host.ssh.settings());
+    assert_eq!(within(settings.forget_host_key(&studio(), &[])).await, Ok(()), "還沒記過");
+    assert!(host.ssh.processes().is_empty() && !host.ssh.known_hosts().exists());
+    let another = to("lab");
+    confirmed(&client, &studio()).await;
+    confirmed(&client, &another).await;
+
+    host.ssh.write("unreachable", "ssh: connect to host studio port 2222: Connection refused");
+    within(settings.forget_host_key(&studio(), std::slice::from_ref(&another))).await.unwrap();
+    within(settings.forget_host_key(&studio(), &[])).await.unwrap();
+    host.ssh.remove("unreachable");
+
+    assert!(!host.ssh.read("purrdr/known_hosts").contains("studio"));
+    assert!(!has_to_be_confirmed(&client, &another).await);
+    host.ssh.changes_host_key();
+    assert!(has_to_be_confirmed(&client, &studio()).await, "主機重裝後不是「金鑰變了」");
+    assert_eq!(host.ssh.read("user_known_hosts"), "nas ssh-ed25519 AAAA\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_is_forgotten_under_the_name_the_ssh_settings_give_it() {
+    for config in ["host=192.0.2.7 port=2200", "host=192.0.2.7 port=22", "key_alias=lab"] {
+        let host = host().await;
+        host.ssh.is_new_to_the_user();
+        host.ssh.is_configured(config);
+        let client = host.client_over_ssh();
+        confirmed(&client, &to("studio")).await;
+        assert!(!host.ssh.read("purrdr/known_hosts").contains("studio"), "{config}");
+
+        within(host.ssh.settings().forget_host_key(&to("studio"), &[])).await.unwrap();
+
+        assert_eq!(host.ssh.read("purrdr/known_hosts"), "", "{config}");
+        assert!(has_to_be_confirmed(&client, &to("studio")).await, "{config}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_another_destination_still_uses_is_kept() {
+    let host = host().await;
+    host.ssh.is_new_to_the_user();
+    let client = host.client_over_ssh();
+    confirmed(&client, &studio()).await;
+    let recorded = host.ssh.read("purrdr/known_hosts");
+    let forget = async |still_used: &[&str]| {
+        let still_used: Vec<_> = still_used.iter().map(|used| to(used)).collect();
+        within(host.ssh.settings().forget_host_key(&studio(), &still_used)).await.unwrap();
+        host.ssh.read("purrdr/known_hosts")
+    };
+
+    assert_eq!(forget(&["lab", "root@studio -p 2222"]).await, recorded);
+    assert_eq!(forget(&["lab", "me@studio"]).await, "", "別的埠是另一份紀錄");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_could_not_be_forgotten_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = host().await;
+    host.ssh.is_new_to_the_user();
+    confirmed(&host.client_over_ssh(), &studio()).await;
+    let recorded = host.ssh.read("purrdr/known_hosts");
+    let forget = async |settings: SshSettings| within(settings.forget_host_key(&studio(), &[])).await;
+
+    host.ssh
+        .write("bad_config", "/home/me/.ssh/config: line 3: Bad configuration option: secret-detail");
+    assert_eq!(forget(host.ssh.settings()).await, Err(Error::ConnectionFailed));
+    host.ssh.remove("bad_config");
+    let without_ssh = host.ssh.settings().with_program(host.ssh.path("nothing-here"));
+    assert_eq!(forget(without_ssh).await, Err(Error::SshNotInstalled));
+    let mode = |path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(host.ssh.path("purrdr"), 0o500);
+    assert_eq!(forget(host.ssh.settings()).await, Err(Error::LocalFile));
+    mode(host.ssh.path("purrdr"), 0o700);
+    assert_eq!(host.ssh.read("purrdr/known_hosts"), recorded);
+
+    host.ssh.write("purrdr/known_hosts", &format!("{recorded}lab ssh-ed25519 AAAA\n"));
+    mode(host.ssh.known_hosts(), 0o644);
+    assert_eq!(forget(host.ssh.settings()).await, Ok(()));
+    assert_eq!(host.ssh.read("purrdr/known_hosts"), "lab ssh-ed25519 AAAA\n");
+    let now = std::fs::metadata(host.ssh.known_hosts()).unwrap().permissions().mode();
+    assert_eq!(now & 0o777, 0o600);
+    assert_eq!(std::fs::read_dir(host.ssh.path("purrdr")).unwrap().count(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_swapped_while_the_user_is_confirming_is_not_trusted() {
     let host = host().await;

@@ -1,4 +1,4 @@
-//! 這台電腦上的檔案:傳輸時讀來源、寫目的。寫入先放暫存檔,完整了才換成正式的名稱,而且從不覆蓋。
+//! 這台電腦上的檔案:傳輸時讀來源、寫目的。寫入先放暫存檔,完整了才換成正式的名稱;傳輸從不覆蓋。
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -29,10 +29,22 @@ pub(crate) struct Partial {
 
 impl Partial {
     pub(crate) fn create(folder: &Path) -> Result<Self, Error> {
+        Partial::open(folder, &mut OpenOptions::new())
+    }
+
+    /// 只有自己能讀寫。
+    pub(crate) fn create_private(folder: &Path) -> Result<Self, Error> {
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        Partial::open(folder, &mut options)
+    }
+
+    fn open(folder: &Path, options: &mut OpenOptions) -> Result<Self, Error> {
         let mut unique = [0; 8];
         getrandom::fill(&mut unique).map_err(|_| Error::LocalFile)?;
         let path = folder.join(format!(".purrdr-{:016x}.part", u64::from_be_bytes(unique)));
-        let file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(failed)?;
+        let file = options.write(true).create_new(true).open(&path).map_err(failed)?;
         Ok(Partial {
             file: Some(file),
             folder: folder.to_owned(),
@@ -42,6 +54,14 @@ impl Partial {
 
     pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.file.as_mut().ok_or(Error::LocalFile)?.write_all(bytes).map_err(failed)
+    }
+
+    /// 取代 `path`,中斷時 `path` 還是原來的內容。
+    pub(crate) fn replace(mut self, path: &Path) -> Result<(), Error> {
+        let file = self.file.take().ok_or(Error::LocalFile)?;
+        file.sync_all().map_err(failed)?;
+        drop(file);
+        fs::rename(&self.path, path).map_err(failed)
     }
 
     /// 換成 `name`;同名的已經在時加上編號。回最後的路徑與有沒有改名。
