@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::audit_log::AuditLog;
 use crate::file_replacement::RealDisk;
-use crate::file_scope::{self, FileScope};
+use crate::file_scope::FileScope;
 use crate::files_api::{self, TreeCounts, code_name, error, io_code, scope_code};
 use crate::files_transfer::{self, Mode};
 use crate::protocol::{
@@ -86,7 +86,7 @@ impl Context<'_> {
     }
 
     fn delete_one(&self, requested: &str, dry_run: bool) -> Result<TreeCounts, ErrorCode> {
-        let entry = self.locate_entry(requested)?;
+        let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
         if self.scope.is_root(&entry) {
             return Err(ErrorCode::FilesOutOfScope);
         }
@@ -141,7 +141,7 @@ impl Context<'_> {
         new_name: &str,
         on_conflict: Option<FileConflictChoice>,
     ) -> Result<(Option<String>, Option<FileConflictResult>), ErrorCode> {
-        let entry = self.locate_entry(requested)?;
+        let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
         if self.scope.is_root(&entry) {
             return Err(ErrorCode::FilesOutOfScope);
         }
@@ -175,24 +175,13 @@ impl Context<'_> {
     }
 
     fn mkdir_one(&self, requested: &str) -> Result<(), ErrorCode> {
-        let entry = self.locate_entry(requested)?;
+        let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
         let parent = entry.parent().ok_or(ErrorCode::FilesOutOfScope)?;
         if !parent.is_dir() {
             return Err(ErrorCode::FilesNotDirectory);
         }
         ensure_absent(&entry)?;
         fs::create_dir(&entry).map_err(|error| io_code(&error))
-    }
-
-    /// 請求的路徑對應的項目本身:上層資料夾解析 symlink 並過範圍檢查,最後一段名稱不跟隨(連結就是連結)。
-    fn locate_entry(&self, requested: &str) -> Result<PathBuf, ErrorCode> {
-        let normalized = file_scope::normalize(requested).ok_or(ErrorCode::InvalidMessage)?;
-        let name = normalized.file_name().ok_or(ErrorCode::FilesOutOfScope)?.to_owned();
-        let parent = normalized.parent().ok_or(ErrorCode::FilesOutOfScope)?;
-        let parent = self.scope.resolve_existing(&parent.to_string_lossy()).map_err(scope_code)?;
-        let entry = parent.resolved.join(name);
-        self.scope.check_resolved(&entry).map_err(scope_code)?;
-        Ok(entry)
     }
 }
 

@@ -151,6 +151,46 @@ async fn move_puts_a_file_into_the_destination_and_reports_where_it_landed() {
     assert_eq!(std::fs::read_to_string(destination.join("a.txt")).unwrap(), "hello");
 }
 
+/// 不分大小寫的檔案系統上,請求的寫法可能和磁碟上的名稱不同。
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+async fn an_item_asked_for_in_another_spelling_keeps_its_real_name() {
+    let fixture = Fixture::start().await;
+    let source = fixture.home.join("Report.txt");
+    let mut client = fixture.client().await;
+
+    for kind in ["files.copy", "files.move"] {
+        std::fs::write(&source, "hello").unwrap();
+        let destination = fixture.folder(kind);
+        let reply = client.request(request(kind, &[&fixture.home.join("REPORT.TXT")], &destination)).await;
+        assert_eq!(reply["results"][0]["destination_path"], json!(text(&destination.join("Report.txt"))), "{reply}");
+        assert_eq!(names(&destination), ["Report.txt"]);
+    }
+    assert!(!source.exists());
+}
+
+/// Windows 會去掉名稱結尾的點,和短檔名一樣是同一個檔案的另一種寫法。
+#[cfg(windows)]
+#[tokio::test]
+async fn a_protected_item_in_another_spelling_is_neither_moved_nor_copied() {
+    let fixture = Fixture::start().await;
+    std::fs::write(fixture.folder(".ssh").join("id"), "secret").unwrap();
+    std::fs::write(fixture.home.join(".env"), "TOKEN=1").unwrap();
+    let destination = fixture.folder("dest");
+    let mut client = fixture.client().await;
+
+    for kind in ["files.copy", "files.move"] {
+        let sources = [fixture.home.join(".ssh."), fixture.home.join(".env.")];
+        assert!(sources.iter().all(|source| source.exists()));
+        let reply = client.request(request(kind, &[&sources[0], &sources[1]], &destination)).await;
+        for result in reply["results"].as_array().unwrap() {
+            assert_eq!(result["error_code"], "files_not_found", "{reply}");
+        }
+    }
+    assert_eq!(names(&destination), [""; 0]);
+    assert!(fixture.home.join(".ssh/id").exists() && fixture.home.join(".env").exists());
+}
+
 #[tokio::test]
 async fn copy_keeps_the_source_and_recurses_into_folders() {
     let fixture = Fixture::start().await;

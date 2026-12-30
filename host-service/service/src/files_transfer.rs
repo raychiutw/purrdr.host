@@ -2,7 +2,7 @@
 //!
 //! 規則:
 //! - 來源與目的資料夾都要在允許的根目錄內(可在不同根目錄);來源取「連結本身」(不跟隨 symlink),根目錄本身不能搬、不能複製。
-//! - 目的已有同名項目而且沒有指定怎麼處理時一律 `files_already_exists`,不覆蓋、不合併;指定的處理在 `file_replacement`(#551);資料夾不能搬／複製進自己底下(回 `files_out_of_scope`)。
+//! - 目的已有同名項目而且沒有指定怎麼處理時一律 `files_already_exists`,不覆蓋、不合併;指定的處理在 `file_replacement`;資料夾不能搬／複製進自己底下(回 `files_out_of_scope`)。
 //! - 複製資料夾遞迴;遇 symlink 只複製連結本身,複製完成後連結實際指到哪都要還在允許的根目錄內,否則整項失敗。
 //!   樹裡落在排除清單的項目(`.ssh`、`.env` 等)對 app 而言不存在,複製時略過。
 //! - 複製先寫到目的資料夾內的暫存項目,全部完成才改成最終名稱;任何失敗都清掉暫存,不留半成品。
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::audit_log::AuditLog;
 use crate::file_replacement::{self, Disk, Incoming, MAXIMUM_PLACEMENTS, RealDisk, Replacement};
-use crate::file_scope::{self, FileScope, ScopeError};
+use crate::file_scope::{FileScope, ScopeError};
 use crate::files_api::{self, code_name, io_code, scope_code};
 use crate::host_files;
 use crate::protocol::{ErrorCode, FileConflictChoice, FileConflictResult, FilesCopyResult, FilesItemResult, FilesMoveResult, ServerMessage};
@@ -172,14 +172,9 @@ fn resolve_destination(scope: &FileScope, requested: &str) -> Result<PathBuf, Fa
     }
 }
 
-/// 來源本身(不跟隨最後一段的 symlink):上層資料夾解析後接上名稱。
+/// 來源本身;允許的根目錄不能搬也不能複製。
 fn locate_source(scope: &FileScope, requested: &str) -> Result<PathBuf, Failure> {
-    let normalized = file_scope::normalize(requested).ok_or(ErrorCode::InvalidMessage)?;
-    let name = normalized.file_name().ok_or(ErrorCode::FilesOutOfScope)?.to_owned();
-    let parent = normalized.parent().and_then(Path::to_str).ok_or(ErrorCode::FilesOutOfScope)?;
-    let parent = scope.resolve_existing(parent).map_err(scope_code)?;
-    let source = parent.resolved.join(name);
-    scope.check_resolved(&source).map_err(scope_code)?;
+    let source = scope.resolve_entry(requested).map_err(scope_code)?;
     if scope.is_root(&source) {
         return Err(ErrorCode::FilesOutOfScope);
     }

@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::file_replacement;
 use crate::file_roots;
 use crate::host_files;
 
@@ -110,6 +111,26 @@ impl FileScope {
     pub fn resolve_existing(&self, requested: &str) -> Result<ScopedPath, ScopeError> {
         let scoped = self.resolve(requested)?;
         if scoped.exists { Ok(scoped) } else { Err(ScopeError::NotFound) }
+    }
+
+    /// 請求的路徑上的項目本身:上層資料夾解析 symlink,最後一段不跟隨(連結就是連結)。已經存在時換成磁碟上真正的名稱
+    /// (大小寫、Windows 的短檔名與結尾的點)再比對,不然另一種寫法比不到排除清單。
+    pub fn resolve_entry(&self, requested: &str) -> Result<PathBuf, ScopeError> {
+        let normalized = normalize(requested).ok_or(ScopeError::InvalidPath)?;
+        let (Some(name), Some(parent)) = (normalized.file_name(), normalized.parent().and_then(Path::to_str)) else {
+            return Err(ScopeError::OutOfScope);
+        };
+        let entry = self.resolve_existing(parent)?.resolved.join(name);
+        self.check_resolved(&entry)?;
+        if !file_replacement::exists(&entry) {
+            return Ok(entry);
+        }
+        let actual = file_replacement::actual_path(&entry).map_err(|error| match error.kind() {
+            ErrorKind::PermissionDenied => ScopeError::PermissionDenied,
+            _ => ScopeError::NotFound,
+        })?;
+        self.check_resolved(&actual)?;
+        Ok(actual)
     }
 
     /// 已解析的實際路徑:在某個允許根目錄內,且不在排除清單與主機服務資料夾內。
