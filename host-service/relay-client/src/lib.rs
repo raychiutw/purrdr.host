@@ -313,6 +313,8 @@ impl Client {
     /// 裝好了但沒有起來是 [`HostInstall::Installed`],`is_running` 是假。
     /// 放掉回傳的 future 只是不再等,主機上的安裝可能會繼續做完。裝好之後以 [`Client::join_ssh`] 加入。
     ///
+    /// Linux 沒開 linger 的帳號,最後一個登入結束後主機服務就停,重開機後也要登入才會啟動;`warnings` 會說,使用者要在主機上執行 `loginctl enable-linger`。
+    ///
     /// Linux 要有 systemd 的使用者服務與 `curl`,macOS 要有登入中的桌面工作階段。Windows 主機不支援,是 [`Error::HostUnsupported`],先看 [`SshHost::can_be_set_up`]。
     pub async fn install_host_service(
         &self,

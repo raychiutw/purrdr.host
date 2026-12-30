@@ -126,6 +126,7 @@ impl TestHost {
             xdg_config_home: None,
             herdr_config_file: None,
             claude_config_directory: None,
+            codex_home: None,
             app_data: None,
             user_name: Some("demo".into()),
             current_executable: self.downloads.0.join(executable_names(self.platform)[0]),
@@ -222,6 +223,8 @@ pub struct FakeSystem {
     pub stop_marker_at_taskkill: Vec<bool>,
     /// taskkill 之後舊程序還要這麼多次 `process_exists` 檢查才真的消失(`taskkill /F` 不等程序真的死)。
     pub lingering_checks: u32,
+    /// `loginctl` 說的 linger;None 是沒有 `loginctl`。
+    pub linger: Option<bool>,
     /// 每次 `process_exists` 被問到的 pid,以及當時停止標記是否還在。
     pub process_checks: Vec<(u32, bool)>,
     /// 等行程結束後才刪的資料夾(fake 會立刻刪)。
@@ -260,6 +263,7 @@ impl FakeSystem {
             commands: Vec::new(),
             stop_marker_at_taskkill: Vec::new(),
             lingering_checks: 0,
+            linger: None,
             process_checks: Vec::new(),
             deferred_removals: Vec::new(),
             service_port: None,
@@ -571,6 +575,12 @@ impl HostSystem for FakeSystem {
         }
         if program == "systemctl" {
             return Ok(self.systemctl(arguments));
+        }
+        if program == "loginctl"
+            && let Some(linger) = self.linger
+        {
+            assert_eq!(arguments, ["show-user", "501", "--property=Linger"]);
+            return Ok(ok(if linger { "Linger=yes\n" } else { "Linger=no\n" }));
         }
         if program == "reg" {
             return Ok(self.reg(arguments));
