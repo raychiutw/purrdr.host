@@ -565,7 +565,8 @@ async fn an_open_terminal_conversation_follows_its_todos_until_they_are_cleared(
     orca.change_row(ROOT, json!({"agent": "codex"}));
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.jsonl");
-    std::fs::write(&path, "{\"type\":\"session_meta\",\"payload\":{}}\n").unwrap();
+    let call = json!({"type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "arguments": "{}"}});
+    std::fs::write(&path, format!("{call}\n")).unwrap();
     orca.change_agent_status(
         PANE_KEY,
         json!({"agentType": "codex", "providerSession": {"key": "session_id", "id": format!("provider-{ROOT}"), "transcriptPath": path}}),
@@ -622,7 +623,7 @@ async fn a_restarted_terminal_conversation_forgets_the_old_context() {
     assert_eq!(opened["progress"]["context"], json!({"tokens": 5_000, "limit": 272_000}), "{opened}");
     assert_eq!(
         (restarted["reset"].as_bool(), &restarted["progress"]),
-        (Some(true), &json!({"todos_known": true})),
+        (Some(true), &Value::Null),
         "{restarted}"
     );
 }

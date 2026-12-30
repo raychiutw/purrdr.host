@@ -1814,7 +1814,7 @@ pub struct ConversationProgress {
     pub context: Option<TranscriptContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todos: Option<Vec<ConversationTodo>>,
-    /// 主機看得出這種 Agent 有沒有列待辦(目前只有 Codex):true 而沒有 todos 就是還沒列過。沒有這欄又沒有 todos 時,不知道有沒有。
+    /// 主機看得出這段對話有沒有列待辦(目前只有直接呼叫工具的 Codex):true 而沒有 todos 就是主機讀過的範圍裡還沒列過。沒有這欄又沒有 todos 時,不知道有沒有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todos_known: Option<bool>,
     /// Claude 的目前權限模式(對話紀錄最後一筆 permission-mode 行或使用者行的 permissionMode;default、manual 也算 normal,bypass 算 bypassPermissions;認不得的值略過)。

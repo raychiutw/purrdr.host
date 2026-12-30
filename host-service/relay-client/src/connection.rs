@@ -5058,6 +5058,8 @@ mod tests {
         assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided), "舊主機沒說");
         host.reply(update(progressing(false, json!({"todos_known": true})))).await;
         assert_eq!(soon(todos.next()).await, Some(Todos::NoneYet));
+        host.reply(update(progressing(false, json!({"permission_mode": "plan"})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided), "後來看不出來了");
 
         for (said, status) in [
             ("pending", TodoStatus::Pending),

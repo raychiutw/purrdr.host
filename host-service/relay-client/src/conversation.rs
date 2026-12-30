@@ -177,6 +177,7 @@ impl Follow for Reader {
         self.suggest(None);
         if result == Err(Error::ConversationUnavailable) {
             self.todos.send_replace(Some(Todos::NotProvided));
+            self.cursor = None;
         }
         result
     }

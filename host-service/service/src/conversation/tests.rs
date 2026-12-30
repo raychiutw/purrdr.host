@@ -48,6 +48,31 @@ fn lines_of(case: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn a_missing_list_only_means_none_yet_when_the_calls_can_be_seen() {
+    let known = |agent: &str, lines: &[&str]| {
+        let mut facts = ConversationFacts::default();
+        fold_facts(&mut facts, agent_of(agent).unwrap(), &records_of(lines));
+        facts.page_progress().and_then(|progress| progress.todos_known)
+    };
+    let start = r#"{"type":"session_meta","payload":{}}"#;
+    let direct = r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}"}}"#;
+    let wrapped = r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":""}}"#;
+    let claude = r#"{"type":"assistant","message":{"model":"claude-opus-5-6","content":[{"type":"tool_use","id":"a","name":"Bash","input":{}}]}}"#;
+    assert_eq!(known("codex", &[start]), None);
+    assert_eq!(known("codex", &[start, direct]), Some(true));
+    assert_eq!(known("codex", &[direct, wrapped]), None);
+    assert_eq!(known("claude", &[claude]), None);
+}
+
+#[test]
+fn a_malformed_list_leaves_the_last_one() {
+    let list = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"TodoWrite","input":{"todos":[{"content":"寫測試","status":"pending"}]}}]}}"#;
+    let malformed = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"TodoWrite","input":{"todos":"寫測試"}}]}}"#;
+    let (_, progress) = facts_after("claude", &[list, malformed]);
+    assert_eq!(progress.unwrap().todos.unwrap()[0].text, "寫測試");
+}
+
+#[test]
 fn metadata_and_progress_match_the_shared_cases() {
     let cases = cases();
     let facts = cases["facts"].as_array().unwrap();

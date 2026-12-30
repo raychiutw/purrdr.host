@@ -97,7 +97,10 @@ pub struct ConversationFacts {
     approval_policy: Option<String>,
     context: Option<TranscriptContext>,
     todos: Option<Vec<ConversationTodo>>,
-    todos_known: bool,
+    /// Codex 直接呼叫過工具。
+    calls_tools: bool,
+    /// Codex 把工具包在程式裡呼叫,裡面有沒有列待辦看不出來。
+    wraps_tools: bool,
     permission_mode: Option<&'static str>,
     observed_permission_modes: Vec<&'static str>,
     /// 最後一筆 `/effort ultracode` 指令輸出的結果(`on`／`off`;Claude Code)。
@@ -117,10 +120,7 @@ impl ConversationFacts {
         self.record_agent_version(agent, &object);
         match agent {
             AgentKind::Claude => self.apply_claude(&object, line),
-            AgentKind::Codex => {
-                self.todos_known = true;
-                self.apply_codex(&object);
-            }
+            AgentKind::Codex => self.apply_codex(&object),
             AgentKind::Pi | AgentKind::Omp => self.apply_pi(&object),
             AgentKind::Grok => self.apply_grok(&object),
             AgentKind::Antigravity => {
@@ -156,7 +156,7 @@ impl ConversationFacts {
 
     /// 對話頁用的進度,也說看不看得出有沒有待辦。
     pub(crate) fn page_progress(&self) -> Option<ConversationProgress> {
-        if !self.todos_known {
+        if !self.calls_tools || self.wraps_tools {
             return self.progress();
         }
         Some(ConversationProgress {
@@ -274,6 +274,10 @@ impl ConversationFacts {
         let Some(payload) = object.get("payload").and_then(Value::as_object) else {
             return;
         };
+        if string(object, "type") == Some("response_item") {
+            self.calls_tools |= string(payload, "type") == Some("function_call");
+            self.wraps_tools |= string(payload, "type") == Some("custom_tool_call") && string(payload, "name") == Some("exec");
+        }
         match (string(object, "type"), string(payload, "type")) {
             (Some("turn_context"), _) => {
                 self.set_model(string(payload, "model"));
@@ -1101,6 +1105,13 @@ pub(crate) fn preview(path: &Path, agent: AgentKind, key: String, known_version:
     })
 }
 
+/// 列表預覽只帶內容;什麼都不剩就沒有進度。
+fn without_todos_known(progress: ConversationProgress) -> Option<ConversationProgress> {
+    let progress = ConversationProgress { todos_known: None, ..progress };
+    let is_empty = progress.context.is_none() && progress.todos.is_none() && progress.permission_mode.is_none() && progress.observed_permission_modes.is_none();
+    (!is_empty).then_some(progress)
+}
+
 /// 沒有對話紀錄檔的對話:由最新一頁算預覽,`version` 是預覽內容的雜湊。
 pub(crate) fn preview_of_page(page: &ConversationPage, key: String, known_version: Option<&str>) -> ConversationPreview {
     let messages: Vec<TranscriptMessage> = page.messages.iter().filter_map(|message| spoken_message(message)).collect();
@@ -1113,7 +1124,7 @@ pub(crate) fn preview_of_page(page: &ConversationPage, key: String, known_versio
         date: last.as_ref().and_then(|last| last.date.clone()),
         is_from_user: last.as_ref().map(|last| last.is_from_user),
         may_contain_secret: last.as_ref().map(|last| crate::push_preview::may_contain_secret(&last.text)),
-        progress: page.progress.clone(),
+        progress: page.progress.clone().and_then(without_todos_known),
     };
     let content = serde_json::to_vec(&(&preview.text, &preview.date, preview.is_from_user, &preview.progress)).expect("預覽可序列化");
     preview.version = hex(&Sha256::digest(content)[..FINGERPRINT_BYTES]);
