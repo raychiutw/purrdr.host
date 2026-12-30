@@ -6,7 +6,7 @@ use tokio::sync::watch;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Todos {
     /// 主機沒有提供,不代表 Agent 沒有列:主機太舊、看不出這段對話有沒有列,或對話讀不到。
-    /// 主機目前認得 Codex 的 `update_plan` 與 Claude Code 的 `TodoWrite`;兩個工具都要 Agent 啟用才會用。Claude Code 改用別的工具、Codex 把呼叫包在程式裡的都看不到,這時沒有清單也是這個。
+    /// 主機認得 Claude Code 的 Task 工具與 `TodoWrite`、Codex 的 `update_plan`。這些工具不一定有開:Claude Code 較新的模型與 Codex 預設都沒有。Task 工具只記改了什麼,主機沒讀到全部時不給清單;Codex 包在程式裡的呼叫看不到。
     NotProvided,
     /// 主機讀過的範圍裡 Agent 還沒列過。
     NoneYet,
@@ -55,14 +55,12 @@ impl Todos {
     /// 增量之後變成什麼;沒變是空的。
     pub(crate) fn after(&self, progress: Option<ConversationProgress>) -> Option<Self> {
         let progress = progress?;
-        match progress.todos {
-            Some(todos) => Some(Todos::Listed(todos.into_iter().map(Todo::from).collect())),
-            None => match (self, progress.todos_known) {
-                (Todos::NotProvided, Some(true)) => Some(Todos::NoneYet),
-                (Todos::NoneYet, None | Some(false)) => Some(Todos::NotProvided),
-                _ => None,
-            },
-        }
+        let now = match (progress.todos, progress.todos_known) {
+            (Some(todos), _) => Todos::Listed(todos.into_iter().map(Todo::from).collect()),
+            (None, Some(true)) => Todos::NoneYet,
+            (None, None | Some(false)) => Todos::NotProvided,
+        };
+        (now != *self).then_some(now)
     }
 }
 

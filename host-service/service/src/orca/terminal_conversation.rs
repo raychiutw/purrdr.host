@@ -519,7 +519,7 @@ impl Updates {
         }
         let progress = located.progress().await;
         self.measured = size_and_time;
-        let progress = progress?;
+        let progress = progress.or_else(|| self.progress.is_some().then_some(conversation::NO_PROGRESS))?;
         if self.progress.as_ref() == Some(&progress) {
             return None;
         }

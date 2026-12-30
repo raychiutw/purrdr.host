@@ -27,6 +27,10 @@ use crate::transcript_json::{normalized_date, string, truncated};
 use crate::transcript_reader::{CallLookup, Options, Resume, Span, Transcript};
 use crate::transcript_reads;
 
+mod claude_tasks;
+
+use claude_tasks::ClaudeTasks;
+
 /// 快照往前讀的預設與最大 byte 數(單次讀取的上限)。
 const DEFAULT_SNAPSHOT_BYTES: u64 = 4 << 20;
 const MAX_SNAPSHOT_BYTES: u64 = 8 << 20;
@@ -89,6 +93,15 @@ fn validated_cursor(path: &Path, offset: u64, expected: &str) -> Option<(Vec<u8>
 
 // MARK: - metadata 與進度
 
+/// 讀不出任何進度。原本有、後來說不準時也要送,對方才不會留著舊的。
+pub(crate) const NO_PROGRESS: ConversationProgress = ConversationProgress {
+    context: None,
+    todos: None,
+    todos_known: None,
+    permission_mode: None,
+    observed_permission_modes: None,
+};
+
 /// 從對話紀錄逐行讀出的最新狀態;較晚的值覆蓋較早的。
 #[derive(Debug, Clone, Default)]
 pub struct ConversationFacts {
@@ -97,6 +110,9 @@ pub struct ConversationFacts {
     approval_policy: Option<String>,
     context: Option<TranscriptContext>,
     todos: Option<Vec<ConversationTodo>>,
+    /// 用 Task 工具列的;`uses_tasks` 是最近一次列待辦用的就是它。
+    tasks: ClaudeTasks,
+    uses_tasks: bool,
     /// Codex 直接呼叫過工具。
     calls_tools: bool,
     /// Codex 把工具包在程式裡呼叫,裡面有沒有列待辦看不出來。
@@ -143,7 +159,7 @@ impl ConversationFacts {
     pub fn progress(&self) -> Option<ConversationProgress> {
         let progress = ConversationProgress {
             context: self.context.clone(),
-            todos: self.todos.clone(),
+            todos: if self.uses_tasks { self.tasks.todos() } else { self.todos.clone() },
             todos_known: None,
             permission_mode: self.permission_mode.map(str::to_owned),
             observed_permission_modes: (!self.observed_permission_modes.is_empty())
@@ -161,13 +177,7 @@ impl ConversationFacts {
         }
         Some(ConversationProgress {
             todos_known: Some(true),
-            ..self.progress().unwrap_or(ConversationProgress {
-                context: None,
-                todos: None,
-                todos_known: None,
-                permission_mode: None,
-                observed_permission_modes: None,
-            })
+            ..self.progress().unwrap_or(NO_PROGRESS)
         })
     }
 
@@ -237,11 +247,15 @@ impl ConversationFacts {
                 }
                 let content = message.and_then(|message| message.get("content")).and_then(Value::as_array);
                 for block in content.into_iter().flatten().filter_map(Value::as_object) {
-                    if string(block, "type") == Some("tool_use")
-                        && string(block, "name") == Some("TodoWrite")
+                    if string(block, "type") != Some("tool_use") {
+                        continue;
+                    }
+                    self.tasks.call(block);
+                    if string(block, "name") == Some("TodoWrite")
                         && let Some(items) = block.get("input").and_then(|input| input.get("todos")).and_then(Value::as_array)
                     {
                         self.todos = Some(items.iter().filter_map(|item| todo(item, "content")).collect());
+                        self.uses_tasks = false;
                     }
                 }
             }
@@ -249,6 +263,7 @@ impl ConversationFacts {
             Some("user") => {
                 if !is_sidechain {
                     self.record_permission_mode(object.get("permissionMode"));
+                    self.uses_tasks |= self.tasks.answer(object);
                 }
                 for message in claude_transcript::messages(line) {
                     for part in message.parts {
@@ -374,15 +389,18 @@ fn permission_mode(value: &str) -> Option<&'static str> {
 
 fn todo(item: &Value, text_field: &str) -> Option<ConversationTodo> {
     let text = item.get(text_field).and_then(Value::as_str).filter(|text| !text.is_empty())?;
-    let status = match item.get("status").and_then(Value::as_str) {
+    Some(ConversationTodo {
+        text: message_text::redact(text),
+        status: todo_status(item.get("status")).to_owned(),
+    })
+}
+
+fn todo_status(status: Option<&Value>) -> &'static str {
+    match status.and_then(Value::as_str) {
         Some("completed") => "completed",
         Some("in_progress") => "in_progress",
         _ => "pending",
-    };
-    Some(ConversationTodo {
-        text: message_text::redact(text),
-        status: status.to_owned(),
-    })
+    }
 }
 
 /// 斜線指令的本地輸出(對話紀錄的 `local-command-stdout` 與畫面上的 `⎿` 行共用這一份判讀,錄製 2.1.349)。
@@ -713,7 +731,7 @@ impl StreamState {
     }
 
     fn changed_progress(&mut self) -> Option<ConversationProgress> {
-        let current = self.facts.page_progress();
+        let current = self.facts.page_progress().or_else(|| self.sent_progress.is_some().then_some(NO_PROGRESS));
         (current.is_some() && current != self.sent_progress).then(|| {
             self.sent_progress.clone_from(&current);
             current.unwrap()

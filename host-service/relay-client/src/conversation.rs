@@ -192,7 +192,7 @@ impl Reader {
         });
     }
 
-    /// 增量沒帶清單就是沒變;重新開始時只算這一頁說的。
+    /// 增量沒帶進度就是沒變,帶了就是整份最新的;重新開始時只算這一頁說的。
     fn list_todos(&self, page: &mut ConversationPage) {
         let progress = page.progress.take();
         let now = match &*self.todos.borrow() {
