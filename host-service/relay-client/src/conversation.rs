@@ -11,6 +11,7 @@ use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet, Stream};
 use crate::message::{Message, messages};
 use crate::suggestions::Suggestions;
+use crate::todos::{TodoUpdates, Todos};
 
 /// 一頁最多幾則訊息。
 const PAGE: i64 = 200;
@@ -45,6 +46,14 @@ impl ConversationId {
 
     fn is_subagent(&self) -> bool {
         matches!(self.0, Identity::Subagent { .. })
+    }
+
+    /// 主機沒說待辦時的意思。
+    fn without_todos(&self) -> Todos {
+        match &self.0 {
+            Identity::Reference(_) => Todos::NotProvided,
+            Identity::Session { .. } | Identity::Subagent { .. } => Todos::NoneYet,
+        }
     }
 
     pub(crate) fn of(session: &AgentSession) -> Self {
@@ -107,12 +116,14 @@ pub struct Conversation {
     host: Host,
     id: ConversationId,
     suggestion: watch::Receiver<Option<String>>,
+    todos: watch::Receiver<Option<Todos>>,
 }
 
 impl Conversation {
     pub(crate) fn start(host: Host, id: ConversationId) -> Self {
         let (older, older_wanted) = mpsc::channel(1);
         let (told, suggestion) = watch::channel(None);
+        let (listed, todos) = watch::channel(None);
         let reader = Reader {
             id: id.clone(),
             cursor: None,
@@ -120,6 +131,7 @@ impl Conversation {
             older_wanted,
             loads_older: false,
             suggestion: told,
+            todos: listed,
         };
         Conversation {
             changes: Feed::start(host.clone(), reader),
@@ -127,6 +139,7 @@ impl Conversation {
             host,
             id,
             suggestion,
+            todos,
         }
     }
 
@@ -144,6 +157,11 @@ impl Conversation {
     pub fn suggestions(&self) -> Suggestions {
         Suggestions::start(&self.host, &self.id, self.suggestion.clone())
     }
+
+    /// Agent 的待辦,跟著對話更新。對話的內容也要一直取走,不然待辦會跟著停住。
+    pub fn todos(&self) -> TodoUpdates {
+        TodoUpdates::of(self.todos.clone())
+    }
 }
 
 struct Reader {
@@ -155,6 +173,8 @@ struct Reader {
     loads_older: bool,
     /// 主機推送的建議提示詞。
     suggestion: watch::Sender<Option<String>>,
+    /// 還沒讀到對話之前是空的。
+    todos: watch::Sender<Option<Todos>>,
 }
 
 impl Follow for Reader {
@@ -174,6 +194,14 @@ impl Reader {
             *told = suggestion;
             is_new
         });
+    }
+
+    /// 增量沒帶清單就是沒變;重新開始時只算這一頁說的。
+    fn list_todos(&self, page: &mut ConversationPage) {
+        let listed = Todos::of(page.progress.take());
+        if page.reset || listed.is_some() {
+            self.todos.send_replace(Some(listed.unwrap_or_else(|| self.id.without_todos())));
+        }
     }
 
     async fn read_along(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
@@ -309,7 +337,8 @@ pub(crate) async fn progress(host: &Host, id: &ConversationId) -> Result<Option<
 }
 
 impl Reader {
-    async fn show(&mut self, page: ConversationPage, outlet: &mut Outlet<ConversationChange>) {
+    async fn show(&mut self, mut page: ConversationPage, outlet: &mut Outlet<ConversationChange>) {
+        self.list_todos(&mut page);
         let messages = messages(&page.messages, self.id.is_subagent());
         if page.reset || page.suggestion.is_some() {
             self.suggest(page.suggestion.and_then(|suggestion| suggestion.text).filter(|text| !text.is_empty()));

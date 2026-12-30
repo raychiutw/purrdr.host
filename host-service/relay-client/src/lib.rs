@@ -69,6 +69,7 @@ mod tailscale_sign_in;
 mod terminal;
 mod text_files;
 mod this_computer;
+mod todos;
 mod tool_output;
 mod traffic;
 mod transfers;
@@ -148,6 +149,7 @@ pub use tailscale_sign_in::{TailscaleSignIn, TailscaleSignIns};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalOpening, TerminalSize};
 pub use text_files::{TEXT_LIMIT, TextFile, TextSave, TextVersion};
 pub use this_computer::{HostInstallation, ThisComputer};
+pub use todos::{Todo, TodoStatus, TodoUpdates, Todos};
 pub use tool_output::OutputPage;
 pub use traffic::{Traffic, TrafficMeter};
 pub use transfers::{

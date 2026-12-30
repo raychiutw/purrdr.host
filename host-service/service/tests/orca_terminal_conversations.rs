@@ -475,7 +475,7 @@ async fn a_conversation_on_another_computer_has_no_skill_list() {
 }
 
 /// 對話紀錄的位置是 Orca 說的那個檔案。
-async fn context_of_a_terminal(agent: &str, lines: &str) -> Value {
+async fn progress_of_a_terminal(agent: &str, lines: &str) -> Value {
     let orca = orca_with_a_named_terminal().await;
     orca.change_row(ROOT, json!({"agent": agent}));
     let directory = tempfile::tempdir().unwrap();
@@ -490,7 +490,21 @@ async fn context_of_a_terminal(agent: &str, lines: &str) -> Value {
         json!({"id": "1", "role": "user", "blocks": [{"type": "text", "text": "哈囉"}], "timestamp": 1_767_225_600_000_u64}),
     );
     let (_service, mut client) = app(&orca).await;
-    open(&mut client, None).await["progress"]["context"].clone()
+    open(&mut client, None).await["progress"].clone()
+}
+
+async fn context_of_a_terminal(agent: &str, lines: &str) -> Value {
+    progress_of_a_terminal(agent, lines).await["context"].clone()
+}
+
+#[tokio::test]
+async fn a_terminal_lists_the_todos_of_its_transcript_even_without_a_count() {
+    let plan = json!({"plan": [{"step": "寫測試", "status": "in_progress"}]}).to_string();
+    let line = json!({"type": "response_item", "payload": {"type": "function_call", "name": "update_plan", "arguments": plan}});
+    assert_eq!(
+        progress_of_a_terminal("codex", &format!("{line}\n")).await,
+        json!({"todos": [{"text": "寫測試", "status": "in_progress"}]})
+    );
 }
 
 fn codex_count(total: i64, window: i64) -> String {
