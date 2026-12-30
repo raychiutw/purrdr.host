@@ -261,6 +261,27 @@ impl std::fmt::Display for ReleaseVersion {
     }
 }
 
+/// 主機的作業系統。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HostOs {
+    MacOs,
+    Linux,
+    Windows,
+}
+
+impl HostOs {
+    /// 不認得的是空的。
+    fn of(text: &str) -> Option<Self> {
+        match text {
+            "macos" => Some(HostOs::MacOs),
+            "linux" => Some(HostOs::Linux),
+            "windows" => Some(HostOs::Windows),
+            _ => None,
+        }
+    }
+}
+
 /// 看不懂的版本是空的,當成什麼都沒有。
 pub(crate) fn version(text: &str) -> Option<Version> {
     let (numbers, prerelease) = text.split_once('-').map_or((text, None), |(numbers, rest)| (numbers, Some(rest)));
@@ -279,6 +300,7 @@ struct Facts {
     features: Vec<String>,
     host_id: Option<String>,
     host_fingerprint: Option<String>,
+    os: Option<HostOs>,
     home: Option<String>,
     host_service_version: String,
     version: Option<Version>,
@@ -295,6 +317,7 @@ impl Greeting {
                 .host_identity
                 .and_then(|identity| key_from_hex(&identity.noise_public_key))
                 .map(|key| host_fingerprint(&key)),
+            os: welcome.host_os.as_deref().and_then(HostOs::of),
             home: welcome.home_directory,
             version: version(&welcome.host_service_version),
             host_service_version: welcome.host_service_version,
@@ -312,6 +335,10 @@ impl Greeting {
     /// 經中繼連線時用來核對主機的指紋;太舊的主機沒有。
     pub(crate) fn host_fingerprint(&self) -> Option<String> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).host_fingerprint.clone()
+    }
+
+    pub(crate) fn os(&self) -> Option<HostOs> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).os
     }
 
     /// 主機使用者家目錄的完整路徑。

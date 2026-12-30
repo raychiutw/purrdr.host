@@ -16,7 +16,7 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::ades::{self, Ade, AdeCreation};
 use crate::agent_activation::{self, AgentActivation};
 use crate::attachments::{self, Attachment};
-use crate::capability::{Capability, Greeting, ReleaseVersion};
+use crate::capability::{Capability, Greeting, HostOs, ReleaseVersion};
 use crate::changes::{self, Changes, Diffs, FileDiff};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
@@ -159,6 +159,11 @@ impl Connection {
     /// 主機正在執行的主機服務的版本,可能是 beta;再舊的主機都會說。
     pub fn host_service_version(&self) -> String {
         self.host.greeting.host_service_version()
+    }
+
+    /// 主機的作業系統;主機太舊沒有說,或說的是這裡不認得的,是空的。
+    pub fn host_os(&self) -> Option<HostOs> {
+        self.host.greeting.os()
     }
 
     /// 跟著連線的狀態。
@@ -2040,6 +2045,20 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_operating_system_of_the_host_is_unknown_when_it_does_not_say() {
+        for (told, os) in [
+            (json!({"host_os": "macos"}), Some(HostOs::MacOs)),
+            (json!({"host_os": "linux"}), Some(HostOs::Linux)),
+            (json!({"host_os": "windows"}), Some(HostOs::Windows)),
+            (json!({"host_os": "from_the_future"}), None),
+            (json!({}), None),
+        ] {
+            let (_relay, connection, _host) = connected_to_one_that_says(told.clone()).await;
+            assert_eq!(connection.host_os(), os, "{told}");
+        }
+    }
+
     fn with_a_relay() -> Value {
         json!({"host_service_version": "0.30.0", "features": ["relay_access"],
                "host_identity": {"noise_public_key": APP_KEY, "signing_public_key": APP_KEY}})
@@ -3772,6 +3791,173 @@ mod tests {
         );
         assert_eq!(chats.iter().filter(|chat| chat.last_message.is_some()).count(), 1, "讀不到的就是沒有");
         assert!(!format!("{chats:?}").contains("第一"), "除錯輸出不帶對話內容");
+    }
+
+    impl Host {
+        /// 其他來源的列表:聊天、狀態與對話參照。
+        async fn lists_others(&mut self, state: &str, chats: &[(&str, &str, Option<&str>)]) {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "agents.list");
+            let agents: Vec<Value> = chats
+                .iter()
+                .map(|(id, status, reference)| {
+                    let mut agent = json!({"pane_id": id, "workspace_id": "", "tab_id": "", "status": status, "source": "later-tool", "capabilities": []});
+                    if let Some(reference) = reference {
+                        agent["conversation"] = json!(reference);
+                    }
+                    agent
+                })
+                .collect();
+            self.reply(
+                json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [], "agents": agents,
+                              "agent_sources": [{"id": "later-tool", "name": "Later", "state": state}]}),
+            )
+            .await;
+        }
+
+        async fn shows_others(&mut self, chats: &[(&str, &str, Option<&str>)]) -> Value {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "events.subscribe");
+            let stream = asked["stream_id"].clone();
+            self.reply(json!({"type": "events.subscribe.result", "request_id": asked["request_id"], "stream_id": stream}))
+                .await;
+            self.lists_others("available", chats).await;
+            stream
+        }
+
+        async fn says_sources_changed(&mut self, stream: &Value) {
+            self.reply(json!({"type": "events.event", "stream_id": stream, "event": "agent_sources.changed", "data": "{}"}))
+                .await;
+        }
+
+        /// 下一個請求要一次讀這些參照;回答每一個,`None` 是讀不到。
+        async fn is_asked_for(&mut self, expected: &[(&str, Option<&str>)], answers: &[Option<Value>]) {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "conversation.previews", "{asked}");
+            let entries = asked["entries"].as_array().unwrap();
+            let read: Vec<_> = entries
+                .iter()
+                .map(|entry| (entry["conversation"].as_str().unwrap(), entry["known_version"].as_str()))
+                .collect();
+            assert_eq!(read, expected);
+            assert!(entries.iter().all(|entry| entry.get("path").is_none()));
+            let answers = entries.iter().zip(answers).filter_map(|(entry, answer)| {
+                let mut answer = answer.clone()?;
+                answer["key"] = entry["key"].clone();
+                Some(answer)
+            });
+            self.previews(&asked, &answers.collect::<Vec<_>>()).await;
+        }
+
+        async fn is_not_asked_for(&mut self, long: Duration) {
+            let started = Instant::now();
+            while started.elapsed() < long {
+                let quiet = timeout(Duration::from_secs(20), self.request()).await;
+                assert!(quiet.is_err(), "{quiet:?}");
+                self.channel.send(Frame::Ping).await;
+            }
+        }
+    }
+
+    async fn next_others(updates: &mut crate::OtherChatUpdates) -> Vec<Option<String>> {
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        listed.chats.into_iter().map(|chat| chat.last_message.map(|message| message.text)).collect()
+    }
+
+    fn said(version: &str, text: &str) -> Option<Value> {
+        Some(preview(&Value::Null, version, text))
+    }
+
+    fn same(version: &str) -> Option<Value> {
+        Some(unchanged(&Value::Null, version))
+    }
+
+    const WITH_OTHERS: &[&str] = &["agent_sources", "conversation_channel"];
+
+    #[tokio::test(start_paused = true)]
+    async fn last_messages_of_other_chats_come_in_one_request_and_only_what_changed_is_read_again() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let stream = host
+            .shows_others(&[("a", "idle", Some("r1")), ("b", "idle", Some("r2")), ("c", "idle", None)])
+            .await;
+        assert_eq!(next_others(&mut updates).await, [None, None, None], "列表先給");
+        host.is_asked_for(&[("r1", None), ("r2", None)], &[said("v1", "一"), said("v2", "二")]).await;
+        assert_eq!(next_others(&mut updates).await, [Some("一".to_owned()), Some("二".to_owned()), None]);
+        host.is_not_asked_for(Duration::from_secs(300)).await;
+
+        host.says_sources_changed(&stream).await;
+        host.lists_others("available", &[("a", "done", Some("r1")), ("b", "idle", Some("r2")), ("c", "idle", None)])
+            .await;
+        assert_eq!(next_others(&mut updates).await, [Some("一".to_owned()), Some("二".to_owned()), None]);
+        host.is_asked_for(&[("r1", Some("v1"))], &[said("v3", "三")]).await;
+        assert_eq!(next_others(&mut updates).await[0].as_deref(), Some("三"));
+        host.is_asked_for(&[("r1", Some("v3"))], &[same("v3")]).await;
+        host.is_not_asked_for(Duration::from_secs(300)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_that_does_not_show_in_the_list_of_other_chats_is_looked_for_once_a_while() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let chats = [("a", "idle", Some("r1")), ("b", "idle", Some("r2"))];
+        let stream = host.shows_others(&chats).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None), ("r2", None)], &[said("v1", "一"), said("v2", "二")]).await;
+        next_others(&mut updates).await;
+
+        let changed = Instant::now();
+        for _ in 0..3 {
+            host.says_sources_changed(&stream).await;
+            host.lists_others("available", &chats).await;
+        }
+        host.is_asked_for(&[("r1", Some("v1")), ("r2", Some("v2"))], &[same("v1"), said("v3", "三")])
+            .await;
+        assert_eq!(changed.elapsed().as_secs(), 30, "合成一次,不馬上每個都讀");
+        assert_eq!(next_others(&mut updates).await, some(&["一", "三"]));
+        host.is_not_asked_for(Duration::from_secs(300)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_last_message_of_an_other_chat_is_not_shown_when_it_cannot_be_read_now() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let stream = host.shows_others(&[("a", "idle", Some("r1"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None)], &[said("v1", "一")]).await;
+        assert_eq!(next_others(&mut updates).await, some(&["一"]));
+
+        host.says_sources_changed(&stream).await;
+        host.lists_others("available", &[("a", "done", Some("r1"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", Some("v1"))], &[None]).await;
+        assert_eq!(next_others(&mut updates).await, [None]);
+        for _ in 0..2 {
+            host.is_asked_for(&[("r1", None)], &[None]).await;
+        }
+        host.is_not_asked_for(Duration::from_secs(300)).await;
+
+        host.says_sources_changed(&stream).await;
+        host.lists_others("available", &[("a", "idle", Some("r1"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None)], &[said("v1", "一")]).await;
+        assert_eq!(next_others(&mut updates).await, some(&["一"]));
+        host.says_sources_changed(&stream).await;
+        host.lists_others("not_running", &[("a", "unknown", None)]).await;
+        assert_eq!(next_others(&mut updates).await, [None], "來源不在了,馬上就沒有");
+        host.is_not_asked_for(Duration::from_secs(300)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn other_chats_of_a_host_that_cannot_tell_last_messages_are_still_listed() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", &["agent_sources"]).await;
+        let mut updates = connection.watch_other_chats();
+        let refresher = updates.refresher();
+        host.shows_others(&[("a", "working", Some("r1"))]).await;
+        assert_eq!(next_others(&mut updates).await, [None]);
+        host.is_not_asked_for(Duration::from_secs(300)).await;
+        let (refreshed, ()) = tokio::join!(refresher.refresh(), host.lists_others("available", &[("a", "working", Some("r1"))]));
+        assert_eq!(refreshed, Ok(()));
     }
 
     #[tokio::test(start_paused = true)]

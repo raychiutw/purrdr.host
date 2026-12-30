@@ -91,7 +91,7 @@ use crate::traffic::TrafficCounter;
 pub use ades::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreate, CannotCreateReason, CreatableKind};
 pub use agent_activation::{ActivationItem, ActivationItemKind, ActivationItemState, ActivationProblem, AgentActivation};
 pub use attachments::Attachment;
-pub use capability::{Capability, ReleaseVersion};
+pub use capability::{Capability, HostOs, ReleaseVersion};
 pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
 pub use cloudflare::{CLOUDFLARE_TOKEN_PAGE, Cloudflare, CloudflareAccount, CloudflareAccountId, CloudflareError, CloudflarePermission, CloudflareToken};

@@ -55,6 +55,11 @@ impl ConversationId {
         })
     }
 
+    /// 其他來源的對話,不是 herdr 的。
+    pub(crate) fn is_reference(&self) -> bool {
+        matches!(self.0, Identity::Reference(_))
+    }
+
     pub(crate) fn of_reference(reference: String) -> Self {
         ConversationId(Identity::Reference(reference))
     }
@@ -69,20 +74,21 @@ impl ConversationId {
 }
 
 /// 要讀的對話在主機上是哪一個。
+#[derive(Clone)]
 pub(crate) enum Located {
     Path(String),
     Reference(String),
 }
 
 impl Located {
-    fn path(&self) -> Option<String> {
+    pub(crate) fn path(&self) -> Option<String> {
         match self {
             Located::Path(path) => Some(path.clone()),
             Located::Reference(_) => None,
         }
     }
 
-    fn reference(&self) -> Option<String> {
+    pub(crate) fn reference(&self) -> Option<String> {
         match self {
             Located::Path(_) => None,
             Located::Reference(reference) => Some(reference.clone()),
