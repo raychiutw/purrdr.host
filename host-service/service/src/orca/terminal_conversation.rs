@@ -192,8 +192,8 @@ impl Located {
         let path = PathBuf::from(self.transcript.path.as_ref()?);
         let agent = AgentKind::from_source(&self.transcript.agent)?;
         let reading = tokio::task::spawn_blocking(move || conversation::facts_of(&path, agent));
-        let read = reading.await.ok()?.ok()?.progress()?;
-        (read.context.is_some() || read.todos.is_some()).then_some(ConversationProgress {
+        let read = reading.await.ok()?.ok()?.page_progress()?;
+        (read.context.is_some() || read.todos.is_some() || read.todos_known.is_some()).then_some(ConversationProgress {
             permission_mode: None,
             observed_permission_modes: None,
             ..read

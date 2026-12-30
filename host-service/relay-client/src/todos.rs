@@ -5,9 +5,10 @@ use tokio::sync::watch;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Todos {
-    /// 主機沒有提供這段對話的待辦(其他來源的對話),不代表 Agent 沒有列。
+    /// 主機沒有提供,不代表 Agent 沒有列:主機太舊、看不出這種 Agent 有沒有列,或對話讀不到。
+    /// 主機目前認得 Codex 的 `update_plan` 與 Claude Code 的 `TodoWrite`;Claude Code 改用別的工具列的看不到,所以它還沒有清單時也是這個。
     NotProvided,
-    /// 主機讀過的範圍裡 Agent 沒有列過待辦;不會列待辦的 Agent 也是這個。
+    /// 主機讀過的範圍裡 Agent 還沒列過。
     NoneYet,
     /// 最新的整份清單,照 Agent 的順序;空的是全部清掉了。
     Listed(Vec<Todo>),
@@ -27,7 +28,7 @@ pub enum TodoStatus {
     Pending,
     InProgress,
     Completed,
-    /// 較新版本才有的狀態。
+    /// 這個版本不認得的。主機目前把 Agent 給的陌生狀態當成 [`TodoStatus::Pending`]。
     Unknown,
 }
 
@@ -46,10 +47,19 @@ impl From<ConversationTodo> for Todo {
 }
 
 impl Todos {
-    /// 主機這次說的清單;沒說是空的。
-    pub(crate) fn of(progress: Option<ConversationProgress>) -> Option<Self> {
-        let todos = progress?.todos?;
-        Some(Todos::Listed(todos.into_iter().map(Todo::from).collect()))
+    /// 主機在快照裡說的。
+    pub(crate) fn of(progress: Option<ConversationProgress>) -> Self {
+        Todos::NotProvided.after(progress).unwrap_or(Todos::NotProvided)
+    }
+
+    /// 增量之後變成什麼;沒變是空的。
+    pub(crate) fn after(&self, progress: Option<ConversationProgress>) -> Option<Self> {
+        let progress = progress?;
+        match progress.todos {
+            Some(todos) => Some(Todos::Listed(todos.into_iter().map(Todo::from).collect())),
+            None if progress.todos_known == Some(true) && *self == Todos::NotProvided => Some(Todos::NoneYet),
+            None => None,
+        }
     }
 }
 
@@ -65,7 +75,7 @@ impl TodoUpdates {
     }
 
     /// 先是現在的,之後有變才再給,中間來不及看的略過;對話還沒讀到之前會等。
-    /// 暫時讀不到時和訊息一樣停在上一次的,重新讀到後換成主機現在說的。`None` 是連線不在了,或 [`Conversation`](crate::Conversation) 已經放掉。可以取消。
+    /// 暫時讀不到時和訊息一樣停在上一次的,重新讀到後換成主機現在說的;主機說對話讀不到了就是 [`Todos::NotProvided`]。`None` 是連線不在了,或 [`Conversation`](crate::Conversation) 已經放掉。可以取消。
     pub async fn next(&mut self) -> Option<Todos> {
         let shown = self.shown.clone();
         let now = self.now.wait_for(|now| now.is_some() && *now != shown).await.ok()?.clone();

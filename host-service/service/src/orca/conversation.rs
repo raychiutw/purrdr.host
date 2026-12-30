@@ -302,6 +302,7 @@ fn progress(context: &ContextReading) -> Option<ConversationProgress> {
     context.context().map(|context| ConversationProgress {
         context: Some(context),
         todos: None,
+        todos_known: None,
         permission_mode: None,
         observed_permission_modes: None,
     })

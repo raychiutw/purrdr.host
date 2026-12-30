@@ -48,14 +48,6 @@ impl ConversationId {
         matches!(self.0, Identity::Subagent { .. })
     }
 
-    /// 主機沒說待辦時的意思。
-    fn without_todos(&self) -> Todos {
-        match &self.0 {
-            Identity::Reference(_) => Todos::NotProvided,
-            Identity::Session { .. } | Identity::Subagent { .. } => Todos::NoneYet,
-        }
-    }
-
     pub(crate) fn of(session: &AgentSession) -> Self {
         ConversationId(Identity::Session {
             kind: session.kind.clone(),
@@ -183,6 +175,9 @@ impl Follow for Reader {
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
         let result = self.read_along(host, outlet).await;
         self.suggest(None);
+        if result == Err(Error::ConversationUnavailable) {
+            self.todos.send_replace(Some(Todos::NotProvided));
+        }
         result
     }
 }
@@ -198,9 +193,13 @@ impl Reader {
 
     /// 增量沒帶清單就是沒變;重新開始時只算這一頁說的。
     fn list_todos(&self, page: &mut ConversationPage) {
-        let listed = Todos::of(page.progress.take());
-        if page.reset || listed.is_some() {
-            self.todos.send_replace(Some(listed.unwrap_or_else(|| self.id.without_todos())));
+        let progress = page.progress.take();
+        let now = match &*self.todos.borrow() {
+            Some(before) if !page.reset => before.after(progress),
+            _ => Some(Todos::of(progress)),
+        };
+        if now.is_some() {
+            self.todos.send_replace(now);
         }
     }
 

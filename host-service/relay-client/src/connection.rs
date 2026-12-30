@@ -5039,60 +5039,79 @@ mod tests {
         Todos::Listed(vec![todo])
     }
 
+    /// 帶進度的一頁。
+    fn progressing(reset: bool, progress: Value) -> Value {
+        let mut page = page(reset, "c1", None, &[]);
+        page["progress"] = progress;
+        page
+    }
+
     #[tokio::test(start_paused = true)]
     async fn todos_follow_the_conversation_and_none_yet_cleared_and_not_provided_are_told_apart() {
-        for (id, unsaid) in [("s", Todos::NoneYet), ("", Todos::NotProvided)] {
-            let (mut relay, connection, mut host) = connected().await;
-            let is_herdr = !id.is_empty();
-            let mut conversation = if is_herdr {
-                conversation(&connection)
-            } else {
-                connection.conversation(&ConversationId::of_reference("ref".to_owned()))
-            };
-            let mut todos = conversation.todos();
-            assert!(timeout(Duration::from_secs(1), todos.next()).await.is_err(), "還沒讀到");
-            let asked = if is_herdr { opening(&mut host).await } else { host.request().await };
-            let with = |reset: bool, progress: Value| {
-                let mut page = page(reset, "c1", None, &[]);
-                page["progress"] = progress;
-                page
-            };
-            let update = |page: Value| json!({"type": "conversation.update", "stream_id": asked["stream_id"], "page": page});
-            host.reply(opened(&asked, &page(true, "c1", None, &["a"]))).await;
-            assert_eq!(soon(todos.next()).await, Some(unsaid.clone()));
+        let (mut relay, connection, mut host) = connected().await;
+        let mut conversation = conversation(&connection);
+        let mut todos = conversation.todos();
+        assert!(timeout(Duration::from_secs(1), todos.next()).await.is_err(), "還沒讀到");
+        let asked = opening(&mut host).await;
+        let update = |page: Value| json!({"type": "conversation.update", "stream_id": asked["stream_id"], "page": page});
+        host.reply(opened(&asked, &page(true, "c1", None, &["a"]))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided), "舊主機沒說");
+        host.reply(update(progressing(false, json!({"todos_known": true})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NoneYet));
 
-            for (said, status) in [
-                ("pending", TodoStatus::Pending),
-                ("in_progress", TodoStatus::InProgress),
-                ("completed", TodoStatus::Completed),
-                ("paused", TodoStatus::Unknown),
-            ] {
-                host.reply(update(with(false, json!({"todos": [{"text": "寫測試", "status": said}]})))).await;
-                assert_eq!(soon(todos.next()).await, Some(todo("寫測試", status)));
-            }
-            host.reply(update(with(false, json!({"permission_mode": "plan"})))).await;
-            host.reply(update(page(false, "c2", None, &["b"]))).await;
-            assert!(timeout(Duration::from_secs(1), todos.next()).await.is_err(), "沒帶清單就是沒變");
-            assert_eq!(
-                soon(conversation.todos().next()).await,
-                Some(todo("寫測試", TodoStatus::Unknown)),
-                "後來才看的也有"
-            );
-            host.reply(update(with(false, json!({"todos": []})))).await;
-            assert_eq!(soon(todos.next()).await, Some(Todos::Listed(Vec::new())), "全部清掉");
-            host.reply(update(with(false, json!({"todos": [{"text": "舊的", "status": "pending"}]})))).await;
-            assert_eq!(soon(todos.next()).await, Some(todo("舊的", TodoStatus::Pending)));
-
-            host.relay_closes(None).await;
-            let mut again = relay.answer().await;
-            again.starts_over().await;
-            let asked = if is_herdr { opening(&mut again).await } else { again.request().await };
-            again.reply(opened(&asked, &page(true, "c9", None, &["z"]))).await;
-            assert_eq!(soon(todos.next()).await, Some(unsaid), "重新連線後不留舊的");
-            assert!(soon(conversation.next()).await.is_some());
-            drop(conversation);
-            assert_eq!(soon(todos.next()).await, None);
+        for (said, status) in [
+            ("pending", TodoStatus::Pending),
+            ("in_progress", TodoStatus::InProgress),
+            ("completed", TodoStatus::Completed),
+            ("paused", TodoStatus::Unknown),
+        ] {
+            host.reply(update(progressing(false, json!({"todos": [{"text": "寫測試", "status": said}]}))))
+                .await;
+            assert_eq!(soon(todos.next()).await, Some(todo("寫測試", status)));
         }
+        host.reply(update(progressing(false, json!({"todos_known": true})))).await;
+        host.reply(update(page(false, "c2", None, &["b"]))).await;
+        assert!(timeout(Duration::from_secs(1), todos.next()).await.is_err(), "沒帶清單就是沒變");
+        assert_eq!(
+            soon(conversation.todos().next()).await,
+            Some(todo("寫測試", TodoStatus::Unknown)),
+            "後來才看的也有"
+        );
+        host.reply(update(progressing(false, json!({"todos": []})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::Listed(Vec::new())), "全部清掉");
+        host.reply(update(progressing(true, json!({"todos": [{"text": "舊的", "status": "pending"}]}))))
+            .await;
+        assert_eq!(soon(todos.next()).await, Some(todo("舊的", TodoStatus::Pending)), "快照裡的清單");
+
+        host.relay_closes(None).await;
+        let mut again = relay.answer().await;
+        again.starts_over().await;
+        let asked = opening(&mut again).await;
+        again.reply(opened(&asked, &progressing(true, json!({"todos_known": true})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NoneYet), "重新連線後不留舊的");
+        assert!(soon(conversation.next()).await.is_some());
+        drop(conversation);
+        assert_eq!(soon(todos.next()).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn todos_of_another_source_are_not_kept_once_its_reference_is_gone() {
+        let (mut relay, connection, mut host) = connected().await;
+        let conversation = connection.conversation(&ConversationId::of_reference("ref".to_owned()));
+        let mut todos = conversation.todos();
+        let asked = host.request().await;
+        host.reply(opened(&asked, &progressing(true, json!({"todos": [{"text": "澆水", "status": "pending"}]}))))
+            .await;
+        assert_eq!(soon(todos.next()).await, Some(todo("澆水", TodoStatus::Pending)));
+
+        host.relay_closes(None).await;
+        let mut again = relay.answer().await;
+        again.starts_over().await;
+        let asked = again.request().await;
+        again
+            .reply(json!({"type": "error", "request_id": asked["request_id"], "code": "transcript_not_allowed", "message": ""}))
+            .await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided));
     }
 
     #[tokio::test(start_paused = true)]

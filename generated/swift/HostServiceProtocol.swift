@@ -3929,14 +3929,17 @@ extension HostServiceProtocol {
     public struct ConversationProgress: Codable, Sendable, Equatable {
         public var context: TranscriptContext?
         public var todos: [ConversationTodo]?
+        /// 主機看得出這種 Agent 有沒有列待辦(目前只有 Codex):true 而沒有 todos 就是還沒列過。沒有這欄又沒有 todos 時,不知道有沒有。
+        public var todosKnown: Bool?
         /// Claude 的目前權限模式(對話紀錄最後一筆 permission-mode 行或使用者行的 permissionMode;default、manual 也算 normal,bypass 算 bypassPermissions;認不得的值略過)。
         public var permissionMode: String?
         /// 這段對話讀過的範圍內曾出現的權限模式(依首次出現的順序);app 看過 bypassPermissions 或 auto 才把它加進 Shift+Tab 輪替。範圍是這次讀的快照加上之前最多 4 MiB,與之後追蹤到的全部。
         public var observedPermissionModes: [String]?
 
-        public init(context: TranscriptContext? = nil, todos: [ConversationTodo]? = nil, permissionMode: String? = nil, observedPermissionModes: [String]? = nil) {
+        public init(context: TranscriptContext? = nil, todos: [ConversationTodo]? = nil, todosKnown: Bool? = nil, permissionMode: String? = nil, observedPermissionModes: [String]? = nil) {
             self.context = context
             self.todos = todos
+            self.todosKnown = todosKnown
             self.permissionMode = permissionMode
             self.observedPermissionModes = observedPermissionModes
         }
@@ -3944,6 +3947,7 @@ extension HostServiceProtocol {
         private enum CodingKeys: String, CodingKey {
             case context
             case todos
+            case todosKnown = "todos_known"
             case permissionMode = "permission_mode"
             case observedPermissionModes = "observed_permission_modes"
         }

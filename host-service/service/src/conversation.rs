@@ -97,6 +97,7 @@ pub struct ConversationFacts {
     approval_policy: Option<String>,
     context: Option<TranscriptContext>,
     todos: Option<Vec<ConversationTodo>>,
+    todos_known: bool,
     permission_mode: Option<&'static str>,
     observed_permission_modes: Vec<&'static str>,
     /// 最後一筆 `/effort ultracode` 指令輸出的結果(`on`／`off`;Claude Code)。
@@ -116,7 +117,10 @@ impl ConversationFacts {
         self.record_agent_version(agent, &object);
         match agent {
             AgentKind::Claude => self.apply_claude(&object, line),
-            AgentKind::Codex => self.apply_codex(&object),
+            AgentKind::Codex => {
+                self.todos_known = true;
+                self.apply_codex(&object);
+            }
             AgentKind::Pi | AgentKind::Omp => self.apply_pi(&object),
             AgentKind::Grok => self.apply_grok(&object),
             AgentKind::Antigravity => {
@@ -140,6 +144,7 @@ impl ConversationFacts {
         let progress = ConversationProgress {
             context: self.context.clone(),
             todos: self.todos.clone(),
+            todos_known: None,
             permission_mode: self.permission_mode.map(str::to_owned),
             observed_permission_modes: (!self.observed_permission_modes.is_empty())
                 .then(|| self.observed_permission_modes.iter().map(|mode| (*mode).to_owned()).collect()),
@@ -147,6 +152,23 @@ impl ConversationFacts {
         let is_empty =
             progress.context.is_none() && progress.todos.is_none() && progress.permission_mode.is_none() && progress.observed_permission_modes.is_none();
         (!is_empty).then_some(progress)
+    }
+
+    /// 對話頁用的進度,也說看不看得出有沒有待辦。
+    pub(crate) fn page_progress(&self) -> Option<ConversationProgress> {
+        if !self.todos_known {
+            return self.progress();
+        }
+        Some(ConversationProgress {
+            todos_known: Some(true),
+            ..self.progress().unwrap_or(ConversationProgress {
+                context: None,
+                todos: None,
+                todos_known: None,
+                permission_mode: None,
+                observed_permission_modes: None,
+            })
+        })
     }
 
     /// Agent 版本:只認長得像版本的字串(英數、點、連字號、加號,最多 32 字元),不收任意文字。
@@ -216,8 +238,9 @@ impl ConversationFacts {
                 let content = message.and_then(|message| message.get("content")).and_then(Value::as_array);
                 for block in content.into_iter().flatten().filter_map(Value::as_object) {
                     if string(block, "type") == Some("tool_use") && string(block, "name") == Some("TodoWrite") {
-                        let items = block.get("input").and_then(|input| input.get("todos")).and_then(Value::as_array);
-                        self.todos = Some(items.into_iter().flatten().filter_map(|item| todo(item, "content")).collect());
+                        if let Some(items) = block.get("input").and_then(|input| input.get("todos")).and_then(Value::as_array) {
+                            self.todos = Some(items.iter().filter_map(|item| todo(item, "content")).collect());
+                        }
                     }
                 }
             }
@@ -352,7 +375,7 @@ fn todo(item: &Value, text_field: &str) -> Option<ConversationTodo> {
         _ => "pending",
     };
     Some(ConversationTodo {
-        text: text.to_owned(),
+        text: message_text::redact(text),
         status: status.to_owned(),
     })
 }
@@ -685,7 +708,7 @@ impl StreamState {
     }
 
     fn changed_progress(&mut self) -> Option<ConversationProgress> {
-        let current = self.facts.progress();
+        let current = self.facts.page_progress();
         (current.is_some() && current != self.sent_progress).then(|| {
             self.sent_progress.clone_from(&current);
             current.unwrap()

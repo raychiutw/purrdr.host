@@ -499,11 +499,9 @@ async fn context_of_a_terminal(agent: &str, lines: &str) -> Value {
 
 #[tokio::test]
 async fn a_terminal_lists_the_todos_of_its_transcript_even_without_a_count() {
-    let plan = json!({"plan": [{"step": "寫測試", "status": "in_progress"}]}).to_string();
-    let line = json!({"type": "response_item", "payload": {"type": "function_call", "name": "update_plan", "arguments": plan}});
     assert_eq!(
-        progress_of_a_terminal("codex", &format!("{line}\n")).await,
-        json!({"todos": [{"text": "寫測試", "status": "in_progress"}]})
+        progress_of_a_terminal("codex", &codex_plan(&json!([{"step": "寫測試", "status": "in_progress"}]))).await,
+        json!({"todos": [{"text": "寫測試", "status": "in_progress"}], "todos_known": true})
     );
 }
 
@@ -555,6 +553,43 @@ async fn an_open_terminal_conversation_follows_the_count_written_after_it_was_op
     assert_eq!(page["progress"]["context"], json!({"tokens": 9_000, "limit": 272_000}), "{page}");
 }
 
+fn codex_plan(plan: &Value) -> String {
+    let arguments = json!({"plan": plan}).to_string();
+    let line = json!({"type": "response_item", "payload": {"type": "function_call", "name": "update_plan", "arguments": arguments}});
+    format!("{line}\n")
+}
+
+#[tokio::test]
+async fn an_open_terminal_conversation_follows_its_todos_until_they_are_cleared() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.change_row(ROOT, json!({"agent": "codex"}));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.jsonl");
+    std::fs::write(&path, "{\"type\":\"session_meta\",\"payload\":{}}\n").unwrap();
+    orca.change_agent_status(
+        PANE_KEY,
+        json!({"agentType": "codex", "providerSession": {"key": "session_id", "id": format!("provider-{ROOT}"), "transcriptPath": path}}),
+    );
+    orca.write_transcript(
+        ROOT,
+        json!({"id": "1", "role": "user", "blocks": [{"type": "text", "text": "哈囉"}], "timestamp": 1_767_225_600_000_u64}),
+    );
+    let (_service, mut client) = app(&orca).await;
+    assert_eq!(open(&mut client, None).await["progress"], json!({"todos_known": true}), "還沒列");
+
+    let mut transcript = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    for (plan, listed) in [
+        (
+            json!([{"step": "寫測試", "status": "completed"}]),
+            json!([{"text": "寫測試", "status": "completed"}]),
+        ),
+        (json!([]), json!([])),
+    ] {
+        std::io::Write::write_all(&mut transcript, codex_plan(&plan).as_bytes()).unwrap();
+        assert_eq!(update(&mut client).await["progress"]["todos"], listed);
+    }
+}
+
 /// 開著時讀到 5,000,接著對話紀錄變成 `rewritten`、Orca 回報倒帶:回傳開啟與重來的兩頁。
 async fn context_across_a_restart(rewritten: &str) -> (Value, Value) {
     let orca = orca_with_a_named_terminal().await;
@@ -587,7 +622,7 @@ async fn a_restarted_terminal_conversation_forgets_the_old_context() {
     assert_eq!(opened["progress"]["context"], json!({"tokens": 5_000, "limit": 272_000}), "{opened}");
     assert_eq!(
         (restarted["reset"].as_bool(), &restarted["progress"]),
-        (Some(true), &Value::Null),
+        (Some(true), &json!({"todos_known": true})),
         "{restarted}"
     );
 }
