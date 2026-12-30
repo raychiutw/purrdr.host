@@ -19,8 +19,11 @@ use crate::file_replacement::{MAXIMUM_PLACEMENTS, actual_path};
 use crate::folder_directory::{Directory, same_path};
 use crate::folder_upload_policy::{NameProblem, check_file_name, is_denied_folder};
 use crate::host_files;
-use crate::protocol::{FileConflictChoice, FileConflictResult, FolderUploadEncoding, MAXIMUM_FILE_CHUNK, MAXIMUM_FILE_SIZE};
+use crate::protocol::{FileConflictChoice, FileConflictResult, FolderUploadEncoding, MAXIMUM_FILE_CHUNK};
 use crate::uploads::random_base36;
+
+/// 一個檔案最多幾 bytes(傳輸與解壓後都是):和直接連線時下載的上限相同。內容分塊寫進磁碟,不整個放進記憶體。
+const MAXIMUM_SIZE: u64 = 200 << 20;
 
 /// 同一個名稱最多試幾個編號。
 pub(crate) const MAXIMUM_RENAME_ATTEMPTS: u32 = 10_000;
@@ -31,7 +34,7 @@ const FOLDER_CHANGED: &str = "the folder changed during the upload";
 /// 資料夾上傳失敗的原因。
 #[derive(Debug)]
 pub(crate) enum FolderUploadFailure {
-    /// 超過 `x-maximum-file-size` 或 `x-maximum-file-chunk`(傳輸或解壓後)。
+    /// 超過 [`MAXIMUM_SIZE`] 或 `x-maximum-file-chunk`(傳輸或解壓後)。
     TooLarge(String),
     /// 參數不合格、offset 不連續、gzip 損壞或內容與宣告的大小不符。
     Invalid(String),
@@ -157,11 +160,11 @@ impl PendingFolderUpload {
         state_directory: &Path,
         mut observe: impl FnMut(BeginStage),
     ) -> Result<PendingFolderUpload, FolderUploadFailure> {
-        if request.size > MAXIMUM_FILE_SIZE {
-            return Err(FolderUploadFailure::TooLarge(format!("file is larger than {MAXIMUM_FILE_SIZE} bytes")));
+        if request.size > MAXIMUM_SIZE {
+            return Err(FolderUploadFailure::TooLarge(format!("file is larger than {MAXIMUM_SIZE} bytes")));
         }
-        if request.transfer_size > MAXIMUM_FILE_SIZE {
-            return Err(FolderUploadFailure::TooLarge(format!("transfer is larger than {MAXIMUM_FILE_SIZE} bytes")));
+        if request.transfer_size > MAXIMUM_SIZE {
+            return Err(FolderUploadFailure::TooLarge(format!("transfer is larger than {MAXIMUM_SIZE} bytes")));
         }
         match request.encoding {
             FolderUploadEncoding::Identity if request.transfer_size != request.size => {
@@ -282,9 +285,8 @@ impl PendingFolderUpload {
         if self.received < self.transfer_size {
             return Ok(FolderChunkOutcome::Partial { received: self.received });
         }
-        let file = self.file.take().expect("剛寫入的暫存檔");
         file.sync_all().map_err(FolderUploadFailure::Storage)?;
-        drop(file);
+        self.file = None;
         let received = self.received;
         Ok(match self.store(after_check)? {
             Some((path, stored)) => FolderChunkOutcome::Stored {
@@ -513,6 +515,48 @@ mod tests {
         let folder = host_files::resolve(root.path()).unwrap();
         let directory = Directory::open(&folder, &std::fs::metadata(&folder).unwrap()).unwrap();
         (root, folder, directory)
+    }
+
+    /// 兩個 bytes 的檔案,已經收到第一個。
+    fn half_uploaded(folder: &Path) -> PendingFolderUpload {
+        let request = FolderUploadRequest {
+            folder: &folder.to_string_lossy(),
+            name: "a.txt",
+            size: 2,
+            transfer_size: 2,
+            encoding: FolderUploadEncoding::Identity,
+            on_conflict: None,
+        };
+        let mut pending = PendingFolderUpload::begin(&request, Path::new("/nonexistent-state")).unwrap();
+        pending.append(0, b"a").unwrap();
+        pending
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_fails_at_the_last_moment_leaves_nothing_behind() {
+        let (_root, folder, _) = opened_folder();
+        let mut pending = half_uploaded(&folder);
+        // 寫得進去、但 fsync 會失敗的檔案。
+        pending.file = Some(std::fs::OpenOptions::new().write(true).open("/dev/null").unwrap());
+
+        assert!(matches!(pending.append(1, b"b"), Err(FolderUploadFailure::Storage(_))));
+        drop(pending);
+
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_disk_that_takes_no_more_leaves_nothing_behind() {
+        let (_root, folder, _) = opened_folder();
+        let mut pending = half_uploaded(&folder);
+        pending.file = None;
+        pending.file = Some(pending.directory.open_read(&pending.temporary).unwrap());
+
+        assert!(matches!(pending.append(1, b"b"), Err(FolderUploadFailure::Storage(_))));
+        drop(pending);
+
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     }
 
     #[test]

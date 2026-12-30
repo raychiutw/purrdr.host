@@ -150,6 +150,8 @@ const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 /// files.* 與 folder.upload.start 的 on_conflict、folder.replace.*(#551)。
 const FEATURE_FILE_CONFLICTS: &str = "file_conflicts";
+/// folder.upload.start 一個檔案最多 200 MiB,不是 `x-maximum-file-size`(#574)。
+const FEATURE_LARGE_FOLDER_UPLOAD: &str = "large_folder_upload";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 /// herdr.setup／herdr.setup.status(#432)。
@@ -3306,6 +3308,7 @@ impl SharedHandlers {
             // files.* 全部可用才宣告(#303);沒有任何情境會讓主機服務關掉整個 files 功能,所以無條件宣告。
             FEATURE_FILE_MANAGEMENT.to_owned(),
             FEATURE_FILE_CONFLICTS.to_owned(),
+            FEATURE_LARGE_FOLDER_UPLOAD.to_owned(),
             // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
             FEATURE_QUESTION_ANSWERS.to_owned(),
             FEATURE_AGENT_CONTROLS.to_owned(),

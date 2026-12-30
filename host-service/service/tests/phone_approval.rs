@@ -257,6 +257,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "antigravity_approval",
             "file_management",
             "file_conflicts",
+            "large_folder_upload",
             "question_answers",
             "agent_controls",
             "herdr_setup",

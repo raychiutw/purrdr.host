@@ -674,7 +674,7 @@ impl Connection {
     /// 每個檔案傳完才換成正式的名稱。資料夾裡傳不了的略過,其他的繼續,看 [`Transferred::skipped`];連結不跟著走。
     ///
     /// 一個檔案的上限看連線方式;經中繼有檔案超過 [`RELAY_CONFIRMATION`](crate::RELAY_CONFIRMATION) 時先以 [`Error::RelayQuotaUnconfirmed`] 結束,什麼都沒傳,問過使用者再以 [`RelayQuota::Confirmed`] 重來。
-    /// 主機自己最多收 [`FILE_LIMIT`](crate::FILE_LIMIT),超過的是 [`Error::FileTooLarge`]。
+    /// 舊主機最多收 [`FILE_LIMIT`](crate::FILE_LIMIT),超過的是 [`Error::FileTooLarge`],也是什麼都沒傳;現在的上限看 [`Connection::upload_limit`]。
     ///
     /// 可以取消:放掉就不再傳,傳到一半的檔案不會留下;不是取代時,資料夾裡已經傳完的會留著。不自動重試;[`Error::OutcomeUnknown`] 時重新讀取資料夾。
     pub async fn upload_to(
@@ -685,20 +685,33 @@ impl Connection {
         same_name: Option<SameName>,
         progress: impl FnMut(TransferProgress),
     ) -> Result<Transferred<String>, Error> {
-        transfers::upload(&self.host, from, folder, self.transfer_rule(quota), same_name, progress).await
+        transfers::upload(&self.host, from, folder, self.upload_rule(quota), same_name, progress).await
     }
 
-    /// 把允許的根目錄裡的檔案或整個資料夾傳到這台電腦的 `into` 資料夾裡;同名時加上編號,不覆蓋;大小、取消與略過的規則同 [`Connection::upload_to`],只是沒有主機的上限。
+    /// 把允許的根目錄裡的檔案或整個資料夾傳到這台電腦的 `into` 資料夾裡;同名時加上編號,不覆蓋;大小、取消與略過的規則同 [`Connection::upload_to`],只是舊主機也用連線方式的上限。
     /// 主機不讓裝置看的(例如 `.env`、`.ssh`、指到範圍外的連結)與名稱不是文字的,主機不會列出,所以不在 [`Transferred::skipped`] 裡:下載完不代表可以刪掉主機上的。
     /// 途中檔案被改過是 [`Error::FileChanged`],不會拼出兩個版本。名稱會跑到 `into` 外面的不下載。唯讀裝置也能用。
     pub async fn download_to(&self, into: &Path, path: &str, quota: RelayQuota, progress: impl FnMut(TransferProgress)) -> Result<Transferred<PathBuf>, Error> {
         transfers::download(&self.host, path, into, self.transfer_rule(quota), progress).await
     }
 
+    /// 以 [`Connection::upload_to`] 上傳時,一個檔案最多幾 bytes:看連線方式,舊主機更小。
+    pub fn upload_limit(&self) -> u64 {
+        self.upload_rule(RelayQuota::Confirmed).limit()
+    }
+
+    fn upload_rule(&self, quota: RelayQuota) -> transfers::Rule {
+        transfers::Rule {
+            host_limit: (!self.supports(Capability::LargeFolderUploads)).then_some(files::FILE_LIMIT),
+            ..self.transfer_rule(quota)
+        }
+    }
+
     fn transfer_rule(&self, quota: RelayQuota) -> transfers::Rule {
         transfers::Rule {
             through_relay: self.route.credentials.method() == ConnectionMethod::Relay,
             quota,
+            host_limit: None,
         }
     }
 
@@ -2284,6 +2297,23 @@ mod tests {
         let (_relay, connection, mut host) = connected_to("0.29.0").await;
         assert_eq!(connection.status_bar(&pane).await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_an_old_host_would_refuse_is_not_sent() {
+        let from = std::env::temp_dir().join(format!("purrdr-large-{}.bin", std::process::id()));
+        std::fs::File::create(&from).unwrap().set_len((25 << 20) + 1).unwrap();
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["file_management", "folder_upload"]).await;
+
+        assert_eq!(connection.upload_limit(), 25 << 20);
+        for quota in [RelayQuota::Ask, RelayQuota::Confirmed] {
+            assert_eq!(connection.upload_to("/d", &from, quota, None, |_| ()).await, Err(Error::FileTooLarge));
+        }
+        nothing_was_sent(&connection, &mut host).await;
+        std::fs::remove_file(&from).unwrap();
+
+        let (_relay, connection, _host) = connected_with("0.31.0", &["folder_upload", "large_folder_upload"]).await;
+        assert_eq!(connection.upload_limit(), 50 << 20, "經中繼");
     }
 
     fn host_service_status(asked: &Value, more: &Value) -> Value {

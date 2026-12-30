@@ -228,11 +228,14 @@ async fn large_files_are_stopped_or_asked_about_before_anything_is_sent(way: Way
     assert_eq!((inside(&there.home.join("to")).len(), inside(&here.outside).len()), (0, 0));
 
     let quota = if is_relay { CONFIRMED } else { ASK };
-    sparse(&here.home.join("folder").join("beyond-host.bin"), 25 * MIB + 1);
+    assert_eq!(connection.upload_limit(), limit);
+    sparse(&here.home.join("folder").join("beyond-attachments.bin"), 25 * MIB + 1);
+    sparse(&here.home.join("folder").join("huge.bin"), limit + 1);
     let uploaded = within(connection.upload_to(&to, &here.home.join("folder"), quota, None, |_| ())).await.unwrap();
-    assert_eq!(skipped(&uploaded), [("beyond-host.bin", SkipReason::Failed(Error::FileTooLarge))]);
-    let arrived = std::fs::metadata(there.home.join("to/folder/large.bin")).unwrap();
-    assert_eq!(arrived.len(), 10 * MIB + 1);
+    assert_eq!(skipped(&uploaded), [("huge.bin", SkipReason::Failed(Error::TransferTooLarge))]);
+    for (name, size) in [("large.bin", 10 * MIB + 1), ("beyond-attachments.bin", 25 * MIB + 1)] {
+        assert_eq!(std::fs::metadata(there.home.join("to/folder").join(name)).unwrap().len(), size, "{name}");
+    }
 
     std::fs::rename(there.home.join("huge.bin"), there.home.join("folder").join("huge.bin")).unwrap();
     let folder = text(&there.home.join("folder"));

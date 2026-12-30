@@ -23,7 +23,7 @@ use crate::folders::{child, is_absolute, name_of};
 use crate::host::Host;
 use crate::local_files::{self, NAMES, Partial, blocking, failed, is_name, numbered};
 
-/// 直接連線時一個檔案最多幾 bytes。上傳另有主機自己的上限,可能更小。
+/// 直接連線時一個檔案最多幾 bytes。上傳到舊主機時更小,看 [`Connection::upload_limit`](crate::Connection::upload_limit)。
 pub const DIRECT_TRANSFER_LIMIT: u64 = 200 << 20;
 /// 經中繼時一個檔案最多幾 bytes。
 pub const RELAY_TRANSFER_LIMIT: u64 = 50 << 20;
@@ -109,12 +109,24 @@ pub enum SkipReason {
 pub(crate) struct Rule {
     pub(crate) through_relay: bool,
     pub(crate) quota: RelayQuota,
+    /// 主機自己收得比連線方式的上限少時,它的上限。
+    pub(crate) host_limit: Option<u64>,
 }
 
 impl Rule {
+    fn by_route(self) -> u64 {
+        if self.through_relay { RELAY_TRANSFER_LIMIT } else { DIRECT_TRANSFER_LIMIT }
+    }
+
+    pub(crate) fn limit(self) -> u64 {
+        self.host_limit.unwrap_or(u64::MAX).min(self.by_route())
+    }
+
     fn check(self, size: u64) -> Result<(), Error> {
-        let limit = if self.through_relay { RELAY_TRANSFER_LIMIT } else { DIRECT_TRANSFER_LIMIT };
-        if size > limit {
+        if self.host_limit.is_some_and(|limit| size > limit) {
+            return Err(Error::FileTooLarge);
+        }
+        if size > self.by_route() {
             return Err(Error::TransferTooLarge);
         }
         if self.through_relay && self.quota == RelayQuota::Ask && size > RELAY_CONFIRMATION {
@@ -790,7 +802,15 @@ mod tests {
 
     #[test]
     fn large_files_follow_the_way_they_go() {
-        let rule = |through_relay, quota| Rule { through_relay, quota };
+        let rule = |through_relay, quota| Rule {
+            through_relay,
+            quota,
+            host_limit: None,
+        };
+        let old = |rule| Rule {
+            host_limit: Some(crate::FILE_LIMIT),
+            ..rule
+        };
         let mib = 1 << 20;
         for (rule, size, expected) in [
             (rule(false, RelayQuota::Ask), 200 * mib, Ok(())),
@@ -800,6 +820,11 @@ mod tests {
             (rule(true, RelayQuota::Confirmed), 50 * mib, Ok(())),
             (rule(true, RelayQuota::Confirmed), 50 * mib + 1, Err(Error::TransferTooLarge)),
             (rule(true, RelayQuota::Ask), 50 * mib + 1, Err(Error::TransferTooLarge)),
+            (old(rule(false, RelayQuota::Ask)), 25 * mib, Ok(())),
+            (old(rule(false, RelayQuota::Ask)), 25 * mib + 1, Err(Error::FileTooLarge)),
+            (old(rule(false, RelayQuota::Ask)), 200 * mib + 1, Err(Error::FileTooLarge)),
+            (old(rule(true, RelayQuota::Ask)), 25 * mib, Err(Error::RelayQuotaUnconfirmed)),
+            (old(rule(true, RelayQuota::Ask)), 25 * mib + 1, Err(Error::FileTooLarge)),
         ] {
             assert_eq!(rule.check(size), expected, "{rule:?} {size}");
         }

@@ -21,7 +21,7 @@ purrdr.ios 要讓使用者在手機上像 SSH/SFTP 一樣管理主機檔案(瀏�
 - **寫入類標 `x-write`**:delete、rename、mkdir、move、copy、text.write(`dry_run` 也算);唯讀裝置只能 roots、list、download、text.read。
 - **稽核**:`audit.log` 新增 `files_action`(裝置、動作、路徑與目的路徑、結果、時間,不記內容,批次每項一筆)與 `file_roots`(主機上增減根目錄,沒有裝置)。沿用既有輪替與格式。
 - **功能旗標**:`welcome.features` 的 `file_management` 在 `files.*` 全部可用後(#303)宣告,主機服務一律宣告;不提高全域最低版本。沒有旗標的主機服務(舊版)不認得 `files.*`,app 自行降級。沒有任何情境會讓已宣告旗標的主機服務關掉整個 files 功能(開關在 app 端),所以 `files_unsupported` 保留在協定的錯誤碼列舉(只增不改),但主機服務目前不會回它。舊版 app(`hello.app_version` 比 0.56.0 舊或沒帶)的 `files_*` 錯誤碼照既有規則降成 `internal_error`。SSH 橋接、HTTPS(WSS)與中繼三種連線都走同一條連線處理(`connection::serve`),行為一致。
-- **主機端單檔硬上限**(1 GiB)只為避免被當成無限讀取工具;app 的額度規則(直連 200 MiB、中繼 10／50 MiB)由 app 判斷。單一訊息受中繼 64 MiB 上限,下載以 1 MiB 分塊。
+- **主機端單檔硬上限**(1 GiB)只為避免被當成無限讀取工具;app 的額度規則(直連 200 MiB、中繼 10／50 MiB)由 app 判斷。單一訊息受中繼 64 MiB 上限,下載以 1 MiB 分塊。上傳(`folder.upload.*`)的硬上限是 200 MiB(`large_folder_upload` 旗標,#574):原本的 25 MiB 沿用自對話附件,不是刻意的限制;主機邊收邊寫進磁碟,所以放寬不增加記憶體。沒有旗標的舊主機仍是 25 MiB,經中繼的 50 MiB 由 app 判斷。對話附件(`file.upload.*`)仍是 25 MiB。
 
 ## 同名的處理(raychiutw/purrdr.host#551)
 
