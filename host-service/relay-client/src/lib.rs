@@ -160,6 +160,7 @@ pub mod test_support {
     pub use crate::cloudflare::{Web, WebAnswer, WebBody, WebFailure, WebRequest};
     pub use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Place, Wire};
     pub use crate::deadline::Deadline;
+    pub use crate::host_setup::{HostTask, TaskOutput};
     pub use crate::https::{HttpsAnswer, HttpsFailure, HttpsRequest};
     pub use crate::ssh::{SshPlace, SshReach};
     pub use crate::tailscale_sign_in::Caller;
