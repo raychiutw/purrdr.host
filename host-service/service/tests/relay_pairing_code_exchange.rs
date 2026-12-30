@@ -148,7 +148,7 @@ async fn the_host_terminal_approves_the_first_device_with_the_code_the_client_sh
 
     let mut pairing = env.pair(&link);
     let code = waiting(&mut pairing).await;
-    screen.wait_for("verification code");
+    screen.wait_for("wants to pair");
     screen.type_line(&code);
 
     assert!(matches!(next(&mut pairing).await, Ok(Stage::Approved(_))));

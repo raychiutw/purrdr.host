@@ -5,7 +5,7 @@
 use crate::support;
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::fake_relay::{FakeConnection, FakeRelay};
 use support::relay_app::{App, SUITE, pairing_app_key_of_link};
-use support::{FakeHerdr, TestHostService, recorded, start_service_with_relay};
+use support::{FakeHerdr, HANG_LIMIT, TestHostService, recorded, start_service_with_relay};
 use tempfile::TempDir;
 
 use crate::relay_pairing_flow::Approver;
@@ -29,7 +29,6 @@ use crate::relay_pairing_flow::Approver;
 const HOST_SECRET: [u8; 32] = [0x42; 32];
 const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34";
 const DEVICE_TOKEN_LENGTH: usize = "purrdr_dt_".len() + 64;
-const PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct Env {
     pub service: TestHostService,
@@ -117,7 +116,7 @@ async fn start_host(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay) -
 }
 
 pub async fn within<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(PATIENCE, future).await.expect("等太久")
+    tokio::time::timeout(HANG_LIMIT, future).await.expect("等太久")
 }
 
 pub async fn next(pairing: &mut purrdr_relay_client::Pairing) -> Result<Stage, Error> {

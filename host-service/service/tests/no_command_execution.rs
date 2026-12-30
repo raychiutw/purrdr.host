@@ -399,7 +399,9 @@ fn herdr_setup_only_runs_the_official_installer_and_the_herdr_server() {
 
     let schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/host-service.schema.json")).unwrap()).unwrap();
-    let update = std::fs::read_to_string(source_directory().join("herdr_update.rs")).unwrap();
+    let update = std::fs::read_to_string(source_directory().join("herdr_update.rs"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let update = update.split("#[cfg(test)]\nmod tests").next().unwrap();
     assert_eq!(update.matches("Command::new(").count(), 1);
     assert_eq!(update.matches(".arg(").count(), 1);

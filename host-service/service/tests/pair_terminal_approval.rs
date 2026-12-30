@@ -167,7 +167,7 @@ fn the_first_device_is_approved_by_typing_the_verification_code_in_the_terminal(
     let issued = redeem_over_relay(&store, &screen.pairing_code()).expect("正在執行的 `purrdr pair` 發的碼,沒有已核准裝置也能經中繼配對");
     assert_eq!(issued.device.approval, Approval::Pending, "中繼永遠不自動核准");
     let verification_code = issued.device.verification_code.clone().unwrap();
-    screen.wait_for("verification code");
+    screen.wait_for("wants to pair");
     screen.type_line(&verification_code);
     screen.wait_for("Approved");
 
@@ -215,7 +215,7 @@ fn closing_pair_cancels_its_pending_device_and_voids_its_codes() {
     let screen = Screen::start("pair --wait --address https://studio.example-tailnet.ts.net", state.path());
     let pending_code = screen.pairing_code();
     let pending = redeem_over_relay(&store, &pending_code).unwrap();
-    screen.wait_for("verification code");
+    screen.wait_for("wants to pair");
     let unused = store.create_pairing_code(false, SystemTime::now()).unwrap();
 
     let (result, _) = screen.close();
