@@ -120,7 +120,7 @@ const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
 const FEATURE_PANE_PRESENCE: &str = "pane_presence";
 const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
 const FEATURE_SLASH_LIST_AGENTS: &str = "slash_list_agents";
-/// slash.list 的 pane_id 也接受其他對話來源的對話。
+/// slash.list 的 pane_id 也接受其他 Agent 來源的對話。
 const FEATURE_SLASH_LIST_SOURCES: &str = "slash_list_sources";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
@@ -771,7 +771,7 @@ impl Dispatcher {
                 let pane_turn = self.enqueue(pane_turn);
                 let shared = self.shared.clone();
                 let device = device.clone();
-                let work = async move {
+                self.tasks.spawn(async move {
                     let mut pane_turn = pane_turn;
                     if let Some(turn) = pane_turn.as_mut() {
                         turn.wait().await;
@@ -781,20 +781,22 @@ impl Dispatcher {
                     } else {
                         None
                     };
-                    let without_herdr = MessageTraits::of(&message).without_herdr;
-                    if let Some(reply) = shared.reply(message, &device).await {
-                        without_herdr.check_reply(&reply);
-                        shared.send(reply).await;
+                    let work = async move {
+                        let without_herdr = MessageTraits::of(&message).without_herdr;
+                        if let Some(reply) = shared.reply(message, &device).await {
+                            without_herdr.check_reply(&reply);
+                            shared.send(reply).await;
+                        }
+                        drop(heavy_read);
+                        drop(pane_turn);
+                        drop(permit);
+                    };
+                    if runs_to_the_end {
+                        tokio::spawn(work);
+                    } else {
+                        work.await;
                     }
-                    drop(heavy_read);
-                    drop(pane_turn);
-                    drop(permit);
-                };
-                if runs_to_the_end {
-                    tokio::spawn(work);
-                } else {
-                    self.tasks.spawn(work);
-                }
+                });
             }
         }
     }

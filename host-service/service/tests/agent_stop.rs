@@ -471,6 +471,32 @@ async fn the_list_is_closed_again_even_when_the_app_is_gone() {
     assert_eq!(fixture.sent_keys().last(), Some(&json!(["esc"])));
 }
 
+/// 前一個還在做、後一個還在排隊時 app 離開:前一個做完,後一個不執行。
+#[tokio::test]
+async fn one_that_is_still_queued_when_the_app_leaves_is_not_stopped() {
+    let fixture = Fixture::start("working", "claude", &STOPS_THE_REVIEWER).await;
+    fixture.launch_agents();
+    let mut client = TestClient::connect(&fixture.service).await;
+    client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+    client.send(request_one(REVIEWER)).await;
+    let sent = async |count: usize| {
+        while fixture.sent_keys().len() < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(HANG_LIMIT, sent(1)).await.expect("沒有打開清單");
+    client.send(request_one(REVIEWER)).await;
+    client.request(json!({"type": "agents.list", "request_id": "l1"})).await;
+    drop(client);
+    timeout(HANG_LIMIT, sent(6)).await.expect("斷線後清單還開著");
+
+    let after = json!({"type": "pane.send_keys", "request_id": "k1", "pane_id": "w1:p1", "keys": ["up"]});
+    timeout(HANG_LIMIT, fixture.send(after)).await.expect("後一個還佔著這個 Pane");
+
+    assert_eq!(fixture.sent_keys().len(), 7);
+    assert_eq!(fixture.sent_keys().last(), Some(&json!(["up"])));
+}
+
 #[tokio::test]
 async fn not_being_able_to_read_the_transcript_is_not_an_empty_list() {
     let fixture = Fixture::start("working", "claude", &["one-waiting"]).await;
