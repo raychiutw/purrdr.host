@@ -1,0 +1,40 @@
+
+  >_ OpenAI Codex (v0.173.0)
+     ~/Projects/demo
+  permissions: YOLO mode
+
+■ Conversation interrupted - use /feedback if something went wrong
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  1 background terminal running · /ps to view · /stop to close
+
+
+› [2mViewing sub-agent — direct input is disabled[0m
+
+  GPT-6-Luna medium fast · ~/Projects/demo · `/root/alpha`
+  ← for agents · ? for shortcuts

@@ -8,7 +8,10 @@ use crate::support;
 
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
-use support::{FakeHerdr, HANG_LIMIT, TestClient, TestHostService, recorded, start_service_with_transcripts};
+use support::{
+    CODEX_ALPHA, CODEX_BETA, FakeHerdr, HANG_LIMIT, TestClient, TestHostService, append_line, codex_rollout, launch_codex_agents, recorded,
+    start_service_with_transcripts,
+};
 use tempfile::TempDir;
 use tokio::time::timeout;
 
@@ -259,7 +262,7 @@ async fn one_that_is_gone_or_cannot_be_told_apart_is_not_looked_for() {
 
 #[tokio::test]
 async fn an_agent_whose_background_agents_cannot_be_stopped_one_by_one_says_so() {
-    let fixture = Fixture::start("working", "codex", &["one-waiting"]).await;
+    let fixture = Fixture::start("working", "grok", &["one-waiting"]).await;
 
     let listed = fixture.send(json!({"type": "agent.background", "request_id": "b1", "pane_id": "w1:p1"})).await;
 
@@ -269,6 +272,126 @@ async fn an_agent_whose_background_agents_cannot_be_stopped_one_by_one_says_so()
     );
     assert_eq!(fixture.send(request_one("a1")).await["outcome"], "unsupported");
     assert_eq!(fixture.sent_keys(), Vec::<Value>::new());
+}
+
+impl Fixture {
+    async fn background(&self) -> Value {
+        self.send(json!({"type": "agent.background", "request_id": "b1", "pane_id": "w1:p1"})).await
+    }
+
+    /// 主機按下 `key` 之後,Agent 寫下 `record`。
+    async fn when_pressed(&self, key: &str, record: impl FnOnce()) {
+        let until_pressed = async {
+            while !self.sent_keys().contains(&json!([key])) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(HANG_LIMIT, until_pressed).await.expect("沒有按下停止");
+        record();
+    }
+}
+
+/// 主回合結束後 herdr 說閒著,背景 Agent 還在跑。
+#[tokio::test]
+async fn one_codex_agent_is_stopped_and_what_it_left_running_is_told() {
+    let screens = [
+        "codex-waiting",
+        "codex-typed",
+        "codex-menu",
+        "codex-menu-on-target",
+        "codex-agent",
+        "codex-agent-stopped",
+        "codex-agent-typed",
+        "codex-menu-after",
+        "codex-menu-on-main",
+        "codex-back",
+    ];
+    let fixture = Fixture::start("idle", "codex", &screens).await;
+    launch_codex_agents(fixture.home.path(), SESSION, "0.173.0");
+
+    let listed = fixture.background().await;
+
+    assert_eq!(
+        listed,
+        json!({"type": "agent.background.result", "request_id": "b1", "can_stop_one": true,
+               "agents": [{"agent_id": CODEX_ALPHA, "name": "alpha"}, {"agent_id": CODEX_BETA, "name": "beta"}]})
+    );
+    assert_eq!(fixture.sent_keys(), Vec::<Value>::new(), "列出來不碰終端機");
+
+    let aborted = json!({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}});
+    let ends = fixture.when_pressed("esc", || append_line(&codex_rollout(fixture.home.path(), CODEX_ALPHA), &aborted));
+    let (reply, ()) = tokio::join!(fixture.send(request_one(CODEX_ALPHA)), ends);
+
+    assert_eq!(
+        reply,
+        json!({"type": "agent.stop.result", "request_id": "s1", "target": "agent", "outcome": "stopped",
+               "background_agents": 1, "background_shells": 1, "leaves_shells": true})
+    );
+    assert_eq!(fixture.sent_keys().iter().filter(|keys| **keys == json!(["esc"])).count(), 1);
+    assert_eq!(fixture.send(request_one(CODEX_ALPHA)).await["outcome"], "gone");
+}
+
+#[tokio::test]
+async fn a_codex_too_old_to_have_been_tried_is_left_alone() {
+    let fixture = Fixture::start("working", "codex", &["codex-waiting"]).await;
+    launch_codex_agents(fixture.home.path(), SESSION, "0.172.0");
+
+    let listed = fixture.background().await;
+
+    assert_eq!((&listed["can_stop_one"], &listed["agents"]), (&json!(false), &json!([])));
+    assert_eq!(fixture.send(request_one(CODEX_ALPHA)).await["outcome"], "unsupported");
+    assert_eq!(fixture.sent_keys(), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn no_key_is_pressed_while_an_answer_is_awaited() {
+    let fixture = Fixture::start("blocked", "codex", &["codex-waiting"]).await;
+    launch_codex_agents(fixture.home.path(), SESSION, "0.173.0");
+
+    assert_eq!(fixture.send(request_one(CODEX_ALPHA)).await["outcome"], "blocked");
+    assert_eq!(fixture.sent_keys(), Vec::<Value>::new());
+}
+
+const AGY_ALPHA: &str = "96060134-dbfb-4c7a-a29f-7d9a708c1d94";
+
+#[tokio::test]
+async fn one_antigravity_agent_is_stopped_and_the_others_go_on() {
+    let screens = ["agy-waiting", "agy-on-first", "agy-on-target", "agy-detail", "agy-stopped"];
+    let fixture = Fixture::start("idle", "agy", &screens).await;
+    let brain = fixture.home.path().join(".gemini/antigravity-cli/brain");
+    let write = |conversation: &str, file: &str, object: Value| {
+        let path = brain.join(conversation).join(".system_generated").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, object.to_string()).unwrap();
+    };
+    for (step, (id, name)) in [(AGY_ALPHA, "alpha nap"), ("b1", "beta nap"), ("c1", "gamma nap")].into_iter().enumerate() {
+        let about = json!({"typeName": "self", "role": name});
+        write(
+            SESSION,
+            &format!("subagents/{id}.json"),
+            json!({"conversationId": id, "subagentDescriptor": about, "spawnStepIndex": step}),
+        );
+        let asked = json!({"sender": SESSION, "timestamp": "2026-12-29T23:19:36.5Z", "content": "Check it"});
+        write(id, "messages/m1.json", asked);
+    }
+
+    let listed = fixture.background().await;
+
+    assert_eq!(
+        listed,
+        json!({"type": "agent.background.result", "request_id": "b1", "can_stop_one": true,
+               "agents": [{"agent_id": AGY_ALPHA, "name": "alpha nap", "kind": "self"}, {"agent_id": "b1", "name": "beta nap", "kind": "self"}]}),
+        "畫面上沒有的是關掉之前留下的"
+    );
+    assert_eq!(fixture.sent_keys(), Vec::<Value>::new(), "列出來不碰終端機");
+
+    let told = json!({"sender": "system", "timestamp": "2026-12-29T23:19:58.6Z", "sourceMetadata": {"conversationId": AGY_ALPHA},
+        "content": format!("Subagent \"{AGY_ALPHA}\" has been explicitly canceled by the user")});
+    let ends = fixture.when_pressed("shift+k", || write(SESSION, "messages/m2.json", told));
+    let (reply, ()) = tokio::join!(fixture.send(request_one(AGY_ALPHA)), ends);
+
+    assert_eq!((&reply["outcome"], reply.get("background_shells")), (&json!("stopped"), None), "{reply}");
+    assert_eq!(fixture.sent_keys(), [json!(["down"]), json!(["down"]), json!(["enter"]), json!(["shift+k"])]);
 }
 
 #[tokio::test]

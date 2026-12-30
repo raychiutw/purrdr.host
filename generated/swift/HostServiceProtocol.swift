@@ -4507,15 +4507,21 @@ extension HostServiceProtocol {
         public var outcome: AgentStopOutcome
         /// 還在跑的背景子代理數。
         public var backgroundAgents: Int?
-        /// 還在跑的背景指令數;主機停不掉它們,大於 0 時 app 不得顯示「全部已停止」。
+        /// 還在跑的背景指令數;主機停不掉它們,大於 0 時 app 不得顯示「全部已停止」。leaves_shells 是 true 時(#579)是停掉的那一個留下、還在跑的個數;沒有這欄是不知道。
         public var backgroundShells: Int?
+        /// 停掉的那一個開的背景指令不會跟著停(只有 target agent,目前是 Codex);沒有就是 false。
+        public var leavesShells: Bool?
+        /// 主機切到它的對話去停它,之後沒能確認切回原本的對話(只有 target agent,目前是 Codex)。之後送的訊息可能進不去,要請使用者到終端機以 /subagents 切回;沒有就是 false。
+        public var isLeftOnAgent: Bool?
 
-        public init(requestId: String, target: AgentStopTarget, outcome: AgentStopOutcome, backgroundAgents: Int? = nil, backgroundShells: Int? = nil) {
+        public init(requestId: String, target: AgentStopTarget, outcome: AgentStopOutcome, backgroundAgents: Int? = nil, backgroundShells: Int? = nil, leavesShells: Bool? = nil, isLeftOnAgent: Bool? = nil) {
             self.requestId = requestId
             self.target = target
             self.outcome = outcome
             self.backgroundAgents = backgroundAgents
             self.backgroundShells = backgroundShells
+            self.leavesShells = leavesShells
+            self.isLeftOnAgent = isLeftOnAgent
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4524,6 +4530,8 @@ extension HostServiceProtocol {
             case outcome
             case backgroundAgents = "background_agents"
             case backgroundShells = "background_shells"
+            case leavesShells = "leaves_shells"
+            case isLeftOnAgent = "is_left_on_agent"
         }
     }
 }
@@ -4566,7 +4574,7 @@ extension HostServiceProtocol {
     /// agent.background 的結果。
     public struct AgentBackgroundResult: Codable, Sendable, Equatable {
         public var requestId: String
-        /// 主機能不能只停這段對話的一個背景子代理;目前只有 Claude Code。false 時 agents 是空的,不代表沒有背景子代理。
+        /// 主機能不能只停這段對話的一個背景子代理:Claude Code、Codex(0.173.0 起)與 Antigravity(#579)。false 時 agents 是空的,不代表沒有背景子代理。
         public var canStopOne: Bool
         /// 還在跑的背景子代理,依啟動順序。
         public var agents: [BackgroundAgent]
@@ -4610,7 +4618,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// agent.stop 的結果。stopped = 要停的對象已確認停下;background_only = target turn 時主回合沒有在跑、只剩背景子代理,沒送任何鍵;nothing_running = 沒有可停的東西,沒送任何鍵;blocked = Agent 在等回覆,沒送任何鍵;not_stopped = 送了鍵但沒確認停下;unreadable = 畫面判不出來,沒送任何鍵(app 可退回自己送 Esc);unsupported = 這個 Agent 不由主機停,沒送任何鍵(app 照舊送 Esc)。accepted = 其他 Agent 來源收下了停止要求,還沒確認停下(#447);其他來源的對話只會回 stopped、accepted、not_stopped。target agent 時(#549):stopped = 指定的那一個停了;gone = 它已經不在執行,沒有停任何東西;ambiguous = 分不出是哪一個,沒有停任何東西;input_not_empty = 終端機的輸入框裡有還沒送出的字,沒有停任何東西(剛好同時打字時,主機打的 /tasks 可能留在後面);unreadable = 沒有找到它或認不出畫面,沒有停任何東西,app 不可改送 Esc(會中斷主回合);not_stopped = 要求停止了,但對話紀錄還沒說它停下。app 遇到未知的值當 not_stopped。
+    /// agent.stop 的結果。stopped = 要停的對象已確認停下;background_only = target turn 時主回合沒有在跑、只剩背景子代理,沒送任何鍵;nothing_running = 沒有可停的東西,沒送任何鍵;blocked = Agent 在等回覆,沒送任何鍵;not_stopped = 送了鍵但沒確認停下;unreadable = 畫面判不出來,沒送任何鍵(app 可退回自己送 Esc);unsupported = 這個 Agent 不由主機停,沒送任何鍵(app 照舊送 Esc;target agent 時不可以)。accepted = 其他 Agent 來源收下了停止要求,還沒確認停下(#447);其他來源的對話只會回 stopped、accepted、not_stopped。target agent 時(#549):stopped = 指定的那一個停了;gone = 它已經不在執行,沒有停任何東西;ambiguous = 分不出是哪一個,沒有停任何東西;input_not_empty = 終端機的輸入框裡有還沒送出的字,沒有停任何東西(剛好同時打字時,主機打的 /tasks 或 /subagents 可能留在後面);unsupported 也包含 Codex 版本太舊與認不得 Codex、Antigravity 的畫面(#579);unreadable = 沒有找到它或認不出畫面,沒有停任何東西,app 不可改送 Esc(會中斷主回合);not_stopped = 要求停止了,但對話紀錄還沒說它停下。app 遇到未知的值當 not_stopped。
     public enum AgentStopOutcome: String, Codable, Sendable, CaseIterable {
         case stopped
         case backgroundOnly = "background_only"

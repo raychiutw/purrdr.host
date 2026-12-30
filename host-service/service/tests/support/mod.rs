@@ -45,7 +45,7 @@ use purrdr_host_service::protocol::TEMPORARY_FILE_LOCATIONS;
 use purrdr_host_service::remote_management::ServiceManagement;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_host_service::{Heartbeat, HostServiceConfig, RunningHostService};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -1769,4 +1769,41 @@ pub async fn settle() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
+}
+
+/// `protocol/agent-stop-screens/codex-menu` 上的兩個子 Agent。
+pub const CODEX_ALPHA: &str = "01a2c420-529e-75c3-ae0b-e80764ab3db1";
+pub const CODEX_BETA: &str = "01a2c420-52f2-72d2-a0dc-7356cfdff577";
+
+/// Codex 的一段對話 `main`,啟動過兩個還在跑的子 Agent。
+pub fn launch_codex_agents(home: &Path, main: &str, version: &str) {
+    let activity = |id: &str, path: &str| {
+        let item = json!({"type": "SubAgentActivity", "kind": "started", "agent_thread_id": id, "agent_path": path});
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": item}})
+    };
+    let started = json!({"type": "event_msg", "payload": {"type": "task_started"}});
+    let write = |id: &str, events: &[Value]| {
+        std::fs::create_dir_all(codex_rollout(home, id).parent().unwrap()).unwrap();
+        std::fs::write(codex_rollout(home, id), "").unwrap();
+        append_line(
+            &codex_rollout(home, id),
+            &json!({"type": "session_meta", "payload": {"id": id, "cli_version": version}}),
+        );
+        for event in events {
+            append_line(&codex_rollout(home, id), event);
+        }
+    };
+    write(main, &[activity(CODEX_ALPHA, "/root/alpha"), activity(CODEX_BETA, "/root/beta")]);
+    write(CODEX_ALPHA, std::slice::from_ref(&started));
+    write(CODEX_BETA, &[started]);
+}
+
+pub fn codex_rollout(home: &Path, id: &str) -> PathBuf {
+    home.join(format!(".codex/sessions/2026/12/30/rollout-2026-12-30T07-26-00-{id}.jsonl"))
+}
+
+pub fn append_line(path: &Path, record: &Value) {
+    use std::io::Write;
+    let mut file = std::fs::File::options().append(true).open(path).unwrap();
+    writeln!(file, "{record}").unwrap();
 }

@@ -18,9 +18,11 @@ use crate::agent_controls_switch::LivePane;
 use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
 use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Outcome};
-use crate::agent_stop_one;
+use crate::agent_stop_one::{self, Seen};
+use crate::antigravity_subagents;
 use crate::background_agents::{self, Fate, Running};
 use crate::claude_composer;
+use crate::codex_subagents;
 use crate::connection::{error, guard_error, herdr_error, telling_reach};
 use crate::herdr_client::{HerdrFailure, Reach};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
@@ -50,6 +52,10 @@ pub(crate) struct Report {
     pub outcome: AgentStopOutcome,
     pub background_agents: Option<i64>,
     pub background_shells: Option<i64>,
+    /// 停掉的那一個開的指令不會跟著停;`background_shells` 是它留下的。
+    pub leaves_shells: bool,
+    /// 畫面還停在停掉的那一個的對話。
+    pub is_left_on_agent: bool,
 }
 
 impl Report {
@@ -58,6 +64,8 @@ impl Report {
             outcome,
             background_agents: None,
             background_shells: None,
+            leaves_shells: false,
+            is_left_on_agent: false,
         }
     }
 
@@ -66,6 +74,7 @@ impl Report {
             outcome,
             background_agents: Some(activity.agents),
             background_shells: Some(activity.shells),
+            ..Report::without_counts(outcome)
         }
     }
 }
@@ -251,14 +260,15 @@ pub(crate) async fn stop_in_pane(state: &HerdrState, pane_id: &str, target: Agen
     };
     let mut pane = LivePane::new(state.client(), pane_id);
     let report = stop(&mut pane, agent, subject.status, target).await;
-    subject.finish(&mut pane, report.outcome)?;
+    let is_unread = matches!(report.outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable);
+    subject.finish(&mut pane, is_unread)?;
     Ok(report)
 }
 
 /// 只停 `agent_id` 那一個背景子代理。識別碼只在這段對話的紀錄裡找,找不到就是不在了。
 async fn stop_one_in_pane(state: &HerdrState, environment: &TranscriptEnvironment, pane_id: &str, agent_id: String) -> Result<Report, StopFailure> {
     let subject = subject(state, pane_id).await?;
-    if !subject.can_stop() {
+    if !subject.can_stop_one(environment).await {
         return Ok(Report::without_counts(AgentStopOutcome::Unsupported));
     }
     if subject.status == AgentStatus::Blocked {
@@ -274,12 +284,30 @@ async fn stop_one_in_pane(state: &HerdrState, environment: &TranscriptEnvironmen
         return Ok(Report::without_counts(AgentStopOutcome::Ambiguous));
     };
     let mut pane = LivePane::new(state.client(), pane_id);
-    let seen = agent_stop_one::stop_one(&mut pane, &target).await;
-    let outcome = subject.confirmed(environment, &agent_id, seen, &mut pane).await;
-    subject.finish(&mut pane, outcome)?;
-    Ok(match read(&mut pane).await {
-        Some(seen) => Report::with(outcome, seen),
-        None => Report::without_counts(outcome),
+    let seen = match subject.kind {
+        Some(AgentKind::Codex) => codex_subagents::stop_one(&mut pane, &agent).await,
+        Some(AgentKind::Antigravity) => Seen::without_commands(antigravity_subagents::stop_one(&mut pane, &agent).await),
+        _ => Seen::without_commands(agent_stop_one::stop_one(&mut pane, &target).await),
+    };
+    let outcome = subject.confirmed(environment, &agent_id, seen.outcome, &mut pane).await;
+    let is_unread = matches!(
+        outcome,
+        AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable | AgentStopOutcome::Unsupported
+    );
+    subject.finish(&mut pane, is_unread || seen.is_left_on_agent)?;
+    if subject.kind == Some(AgentKind::Claude) {
+        return Ok(match read(&mut pane).await {
+            Some(seen) => Report::with(outcome, seen),
+            None => Report::without_counts(outcome),
+        });
+    }
+    let left = subject.running(environment).await.ok();
+    Ok(Report {
+        outcome,
+        background_agents: left.and_then(|left| i64::try_from(left.len()).ok()),
+        background_shells: seen.commands,
+        leaves_shells: subject.kind == Some(AgentKind::Codex) && outcome == AgentStopOutcome::Stopped,
+        is_left_on_agent: seen.is_left_on_agent,
     })
 }
 
@@ -292,22 +320,48 @@ struct Subject {
 }
 
 impl Subject {
-    fn can_stop(&self) -> bool {
-        self.kind.is_some_and(|kind| kind.screen_read().stop)
+    /// Codex 舊版的介面沒有實測過。沒有紀錄時還沒啟動過任何一個,版本不影響結果。
+    async fn can_stop_one(&self, environment: &TranscriptEnvironment) -> bool {
+        match self.kind {
+            Some(kind) if !kind.screen_read().stop_one => false,
+            Some(AgentKind::Claude) => true,
+            Some(AgentKind::Codex) if self.session.is_some() => {
+                let is_supported = self.read(environment, |_, transcript| Ok(codex_subagents::is_supported(transcript))).await;
+                is_supported.unwrap_or(true)
+            }
+            Some(_) => self.session.is_some(),
+            None => false,
+        }
     }
 
     /// 還在跑的背景子代理。
     async fn running(&self, environment: &TranscriptEnvironment) -> Result<Vec<Running>, TranscriptFailure> {
-        self.read(environment, background_agents::running).await
+        let kind = self.kind;
+        self.read(environment, move |environment, transcript| match kind {
+            Some(AgentKind::Codex) => codex_subagents::running(environment, transcript),
+            Some(AgentKind::Antigravity) => antigravity_subagents::running(transcript),
+            _ => background_agents::running(transcript),
+        })
+        .await
+    }
+
+    async fn fate(&self, environment: &TranscriptEnvironment, id: &str) -> Result<Option<Fate>, TranscriptFailure> {
+        let (kind, id) = (self.kind, id.to_owned());
+        self.read(environment, move |environment, transcript| match kind {
+            Some(AgentKind::Codex) => codex_subagents::fate(environment, &id),
+            Some(AgentKind::Antigravity) => antigravity_subagents::fate(transcript, &id),
+            _ => background_agents::fate(transcript, &id),
+        })
+        .await
     }
 
     async fn read<T: Send + 'static>(
         &self,
         environment: &TranscriptEnvironment,
-        read: impl FnOnce(&Path) -> Result<T, TranscriptFailure> + Send + 'static,
+        read: impl FnOnce(&TranscriptEnvironment, &Path) -> Result<T, TranscriptFailure> + Send + 'static,
     ) -> Result<T, TranscriptFailure> {
         let (environment, session) = (environment.clone(), self.session.clone().ok_or(TranscriptFailure::Absent)?);
-        blocking(move || read(&transcript::locate(&environment, &session)?)).await
+        blocking(move || read(&environment, &transcript::locate(&environment, &session)?)).await
     }
 
     /// 畫面只看得到它不見了;停掉還是自己結束、是不是還在跑,以對話紀錄為準。
@@ -316,20 +370,20 @@ impl Subject {
             return seen;
         }
         for _ in 0..WAIT_ATTEMPTS {
-            let id = agent_id.to_owned();
-            match self.read(environment, move |transcript| background_agents::fate(transcript, &id)).await {
+            match self.fate(environment, agent_id).await {
                 Ok(Some(Fate::Killed)) if seen != AgentStopOutcome::Gone => return AgentStopOutcome::Stopped,
                 Ok(Some(Fate::Killed | Fate::Ended)) => return AgentStopOutcome::Gone,
                 _ => pane.pause().await,
             }
         }
         match seen {
+            AgentStopOutcome::Gone if self.kind == Some(AgentKind::Codex) => AgentStopOutcome::Gone,
             AgentStopOutcome::Gone => AgentStopOutcome::Unreadable,
             _ => AgentStopOutcome::NotStopped,
         }
     }
 
-    fn finish(&self, pane: &mut LivePane, outcome: AgentStopOutcome) -> Result<(), StopFailure> {
+    fn finish(&self, pane: &mut LivePane, is_unread: bool) -> Result<(), StopFailure> {
         if let Some((method, failure)) = pane.failure.take() {
             return Err(StopFailure::Herdr {
                 method,
@@ -337,7 +391,7 @@ impl Subject {
                 reach: pane.reach,
             });
         }
-        if matches!(outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable) {
+        if is_unread {
             note_unknown(Interpretation::AgentStop { agent: self.name }, None);
         }
         Ok(())
@@ -373,18 +427,20 @@ pub(crate) async fn list(state: &HerdrState, environment: &TranscriptEnvironment
         Ok(subject) => subject,
         Err(failure) => return failed(request.request_id, failure),
     };
+    let is_claude = subject.kind == Some(AgentKind::Claude);
     let is_idle = matches!(subject.status, AgentStatus::Idle | AgentStatus::Done);
-    let mut running = match subject.can_stop() {
+    let can_stop_one = subject.can_stop_one(environment).await;
+    let mut running = match can_stop_one {
         true if subject.session.is_none() && !is_idle => return failure_message(request.request_id, TranscriptFailure::Unreadable),
         true => match subject.running(environment).await {
             Ok(running) => running,
-            Err(_) if is_idle => Vec::new(),
+            Err(_) if is_claude && is_idle => Vec::new(),
             Err(TranscriptFailure::Absent) => Vec::new(),
             Err(failure) => return failure_message(request.request_id, failure),
         },
         false => Vec::new(),
     };
-    if is_idle {
+    if is_claude && is_idle {
         running.retain(|agent| agent.is_waiting);
         if !running.is_empty() {
             let screen = LivePane::new(state.client(), &request.pane_id).screen().await.unwrap_or_default();
@@ -395,9 +451,15 @@ pub(crate) async fn list(state: &HerdrState, environment: &TranscriptEnvironment
             });
         }
     }
+    if subject.kind == Some(AgentKind::Antigravity)
+        && !running.is_empty()
+        && let Some(screen) = LivePane::new(state.client(), &request.pane_id).screen().await
+    {
+        antigravity_subagents::keep_shown(&screen, &mut running);
+    }
     ServerMessage::AgentBackgroundResult(AgentBackgroundResult {
         request_id: request.request_id,
-        can_stop_one: subject.can_stop(),
+        can_stop_one,
         agents: running
             .into_iter()
             .map(|agent| BackgroundAgent {
@@ -433,6 +495,8 @@ pub(crate) async fn handle(state: &HerdrState, environment: &TranscriptEnvironme
         outcome: report.outcome,
         background_agents: report.background_agents,
         background_shells: report.background_shells,
+        leaves_shells: report.leaves_shells.then_some(true),
+        is_left_on_agent: report.is_left_on_agent.then_some(true),
     })
 }
 

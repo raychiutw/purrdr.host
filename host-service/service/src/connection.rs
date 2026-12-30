@@ -2388,6 +2388,8 @@ impl SharedHandlers {
                 },
                 background_agents: None,
                 background_shells: None,
+                leaves_shells: None,
+                is_left_on_agent: None,
             }),
             Err(failure) => act_error(Some(request.request_id), failure),
         }

@@ -1,0 +1,40 @@
+  ● running · Gemini 4 Neon (High) · 17s · 4 steps
+  ID: 6012ca5f-7fcf-4ff9-9708-31c59eec24dd
+  ────────────────────────────────────────────────────────────
+
+  Prompt
+  Check it and report back.
+  ────────────────────────────────────────────────────────────
+
+  Tools
+    Bash
+  ────────────────────────────────────────────────────────────
+
+  Trajectory — self: beta nap (4 steps)
+
+  ● Bash(sleep 600) (ctrl+o to expand)
+    Waiting for the command to finish.
+
+
+
+
+
+      ▄▀▀▄        Antigravity CLI 1.6.5
+     ▀▀▀▀▀▀       Gemini API key
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
+   ▄▀▀    ▀▀▄     ~/Projects/demo
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Look into the parts.
+
+● Spawned 3 subagents (ctrl+o to expand)
+
+  OK
+
+  OK
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                 Gemini 4 Neon · high

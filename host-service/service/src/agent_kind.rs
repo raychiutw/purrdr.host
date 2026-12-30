@@ -47,6 +47,8 @@ pub struct ScreenReadProfile {
     pub status_bar: bool,
     /// 主機能由畫面判斷主回合與背景子代理並停止(Claude Code,raychiutw/purrdr.host#429,`agent.stop`)。
     pub stop: bool,
+    /// 主機能列出背景子代理並只停其中一個(`agent.background`、`agent.stop` 的 target `agent`;#549、#579)。
+    pub stop_one: bool,
     pub composer: bool,
     pub preview: PreviewRules,
 }
@@ -71,6 +73,7 @@ impl ScreenReadProfile {
         agents_pane: false,
         status_bar: false,
         stop: false,
+        stop_one: false,
         composer: false,
         preview: PreviewRules {
             tool_turn_prefixes: &[],
@@ -89,6 +92,7 @@ impl AgentKind {
                 agents_pane: true,
                 status_bar: true,
                 stop: true,
+                stop_one: true,
                 composer: true,
                 ..ScreenReadProfile::GENERIC
             },
@@ -97,6 +101,7 @@ impl AgentKind {
                 agents_pane: false,
                 status_bar: false,
                 stop: false,
+                stop_one: true,
                 composer: false,
                 preview: PreviewRules {
                     tool_turn_prefixes: &["Ran", "Running", "Viewed Image", "Explored", "Searched"],
@@ -104,7 +109,11 @@ impl AgentKind {
                     footer_marker: Some("← for agents"),
                 },
             },
-            AgentKind::Grok | AgentKind::Antigravity | AgentKind::Pi | AgentKind::Omp => ScreenReadProfile::GENERIC,
+            AgentKind::Antigravity => ScreenReadProfile {
+                stop_one: true,
+                ..ScreenReadProfile::GENERIC
+            },
+            AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => ScreenReadProfile::GENERIC,
         }
     }
 

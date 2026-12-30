@@ -1,0 +1,27 @@
+
+      ▄▀▀▄
+     ▀▀▀▀▀▀
+    ▀▀▀▀▀▀▀▀
+   ▄▀▀    ▀▀▄
+  ▄▀▀      ▀▀▄
+
+  Antigravity CLI 1.6.5
+  Gemini API key
+  Gemini 4 Neon (High)
+  ~/Projects/demo
+
+────────────────────────────────────────────────────────────
+> Look into the parts.
+
+● Spawned 3 subagents (ctrl+o to expand)
+
+  OK
+
+  OK
+
+────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────
+  ● Agent(self: beta nap)  Waiting for 1 background task · 12s
+────────────────────────────────────────────────────────────────
+? for shortcuts      Gemini 4 Neon · high · 1 subagent · /agents

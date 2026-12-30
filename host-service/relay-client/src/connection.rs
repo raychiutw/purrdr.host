@@ -2729,14 +2729,22 @@ mod tests {
                 nothing_was_sent(&connection, &mut host).await;
                 continue;
             }
-            for (outcome, expected) in [
-                ("stopped", Ok(StopOneOutcome::Stopped)),
-                ("gone", Ok(StopOneOutcome::Gone)),
-                ("ambiguous", Ok(StopOneOutcome::CannotTellApart)),
-                ("blocked", Ok(StopOneOutcome::NeedsAnswer)),
-                ("unreadable", Ok(StopOneOutcome::NotStopped)),
-                ("not_stopped", Err(Error::OutcomeUnknown)),
-                ("later-outcome", Err(Error::OutcomeUnknown)),
+            for (outcome, more, expected) in [
+                ("stopped", json!({"background_shells": 3}), Ok(StopOneOutcome::Stopped)),
+                ("stopped", json!({"leaves_shells": true, "background_shells": 0}), Ok(StopOneOutcome::Stopped)),
+                (
+                    "stopped",
+                    json!({"leaves_shells": true, "background_shells": 2}),
+                    Ok(StopOneOutcome::StoppedLeavingCommands(Some(2))),
+                ),
+                ("stopped", json!({"leaves_shells": true}), Ok(StopOneOutcome::StoppedLeavingCommands(None))),
+                ("stopped", json!({"is_left_on_agent": true}), Ok(StopOneOutcome::TerminalLeftOnIt)),
+                ("gone", json!({}), Ok(StopOneOutcome::Gone)),
+                ("ambiguous", json!({}), Ok(StopOneOutcome::CannotTellApart)),
+                ("blocked", json!({}), Ok(StopOneOutcome::NeedsAnswer)),
+                ("unreadable", json!({}), Ok(StopOneOutcome::NotStopped)),
+                ("not_stopped", json!({}), Err(Error::OutcomeUnknown)),
+                ("later-outcome", json!({}), Err(Error::OutcomeUnknown)),
             ] {
                 let answering = async {
                     let asked = host.request().await;
@@ -2745,11 +2753,12 @@ mod tests {
                         (&json!("agent"), &json!("a1"), &json!("s"))
                     );
                     tokio::time::sleep(Duration::from_secs(40)).await;
-                    host.reply(json!({"type": "agent.stop.result", "request_id": asked["request_id"], "target": "agent", "outcome": outcome}))
-                        .await;
+                    let mut reply = json!({"type": "agent.stop.result", "request_id": asked["request_id"], "target": "agent", "outcome": outcome});
+                    reply.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    host.reply(reply).await;
                 };
                 let (stopped, ()) = tokio::join!(connection.stop_one(&chat, &task), answering);
-                assert_eq!(stopped, expected, "{outcome}");
+                assert_eq!(stopped, expected, "{outcome} {more}");
             }
         }
     }

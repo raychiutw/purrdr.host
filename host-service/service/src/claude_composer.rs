@@ -64,7 +64,7 @@ pub(crate) fn content(styled_screen: &str) -> Option<Vec<String>> {
 }
 
 /// 同一個畫面的兩種逐行版本:全部的字,以及去掉暗色字的。跳脫序列都拿掉,每行去尾端空白。
-fn split_dim(screen: &str) -> (Vec<String>, Vec<String>) {
+pub(crate) fn split_dim(screen: &str) -> (Vec<String>, Vec<String>) {
     let (mut plain, mut typed) = (String::new(), String::new());
     let mut dim = false;
     let mut characters = screen.chars().peekable();

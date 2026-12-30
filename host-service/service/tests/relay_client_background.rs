@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::relay_client_operations::{Home, first_chat, herdr_for_stopping, host_with_conversation, ids, newer, open_first, panes, replaced, sent_keys, user};
 use crate::support::relay_host::{RelayHost, Way, within};
+use crate::support::{CODEX_ALPHA, append_line, codex_rollout, launch_codex_agents};
 
 impl Home {
     fn session_file(&self, relative: &str, text: &str) {
@@ -311,13 +312,46 @@ async fn one_background_agent_is_stopped_and_the_others_go_on(way: Way) {
     assert_eq!(pressed.last(), Some(&json!(["esc"])));
 }
 
+async fn what_a_stopped_codex_agent_left_running_is_told(way: Way) {
+    let home = Home::new();
+    launch_codex_agents(home.path(), "session-w1-p1", "0.173.0");
+    let screens = [
+        "codex-waiting",
+        "codex-typed",
+        "codex-menu",
+        "codex-menu-on-target",
+        "codex-agent",
+        "codex-agent-stopped",
+        "codex-agent-typed",
+        "codex-menu-after",
+        "codex-menu-on-main",
+        "codex-back",
+    ];
+    let host = host_with_agents(&home, "codex", &screens).await;
+    let connection = host.connect(way).await;
+    let chat = first_chat(&connection).await;
+    let found = within(connection.background_agents(&chat)).await.unwrap().unwrap();
+    let names: Vec<_> = found.iter().map(|agent| agent.name.as_str()).collect();
+    assert_eq!(names, ["alpha", "beta"]);
+    let task = found[0].task.clone().unwrap();
+
+    let ending = async {
+        host.herdr.wait_until(|herdr| sent_keys(herdr).contains(&json!(["esc"]))).await;
+        let aborted = json!({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}});
+        append_line(&codex_rollout(home.path(), CODEX_ALPHA), &aborted);
+    };
+    let (stopped, ()) = tokio::join!(within(connection.stop_one(&chat, &task)), ending);
+
+    assert_eq!(stopped, Ok(StopOneOutcome::StoppedLeavingCommands(Some(1))));
+}
+
 async fn why_one_background_agent_was_not_stopped_can_be_told_apart(way: Way) {
     let home = Home::new();
     launch_agents(&home);
     for (agent, screen, expected) in [
         ("claude", "one-typed", StopOneOutcome::HasDraft),
         ("claude", "model-panel", StopOneOutcome::NotStopped),
-        ("codex", "one-waiting", StopOneOutcome::Unsupported),
+        ("grok", "one-waiting", StopOneOutcome::Unsupported),
     ] {
         let host = host_with_agents(&home, "claude", &[screen]).await;
         let connection = host.connect(way).await;
@@ -367,6 +401,7 @@ async fn stopping_one_with_an_unknown_outcome_is_not_repeated(way: Way) {
 
 crate::each_way! {
     one_background_agent_is_stopped_and_the_others_go_on
+    what_a_stopped_codex_agent_left_running_is_told
     why_one_background_agent_was_not_stopped_can_be_told_apart
     stopping_one_with_an_unknown_outcome_is_not_repeated
     an_agent_working_for_another_is_listed_and_its_conversation_is_read_like_any_other

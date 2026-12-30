@@ -11,7 +11,7 @@ pub fn is_legacy_app(app_version: Option<&str>) -> bool {
 }
 
 /// 取開頭的 `主.次.修訂`;後面接的建置號(例如 `0.56.0 (123)`、`0.56.0-beta`)不看。
-fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts = text.trim().splitn(3, '.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;

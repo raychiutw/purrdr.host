@@ -352,6 +352,10 @@ impl Home {
         }
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        self.0.path()
+    }
+
     pub(crate) fn transcript(&self) -> PathBuf {
         self.0.path().join(".claude/projects/-Users-demo-Projects-ledger/session-w1-p1.jsonl")
     }
@@ -605,7 +609,9 @@ async fn a_message_that_was_not_sent_says_why(way: Way) {
 /// `w1:p1` 正在工作;`screens` 是主機依序讀到的畫面。
 pub(crate) async fn herdr_for_stopping(agent: &str, screens: &[&str]) -> FakeHerdr {
     let mut snapshot = panes(&[("w1:p1", "working")]);
-    snapshot["result"]["snapshot"]["agents"][0]["agent"] = json!(agent);
+    let entry = &mut snapshot["result"]["snapshot"]["agents"][0];
+    entry["agent"] = json!(agent);
+    entry["agent_session"]["agent"] = json!(agent);
     let herdr = herdr_with(&[]).await;
     herdr.set_reply("session.snapshot", snapshot);
     herdr.set_reply("pane.send_keys", json!({"id": "", "result": {"type": "ok"}}));

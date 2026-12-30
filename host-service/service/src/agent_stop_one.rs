@@ -22,6 +22,26 @@ pub(crate) struct Target {
     pub kind: String,
 }
 
+/// 只停一個之後,畫面上看到的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub outcome: AgentStopOutcome,
+    /// 停掉的那一個留下、還在跑的背景指令數;畫面上看不出來時是空的。
+    pub commands: Option<i64>,
+    /// 沒能切回原本的對話,畫面還停在那一個的。
+    pub is_left_on_agent: bool,
+}
+
+impl Seen {
+    pub fn without_commands(outcome: AgentStopOutcome) -> Self {
+        Seen {
+            outcome,
+            commands: None,
+            is_left_on_agent: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
     name: String,

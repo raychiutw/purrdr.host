@@ -1,6 +1,8 @@
 use serde_json::Value;
 
 use super::*;
+use crate::background_agents::Running;
+use crate::{antigravity_subagents, codex_subagents};
 
 const CASES: &str = include_str!("../../../../protocol/agent-stop-cases.json");
 
@@ -44,7 +46,7 @@ impl Pane for SteppingPane {
 async fn shared_cases_stop_only_the_one_that_was_meant() {
     let file: Value = serde_json::from_str(CASES).unwrap();
     let cases: Vec<&Value> = file["cases"].as_array().unwrap().iter().filter(|case| case.get("stop_one").is_some()).collect();
-    assert!(cases.len() >= 13, "共用案例太少:{}", cases.len());
+    assert!(cases.len() >= 32, "共用案例太少:{}", cases.len());
     let text = |value: &Value| value.as_str().unwrap().to_owned();
     let mut failures = Vec::new();
     for case in cases {
@@ -53,15 +55,26 @@ async fn shared_cases_stop_only_the_one_that_was_meant() {
             shown: 0,
             sent: Vec::new(),
         };
-        let target = Target {
-            name: text(&case["stop_one"]["name"]),
-            kind: text(&case["stop_one"]["kind"]),
+        let one = &case["stop_one"];
+        let agent = Running {
+            id: one["id"].as_str().unwrap_or_default().to_owned(),
+            name: text(&one["name"]),
+            kind: one["kind"].as_str().map(str::to_owned),
+            is_waiting: false,
+            can_be_told_apart: true,
         };
-        let outcome = stop_one(&mut pane, &target).await;
+        let seen = match case["agent"].as_str() {
+            Some("codex") => codex_subagents::stop_one(&mut pane, &agent).await,
+            Some("agy") => Seen::without_commands(antigravity_subagents::stop_one(&mut pane, &agent).await),
+            _ => Seen::without_commands(stop_one(&mut pane, &agent.target().unwrap()).await),
+        };
+        let outcome = seen.outcome;
         let wanted: AgentStopOutcome = serde_json::from_value(case["expect"]["outcome"].clone()).unwrap();
         let sent: Vec<String> = case["sent"].as_array().unwrap().iter().map(text).collect();
-        if outcome != wanted || pane.sent != sent {
-            failures.push(format!("{}: 得到 {outcome:?} 送出 {:?}", case["name"], pane.sent));
+        let expect = &case["expect"];
+        let is_left = expect["is_left_on_agent"].as_bool().unwrap_or(false);
+        if outcome != wanted || pane.sent != sent || seen.commands != expect["background_shells"].as_i64() || seen.is_left_on_agent != is_left {
+            failures.push(format!("{}: 得到 {seen:?} 送出 {:?}", case["name"], pane.sent));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

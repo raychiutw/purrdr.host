@@ -55,12 +55,16 @@ pub struct BackgroundAgent {
     pub kind: Option<String>,
 }
 
-/// 要求只停一個背景 Agent 的結果。除了 `Stopped`,什麼都沒停。
+/// 要求只停一個背景 Agent 的結果。除了 `Stopped`、`StoppedLeavingCommands` 與 `TerminalLeftOnIt`,什麼都沒停。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StopOneOutcome {
     /// 確認它停了。
     Stopped,
+    /// 確認它停了,但它開的背景指令還在跑這麼多個,主機停不掉;空的是主機看不出還有沒有。只有 Codex 的背景 Agent 會這樣。
+    StoppedLeavingCommands(Option<u64>),
+    /// 終端機還停在它那一段對話,它可能停了也可能沒有。之後送的訊息可能進不去,請使用者到終端機以 `/subagents` 切回主對話。只有 Codex 會這樣。
+    TerminalLeftOnIt,
     /// 它已經不在跑了。
     Gone,
     /// 主機不會只停這種 Agent 的一個。要不要改成全部停止由使用者決定。
@@ -139,7 +143,14 @@ pub(crate) async fn background_agents(host: &Host, chat: &Chat) -> Result<Option
 pub(crate) async fn stop_one(host: &Host, chat: &Chat, task: &TaskId) -> Result<StopOneOutcome, Error> {
     let ask = asking(&chat.id, chat.session(), AgentStopTarget::Agent, Some(task.0.clone()));
     let result = stop_behind(host, chat, Capability::StopOne, STOP_ONE_TIMEOUT, ask).await?;
+    if result.is_left_on_agent == Some(true) {
+        return Ok(StopOneOutcome::TerminalLeftOnIt);
+    }
     Ok(match result.outcome {
+        AgentStopOutcome::Stopped if result.leaves_shells == Some(true) => match report(&result).background_commands {
+            Some(0) => StopOneOutcome::Stopped,
+            left => StopOneOutcome::StoppedLeavingCommands(left),
+        },
         AgentStopOutcome::Stopped => StopOneOutcome::Stopped,
         AgentStopOutcome::Gone => StopOneOutcome::Gone,
         AgentStopOutcome::Unsupported => StopOneOutcome::Unsupported,

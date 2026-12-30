@@ -1,0 +1,16 @@
+  main › self: alpha nap
+  ● running · Gemini 4 Neon (High) · 10s · 4 steps
+  ID: afb3f5d8-a36f-4ab9-8aa0-6b90c4f3368d
+  ────────────────────────────────────────────────────────────
+
+  Prompt
+  Check it and report back.
+  ────────────────────────────────────────────────────────────
+
+  Tools
+    Bash
+  ────────────────────────────────────────────────────────────
+  (1–12 of 17 lines)
+  ↑/↓ scroll · pgup/pgdown page · ctrl+end bottom · ctrl+home top · ctrl+o expand · shift+k kill
+  esc back
+                                                         Gemini 4 Neon · high · 1 subagent · /agents

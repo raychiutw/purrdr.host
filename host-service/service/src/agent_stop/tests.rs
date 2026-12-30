@@ -64,6 +64,7 @@ async fn shared_cases_stop_as_expected() {
             outcome: wire(&expect["outcome"]),
             background_agents: expect.get("background_agents").and_then(Value::as_i64),
             background_shells: expect.get("background_shells").and_then(Value::as_i64),
+            ..Report::without_counts(wire(&expect["outcome"]))
         };
         let sent: Vec<&str> = case["sent"].as_array().unwrap().iter().map(|sent| sent.as_str().unwrap()).collect();
         if report != wanted || pane.sent != sent {

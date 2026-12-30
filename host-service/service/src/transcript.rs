@@ -198,7 +198,7 @@ fn pick_codex_rollout(rollouts: Vec<PathBuf>, session_id: &str, cwd: Option<&str
 }
 
 /// rollout 第一行 `session_meta` 的 payload;讀不到或不是 session_meta 回 None。
-fn codex_session_meta(path: &Path) -> Option<Value> {
+pub(crate) fn codex_session_meta(path: &Path) -> Option<Value> {
     use std::io::{BufRead, BufReader};
     let mut line = Vec::new();
     // 第一行可能很長(內含 instructions);讀到換行為止，最多 1 MiB。
