@@ -16,14 +16,14 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::ades::{self, Ade, AdeCreation};
 use crate::agent_activation::{self, AgentActivation};
 use crate::attachments::{self, Attachment};
-use crate::capability::{Capability, Greeting};
+use crate::capability::{Capability, Greeting, HostOs, ReleaseVersion};
 use crate::changes::{self, Changes, Diffs, FileDiff};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
-use crate::credentials::ConnectionMethod;
+use crate::credentials::{ConnectionMethod, Credentials};
 use crate::deadline::Deadline;
-use crate::devices::{self, PairedDevice};
+use crate::devices::{self, DeviceId, PairedDevice};
 use crate::error::Error;
 use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName};
 use crate::files::{self, HostFile};
@@ -38,6 +38,7 @@ use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, L
 use crate::new_devices::{self, NewDeviceAnswer, NewDeviceId, NewDevices};
 use crate::notes::{self, Note, NoteAction};
 use crate::other_sources::{self, OtherChat, OtherChatUpdates, OtherChats, SourceId};
+use crate::relay_credentials;
 use crate::relay_usage::{self, HostRelay};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
@@ -55,10 +56,11 @@ use crate::tabs;
 use crate::terminal::{Terminal, TerminalOpening, TerminalSize};
 use crate::text_files::{self, TextFile, TextSave, TextVersion};
 use crate::tool_output::{self, OutputPage};
+use crate::traffic::{Traffic, TrafficMeter};
 use crate::transfers::{self, RelayQuota, TransferProgress, Transferred};
 use crate::usage::{self, ContextUsage, PlanUsage};
 use crate::workflows::WorkflowUpdates;
-use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
+use crate::workspaces::{self, CloseError, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
 use crate::worktrees::{self, GitProject, WorktreeError};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
@@ -149,9 +151,36 @@ impl Connection {
         self.host.greeting.supports(capability)
     }
 
+    /// 主機服務太舊而沒有這項功能時,至少要更新到哪一版。空的是說不出來:主機有這項功能、它已經夠新而是別的原因沒有(例如連線時沒有要求其他來源),或看不懂它的版本。
+    pub fn needed_host_service_version(&self, capability: Capability) -> Option<ReleaseVersion> {
+        self.host.greeting.needed_version(capability)
+    }
+
+    /// 主機正在執行的主機服務的版本,可能是 beta;再舊的主機都會說。
+    pub fn host_service_version(&self) -> String {
+        self.host.greeting.host_service_version()
+    }
+
+    /// 主機的作業系統;主機太舊沒有說,或說的是這裡不認得的,是空的。
+    pub fn host_os(&self) -> Option<HostOs> {
+        self.host.greeting.os()
+    }
+
     /// 跟著連線的狀態。
     pub fn status(&self) -> ConnectionStatuses {
         self.host.trouble.statuses()
+    }
+
+    /// 從連上開始,這條連線到現在收到與送出多少;自動重連之後接著累加。量在哪一層看 [`Traffic`]。
+    /// 上傳與下載也走這條連線,都算在內;配對、加入與沒連上的 [`Client::connect`](crate::Client::connect) 不算。重連時補送的訊息真的又送了一次,照算;重連途中失敗的嘗試已經收送的也算。
+    /// 只為了測試而連上的也有自己的數字,要不要記由使用端決定。
+    pub fn traffic(&self) -> Traffic {
+        self.route.traffic.read()
+    }
+
+    /// 連線放掉之後仍讀得到最後數字的把手。連著時等到 [`Connection::close`] 之後就是最後的數字;直接放掉、正在重連,或網路慢到等關閉逾時的話,幾秒內還可能增加一點。
+    pub fn traffic_meter(&self) -> TrafficMeter {
+        TrafficMeter(self.route.traffic.clone())
     }
 
     /// 主機上現在的聊天;沒有聊天是空的列表。
@@ -310,8 +339,9 @@ impl Connection {
     }
 
     /// 關閉 Tab,裡面的 Pane、Agent 與程式都會停止;是 Workspace 的最後一個 Tab 時 Workspace 也會關掉。關之前以 [`Connection::workspaces`] 確認會停掉什麼。
+    /// 最後一個 Tab 會連帶關掉同一個 repo 的其他 worktree 時不關,是 [`Error::WorktreesOpen`],主機說得出是哪幾個時在 [`CloseError::open_worktrees`]。
     /// [`Error::TabGone`] 是已經不在了。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,Tab 還在才再關。
-    pub async fn close_tab(&self, tab: &TabId) -> Result<(), Error> {
+    pub async fn close_tab(&self, tab: &TabId) -> Result<(), CloseError> {
         tabs::close(&self.host, tab).await
     }
 
@@ -322,9 +352,9 @@ impl Connection {
     }
 
     /// 關閉整個 Workspace,裡面的 Tab、Pane、Agent 與程式都會停止。關之前以 [`Connection::workspaces`] 確認會停掉什麼。
-    /// 同一個 repo 的其他 worktree 還開著是 [`Error::WorktreesOpen`],已經不在了是 [`Error::WorkspaceGone`]。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,確認裡面還是原來那些才再關,編號可能已經給了別的 Workspace。
+    /// 同一個 repo 的其他 worktree 還開著是 [`Error::WorktreesOpen`],主機說得出是哪幾個時在 [`CloseError::open_worktrees`];已經不在了是 [`Error::WorkspaceGone`]。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,確認裡面還是原來那些才再關,編號可能已經給了別的 Workspace。
     /// 比 [`Capability::Workspaces`] 早有的主機關得掉但列不出內容,要先看那一項才問得到會停掉什麼。
-    pub async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), Error> {
+    pub async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), CloseError> {
         workspaces::close(&self.host, workspace).await
     }
 
@@ -474,6 +504,11 @@ impl Connection {
         devices::remove(&self.host, device).await
     }
 
+    /// 同 [`Connection::remove_device`],以存起來的編號指定。[`Error::OutcomeUnknown`] 時以 [`Connection::paired_devices`] 裡還有沒有這個編號確認。
+    pub async fn remove_device_by_id(&self, device: &DeviceId) -> Result<(), Error> {
+        devices::remove_by_id(&self.host, device).await
+    }
+
     /// 持續收到等著核准的新裝置。唯讀裝置收不到,是 [`Error::ReadOnly`]。主機到連線結束才停止訂閱,所以一條連線開一個就好。
     pub fn new_devices(&self) -> NewDevices {
         NewDevices::start(self.host.clone())
@@ -573,6 +608,22 @@ impl Connection {
     /// 主機使用中繼的狀態與今天的用量;需要 [`Capability::RelayUsage`]。
     pub async fn relay(&self) -> Result<HostRelay, Error> {
         relay_usage::read(&self.host).await
+    }
+
+    /// 替這台裝置換一份經中繼連到同一台主機的憑證,給 [`Client::connect`](crate::Client::connect) 用;不必重新配對。
+    /// 沿用這條連線的裝置權杖,在主機上仍是同一台裝置:以任一份憑證移除它,兩份都失效。
+    ///
+    /// 每次呼叫主機都換一把新的 app 金鑰,這台裝置先前經中繼的憑證馬上失效,正用它連著的連線也會被關閉。所以不可輪詢或同時呼叫好幾次,
+    /// 只在使用者要加上中繼,或存著的憑證一直不能用時呼叫,拿到就存起來取代舊的。
+    /// 剛拿到時中繼服務可能還沒收到主機的新清單,連線會是 [`Error::AccessRefused`] 或 [`Error::HostOffline`]:過幾秒用同一份再連,不要再換一份。
+    ///
+    /// 不自動重送。[`Error::OutcomeUnknown`] 時金鑰可能已經換掉、新的沒有收到,先前經中繼的憑證當成不能用;這條連線的憑證不受影響。
+    /// 要恢復就在連得上時再呼叫一次,以新拿到的為準。途中放掉回傳的 future 也一樣。
+    ///
+    /// 主機太舊是 [`Error::HostTooOld`],沒有設定或啟用中繼是 [`Error::RelayNotConfigured`],唯讀裝置是 [`Error::ReadOnly`],這條連線本身經中繼是 [`Error::NotThroughRelay`];這幾種都沒有換金鑰。
+    pub async fn relay_credentials(&self) -> Result<Credentials, Error> {
+        self.not_through_relay()?;
+        relay_credentials::issue(&self.host, &self.route.credentials.device_token).await
     }
 
     /// 同 [`Connection::plan_usage`],給 [`Connection::other_chats`] 裡的聊天,問的是這段對話用的帳號;需要 [`Capability::OtherUsage`]。
@@ -1095,31 +1146,36 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    use futures_util::FutureExt;
-    use purrdr_protocol::TabClose;
+    use futures_util::{FutureExt, SinkExt, StreamExt};
+    use purrdr_protocol::{ConversationTodo, TabClose};
     use purrdr_relay_wire::frame::Frame;
     use purrdr_relay_wire::pairing_wire::host_fingerprint;
     use purrdr_relay_wire::resume::{ResumeRequest, reply_json};
     use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::Message;
 
     use super::*;
     use crate::agent_activation::{ActivationItemKind, ActivationItemState, ActivationProblem};
+    use crate::connector::tests::plaintext;
     use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Wire};
     use crate::credentials::{Access, Credentials, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
     use crate::suggestions::SuggestionChange;
+    use crate::todos::{Todo, TodoStatus, Todos};
     use crate::{
         AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, HostRelayState, LastConnected, NewDeviceChange, NewDeviceEnd,
         PermissionMode, RequestChange, RequestContent, SwitchOutcome, UpdateProgress,
     };
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
+    const APP_KEY_FINGERPRINT: &str = "61e60ad66e020f901974dab7da02ca5f848e8196c60bb1946e484101e6574303";
+    const ROOM: &str = "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd";
     const TOKEN: &str = "device-token-value";
 
     fn credentials(fingerprint: String) -> Credentials {
         let relay = RelayAccess {
             relay_url: "https://relay.example".to_owned(),
-            room: "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd".to_owned(),
+            room: ROOM.to_owned(),
             host_fingerprint: fingerprint,
             app_key: APP_KEY.to_owned(),
         };
@@ -1239,12 +1295,16 @@ mod tests {
         }
 
         async fn starts_over_at(&mut self, version: &str, features: &[&str]) {
+            self.greets(json!({"host_service_version": version, "features": features})).await;
+        }
+
+        /// 不接回,打招呼時另外說這些。
+        async fn greets(&mut self, told: Value) {
             self.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
             let hello = self.request().await;
             assert_eq!(hello["type"], "hello");
             let mut welcome = welcome(&hello["request_id"]);
-            welcome["host_service_version"] = json!(version);
-            welcome["features"] = json!(features);
+            welcome.as_object_mut().unwrap().extend(told.as_object().unwrap().clone());
             self.reply(welcome).await;
         }
 
@@ -1316,13 +1376,22 @@ mod tests {
         connected_with(version, &["conversation_channel"]).await
     }
 
+    /// 不讀最後一句的主機。
+    async fn connected_without_last_messages() -> (Relay, Arc<Connection>, Host) {
+        connected_with("0.30.0", &[]).await
+    }
+
     async fn connected_with(version: &str, features: &[&str]) -> (Relay, Arc<Connection>, Host) {
+        connected_to_one_that_says(json!({"host_service_version": version, "features": features})).await
+    }
+
+    async fn connected_to_one_that_says(told: Value) -> (Relay, Arc<Connection>, Host) {
         let (mut relay, client) = Relay::new();
         let credentials = relay.credentials();
         let connecting = tokio::spawn(async move { client.connect(&credentials).await });
         let mut host = relay.answer().await;
         assert_eq!(host.asked.last_received_seq, 0);
-        host.starts_over_at(version, features).await;
+        host.greets(told).await;
         (relay, Arc::new(connecting.await.unwrap().unwrap()), host)
     }
 
@@ -1342,6 +1411,60 @@ mod tests {
         tokio::spawn(async move { connection.host.request(message).await })
     }
 
+    /// 真的 WebSocket 後面的主機:依序接起 `lines` 條連線,各自走完才接下一條。結束時回送給 client 與從它收到的內容有多少。
+    async fn relay_over_tcp(lines: usize) -> (Relay, Credentials, JoinHandle<(u64, u64)>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, dials) = mpsc::unbounded_channel();
+        let serving = tokio::spawn(async move {
+            let (mut to_client, mut from_client) = (0, 0);
+            for _ in 0..lines {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let (Wire { mut incoming, outgoing }, far) = wire();
+                sender.send((Instant::now(), Some(far))).unwrap();
+                let mut is_open = true;
+                loop {
+                    tokio::select! {
+                        said = incoming.recv(), if is_open => {
+                            let message = match said {
+                                Some(Incoming::Text(text)) => Message::text(text),
+                                Some(Incoming::Binary(bytes)) => Message::binary(bytes),
+                                Some(Incoming::Ping) => Message::Ping(Vec::new().into()),
+                                Some(Incoming::Closed(_)) | None => {
+                                    is_open = false;
+                                    let _ = socket.close(None).await;
+                                    continue;
+                                }
+                            };
+                            to_client += if message.is_ping() { 0 } else { message.len() as u64 };
+                            socket.send(message).await.unwrap();
+                        }
+                        heard = socket.next() => match heard {
+                            Some(Ok(Message::Binary(bytes))) => {
+                                from_client += bytes.len() as u64;
+                                let _ = outgoing.send(bytes.to_vec()).await;
+                            }
+                            Some(Ok(_)) => {}
+                            Some(Err(_)) | None => break,
+                        },
+                    }
+                }
+            }
+            (to_client, from_client)
+        });
+        let relay = Relay {
+            keys: host_keys(),
+            refusals: Arc::default(),
+            dials,
+        };
+        let mut credentials = relay.credentials();
+        if let Access::Relay(access) = &mut credentials.access {
+            access.relay_url = format!("https://127.0.0.1:{port}");
+        }
+        (relay, credentials, serving)
+    }
+
     async fn status(listed: JoinHandle<Result<Vec<Chat>, Error>>) -> ChatStatus {
         listed.await.unwrap().unwrap()[0].status
     }
@@ -1358,6 +1481,36 @@ mod tests {
             hello,
             json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1, "app_version": "0.56.0", "accepts_herdr_state": true})
         );
+    }
+
+    #[tokio::test]
+    async fn traffic_is_what_went_over_every_line_and_can_be_read_after_the_connection_is_gone() {
+        let (mut relay, credentials, serving) = relay_over_tcp(2).await;
+        let client = Client::with_connector(Arc::new(plaintext()));
+        let connecting = tokio::spawn(async move { client.connect(&credentials).await });
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        let connection = Arc::new(connecting.await.unwrap().unwrap());
+        let meter = connection.traffic_meter();
+        let greeted = connection.traffic();
+        assert!(greeted.received > 0 && greeted.sent > 0, "{greeted:?}");
+
+        let listed = list(&connection);
+        host.request().await;
+        host.heard -= 1;
+        host.relay_closes(None).await;
+        let mut again = relay.answer().await;
+        again.resumes(&host).await;
+        let asked = again.request().await;
+        again.reply(agents(&asked, "working")).await;
+        assert_eq!(status(listed).await, ChatStatus::Working);
+        let listened = meter.read();
+        assert!(listened.received > greeted.received && listened.sent > greeted.sent, "{greeted:?} {listened:?}");
+
+        Arc::into_inner(connection).unwrap().close().await;
+        let (to_client, from_client) = soon(serving).await.unwrap();
+        let last = meter.read();
+        assert_eq!((last.received, last.sent), (to_client, from_client));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1422,11 +1575,11 @@ mod tests {
         let tab = crate::TabId::from("t".to_owned());
         let (_relay, connection, mut host) = connected_to("0.13.0").await;
         assert_eq!(connection.rename_tab(&tab, "帳本").await, Err(Error::HostTooOld));
-        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld));
+        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld.into()));
         nothing_was_sent(&connection, &mut host).await;
 
         let (_relay, connection, mut host) = connected_to("0.14.9").await;
-        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld), "改名比關閉早有");
+        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld.into()), "改名比關閉早有");
         let renaming = tokio::spawn({
             let connection = connection.clone();
             async move { connection.rename_tab(&tab, "帳本").await }
@@ -1659,7 +1812,7 @@ mod tests {
         let workspace = WorkspaceId::from("w".to_owned());
         let (_relay, connection, mut host) = connected_to("0.6.0").await;
         assert_eq!(connection.rename_workspace(&workspace, "帳本").await, Err(Error::HostTooOld));
-        assert_eq!(connection.close_workspace(&workspace).await, Err(Error::HostTooOld));
+        assert_eq!(connection.close_workspace(&workspace).await, Err(Error::HostTooOld.into()));
         nothing_was_sent(&connection, &mut host).await;
 
         let (_relay, connection, mut host) = connected_to("0.6.1").await;
@@ -1890,6 +2043,92 @@ mod tests {
             let (relay, ()) = tokio::join!(connection.relay(), answering);
             let relay = relay.unwrap();
             assert_eq!((relay.state, relay.is_out_of_quota, relay.usage), (state, is_out_of_quota, None), "{told}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_operating_system_of_the_host_is_unknown_when_it_does_not_say() {
+        for (told, os) in [
+            (json!({"host_os": "macos"}), Some(HostOs::MacOs)),
+            (json!({"host_os": "linux"}), Some(HostOs::Linux)),
+            (json!({"host_os": "windows"}), Some(HostOs::Windows)),
+            (json!({"host_os": "from_the_future"}), None),
+            (json!({}), None),
+        ] {
+            let (_relay, connection, _host) = connected_to_one_that_says(told.clone()).await;
+            assert_eq!(connection.host_os(), os, "{told}");
+        }
+    }
+
+    fn with_a_relay() -> Value {
+        json!({"host_service_version": "0.30.0", "features": ["relay_access"],
+               "host_identity": {"noise_public_key": APP_KEY, "signing_public_key": APP_KEY}})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relay_credentials_are_not_asked_of_a_host_that_cannot_issue_them() {
+        for (version, expected) in [
+            ("0.25.0", Error::HostTooOld),
+            ("0.30.0", Error::RelayNotConfigured),
+            ("unknown", Error::HostTooOld),
+        ] {
+            let (_relay, connection, mut host) = connected_to(version).await;
+            assert_eq!(relay_credentials::issue(&connection.host, TOKEN).await.unwrap_err(), expected, "{version}");
+            nothing_was_sent(&connection, &mut host).await;
+        }
+        let mut anonymous = with_a_relay();
+        anonymous["host_identity"]["noise_public_key"] = json!("zz");
+        let (_relay, connection, mut host) = connected_to_one_that_says(anonymous).await;
+        assert_eq!(
+            relay_credentials::issue(&connection.host, TOKEN).await.unwrap_err(),
+            Error::ConnectionFailed,
+            "認不出主機時不換金鑰"
+        );
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relay_credentials_whose_answer_was_lost_are_not_asked_again_until_the_caller_does() {
+        let (mut relay, connection, mut host) = connected_to_one_that_says(with_a_relay()).await;
+        let lost = async {
+            assert_eq!(host.request().await["type"], "relay.access");
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.greets(with_a_relay()).await;
+            host
+        };
+        let (issued, mut host) = tokio::join!(relay_credentials::issue(&connection.host, TOKEN), lost);
+        assert_eq!(issued.unwrap_err(), Error::OutcomeUnknown);
+        nothing_was_sent(&connection, &mut host).await;
+
+        let whole = json!({"type": "relay.access.result", "paired": true, "relay_url": "https://relay.example", "room_id": ROOM, "app_key": APP_KEY});
+        for (field, value) in [
+            ("relay_url", json!("http://relay.example")),
+            ("room_id", json!("1")),
+            ("app_key", Value::Null),
+            ("", Value::Null),
+        ] {
+            let answering = async {
+                let asked = host.request().await;
+                let mut reply = whole.clone();
+                reply["request_id"] = asked["request_id"].clone();
+                if !field.is_empty() {
+                    reply[field] = value;
+                }
+                host.reply(reply).await;
+            };
+            let (issued, ()) = tokio::join!(relay_credentials::issue(&connection.host, TOKEN), answering);
+            if !field.is_empty() {
+                assert_eq!(issued.unwrap_err(), Error::OutcomeUnknown, "{field}:舊的金鑰已經換掉了");
+                continue;
+            }
+            let issued = issued.unwrap();
+            let dial = issued.dial();
+            assert_eq!(
+                (dial.relay_url.as_str(), dial.room.as_str(), dial.app_key.as_str()),
+                ("https://relay.example", ROOM, APP_KEY)
+            );
+            assert_eq!((issued.device_token(), issued.host_fingerprint()), (TOKEN, APP_KEY_FINGERPRINT));
         }
     }
 
@@ -2490,6 +2729,86 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_device_whose_removal_was_not_confirmed_is_still_recognized_after_it_was_renamed() {
+        let (mut relay, connection, mut host) = connected().await;
+        let phone = DeviceId::from("d1".to_owned());
+        let removing = tokio::spawn({
+            let (connection, phone) = (connection.clone(), phone.clone());
+            async move { connection.remove_device_by_id(&phone).await }
+        });
+        let asked = host.request().await;
+        assert_eq!((&asked["type"], &asked["device_id"]), (&json!("devices.revoke"), &json!("d1")));
+        host.relay_closes(None).await;
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        assert_eq!(removing.await.unwrap(), Err(Error::OutcomeUnknown));
+
+        let answering = async {
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "devices.list", "清除不重送");
+            let devices = json!([{"device_id": "d1", "name": "改了名的手機", "read_only": false, "paired_at": "2026-01-01T00:00:00Z", "current": false}]);
+            host.reply(json!({"type": "devices.list.result", "request_id": asked["request_id"], "devices": devices}))
+                .await;
+        };
+        let (listed, ()) = tokio::join!(connection.paired_devices(), answering);
+        assert_eq!(listed.unwrap()[0].id, phone);
+
+        let (_relay, connection, mut host) = connected_to("0.6.0").await;
+        assert_eq!(connection.remove_device_by_id(&phone).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_host_needs_at_least_the_version_that_brought_the_capability() {
+        for (version, features, capability, needed) in [
+            ("0.6.0", &[][..], Capability::HostServiceUpdates, Some("0.6.1")),
+            ("0.6.1", &[], Capability::HostServiceUpdates, None),
+            ("0.29.1", &[], Capability::HerdrSetup, Some("0.30.0")),
+            ("0.30.0", &["herdr_setup"], Capability::HerdrSetup, None),
+            ("0.30.0", &[], Capability::HerdrUpdate, Some("0.31.0")),
+            ("0.31.0-beta.80", &[], Capability::HerdrUpdate, Some("0.31.0")),
+            ("0.31.0-beta.124", &["herdr_update"], Capability::HerdrUpdate, None),
+            ("0.31.0", &[], Capability::OtherSources, None),
+            ("0.30.0", &[], Capability::OtherControls, None),
+            ("0.30.0", &["agent_sources"], Capability::OtherControls, Some("0.31.0")),
+            ("dev", &[], Capability::UpdateChannels, None),
+        ] {
+            let (_relay, connection, _host) = connected_with(version, features).await;
+            let said = connection.needed_host_service_version(capability).map(|version| version.to_string());
+            assert_eq!(said.as_deref(), needed, "{version} {capability:?}");
+            assert_eq!(connection.host_service_version(), version);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_herdr_that_is_too_old_needs_the_version_the_host_says_and_an_old_host_says_nothing() {
+        let (_relay, connection, mut host) = connected().await;
+        for (said, needs) in [
+            (json!("0.7.5"), Some("0.7.5")),
+            (json!(null), None),
+            (json!("0.7.5-preview"), None),
+            (json!("newest"), None),
+        ] {
+            let creating = tokio::spawn({
+                let connection = connection.clone();
+                async move { connection.create_tab(&WorkspaceId::from("w".to_owned()), None).await }
+            });
+            let asked = host.request().await;
+            let mut answer = json!({"type": "error", "request_id": asked["request_id"], "code": "herdr_capability_missing", "message": ""});
+            if !said.is_null() {
+                answer["minimum_herdr_version"] = said;
+            }
+            host.reply(answer).await;
+            let Err(Error::HerdrTooOld { needs: told }) = creating.await.unwrap() else {
+                panic!("應該是 herdr 太舊");
+            };
+            assert_eq!(told.map(|version| version.to_string()).as_deref(), needs);
+            let shown = Error::HerdrTooOld { needs: told }.to_string();
+            assert_eq!(shown.contains("to 0.7.5 or later"), needs.is_some(), "{shown}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_agent_whose_answer_was_lost_is_not_enabled_again_and_an_old_host_is_not_asked() {
         let kind = AgentKind::from("claude".to_owned());
         let (_relay, connection, mut host) = connected().await;
@@ -2926,9 +3245,18 @@ mod tests {
                 ("workspace.create", connection.create_workspace("/a", None).map(Result::err).boxed()),
                 ("tab.create", connection.create_tab(&workspace, None).map(Result::err).boxed()),
                 ("tab.rename", connection.rename_tab(&tab, "帳本").map(Result::err).boxed()),
-                ("tab.close", connection.close_tab(&tab).map(Result::err).boxed()),
+                (
+                    "tab.close",
+                    connection.close_tab(&tab).map(|closed| closed.err().map(|error| error.reason)).boxed(),
+                ),
                 ("workspace.rename", connection.rename_workspace(&workspace, "帳本").map(Result::err).boxed()),
-                ("workspace.close", connection.close_workspace(&workspace).map(Result::err).boxed()),
+                (
+                    "workspace.close",
+                    connection
+                        .close_workspace(&workspace)
+                        .map(|closed| closed.err().map(|error| error.reason))
+                        .boxed(),
+                ),
                 (
                     "worktree.create",
                     connection
@@ -2986,7 +3314,7 @@ mod tests {
         for (answer, expected) in results_of_close_send_stop_and_answer {
             let message = OutgoingMessage::to(&chat, "一次").unwrap();
             let changes: [BoxFuture<'_, Option<Error>>; 4] = [
-                connection.close_tab(&tab).map(Result::err).boxed(),
+                connection.close_tab(&tab).map(|closed| closed.err().map(|error| error.reason)).boxed(),
                 connection.send(&message).map(Result::err).boxed(),
                 connection.stop(&chat).map(Result::err).boxed(),
                 connection.answer_approval(&approval, Decision::AllowOnce).map(Result::err).boxed(),
@@ -3475,6 +3803,231 @@ mod tests {
         assert!(!format!("{chats:?}").contains("第一"), "除錯輸出不帶對話內容");
     }
 
+    impl Host {
+        /// 其他來源的列表:聊天、狀態與對話參照。
+        async fn lists_others(&mut self, state: &str, chats: &[(&str, &str, Option<&str>)]) {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "agents.list");
+            let agents: Vec<Value> = chats
+                .iter()
+                .map(|(id, status, reference)| {
+                    let mut agent = json!({"pane_id": id, "workspace_id": "", "tab_id": "", "status": status, "source": "later-tool", "capabilities": []});
+                    if let Some(reference) = reference {
+                        agent["conversation"] = json!(reference);
+                    }
+                    agent
+                })
+                .collect();
+            self.reply(
+                json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [], "agents": agents,
+                              "agent_sources": [{"id": "later-tool", "name": "Later", "state": state}]}),
+            )
+            .await;
+        }
+
+        async fn shows_others(&mut self, chats: &[(&str, &str, Option<&str>)]) -> Value {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "events.subscribe");
+            let stream = asked["stream_id"].clone();
+            self.reply(json!({"type": "events.subscribe.result", "request_id": asked["request_id"], "stream_id": stream}))
+                .await;
+            self.lists_others("available", chats).await;
+            stream
+        }
+
+        async fn says_sources_changed(&mut self, stream: &Value) {
+            self.reply(json!({"type": "events.event", "stream_id": stream, "event": "agent_sources.changed", "data": "{}"}))
+                .await;
+        }
+
+        /// 下一個請求要一次讀這些參照;回答每一個,`None` 是讀不到。
+        async fn is_asked_for(&mut self, expected: &[(&str, Option<&str>)], answers: &[Option<Value>]) {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "conversation.previews", "{asked}");
+            let entries = asked["entries"].as_array().unwrap();
+            let read: Vec<_> = entries
+                .iter()
+                .map(|entry| (entry["conversation"].as_str().unwrap(), entry["known_version"].as_str()))
+                .collect();
+            assert_eq!(read, expected);
+            assert!(entries.iter().all(|entry| entry.get("path").is_none()));
+            let answers = entries.iter().zip(answers).filter_map(|(entry, answer)| {
+                let mut answer = answer.clone()?;
+                answer["key"] = entry["key"].clone();
+                Some(answer)
+            });
+            self.previews(&asked, &answers.collect::<Vec<_>>()).await;
+        }
+    }
+
+    async fn next_others(updates: &mut crate::OtherChatUpdates) -> Vec<Option<String>> {
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        listed.chats.into_iter().map(|chat| chat.last_message.map(|message| message.text)).collect()
+    }
+
+    fn tells(version: &str, text: &str) -> Option<Value> {
+        Some(preview(&Value::Null, version, text))
+    }
+
+    fn still(version: &str) -> Option<Value> {
+        Some(unchanged(&Value::Null, version))
+    }
+
+    const WITH_OTHERS: &[&str] = &["agent_sources", "conversation_channel"];
+
+    #[tokio::test(start_paused = true)]
+    async fn last_messages_of_other_chats_come_in_one_request_and_only_what_changed_is_read_again() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let stream = host
+            .shows_others(&[("a", "idle", Some("r1")), ("b", "idle", Some("r2")), ("c", "idle", None)])
+            .await;
+        assert_eq!(next_others(&mut updates).await, [None, None, None], "列表先給");
+        host.is_asked_for(&[("r1", None), ("r2", None)], &[tells("v1", "一"), tells("v2", "二")]).await;
+        assert_eq!(next_others(&mut updates).await, [Some("一".to_owned()), Some("二".to_owned()), None]);
+        host.is_not_asked_for(300).await;
+
+        host.says_sources_changed(&stream).await;
+        host.lists_others("available", &[("a", "done", Some("r1")), ("b", "idle", Some("r2")), ("c", "idle", None)])
+            .await;
+        assert_eq!(next_others(&mut updates).await, [Some("一".to_owned()), Some("二".to_owned()), None]);
+        host.is_asked_for(&[("r1", Some("v1"))], &[tells("v3", "三")]).await;
+        assert_eq!(next_others(&mut updates).await[0].as_deref(), Some("三"));
+        host.is_asked_for(&[("r1", Some("v3")), ("r2", Some("v2"))], &[still("v3"), still("v2")]).await;
+        host.is_not_asked_for(300).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_that_does_not_show_in_the_list_of_other_chats_is_looked_for_once_a_while() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let chats = [("a", "idle", Some("r1")), ("b", "idle", Some("r2"))];
+        let stream = host.shows_others(&chats).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None), ("r2", None)], &[tells("v1", "一"), tells("v2", "二")]).await;
+        next_others(&mut updates).await;
+
+        let changed = Instant::now();
+        for _ in 0..3 {
+            host.says_sources_changed(&stream).await;
+            host.lists_others("available", &chats).await;
+        }
+        host.is_asked_for(&[("r1", Some("v1")), ("r2", Some("v2"))], &[still("v1"), tells("v3", "三")])
+            .await;
+        assert_eq!(changed.elapsed().as_secs(), 30, "合成一次,不馬上每個都讀");
+        assert_eq!(next_others(&mut updates).await, some(&["一", "三"]));
+        host.is_not_asked_for(300).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_other_chat_that_hides_behind_another_change_is_not_missed() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let stream = host.shows_others(&[("a", "idle", Some("r1")), ("b", "idle", Some("r2"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None), ("r2", None)], &[tells("v1", "一"), tells("v2", "二")]).await;
+        next_others(&mut updates).await;
+
+        host.says_sources_changed(&stream).await;
+        host.lists_others("available", &[("a", "idle", Some("r1")), ("b", "done", Some("r2"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r2", Some("v2"))], &[still("v2")]).await;
+        host.is_asked_for(&[("r1", Some("v1")), ("r2", Some("v2"))], &[tells("v3", "三"), still("v2")])
+            .await;
+        assert_eq!(next_others(&mut updates).await, some(&["三", "二"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_other_chat_whose_title_changed_is_read_again() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let stream = host.shows_others(&[("a", "idle", Some("r1"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
+        next_others(&mut updates).await;
+
+        host.says_sources_changed(&stream).await;
+        let asked = host.request().await;
+        host.reply(json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [],
+                          "agents": [{"pane_id": "a", "workspace_id": "", "tab_id": "", "status": "idle", "source": "later-tool", "capabilities": [],
+                                      "conversation": "r1", "title": "新標題"}],
+                          "agent_sources": [{"id": "later-tool", "name": "Later", "state": "available"}]}))
+            .await;
+        next_others(&mut updates).await;
+        let changed = Instant::now();
+        host.is_asked_for(&[("r1", Some("v1"))], &[tells("v2", "二")]).await;
+        assert_eq!(changed.elapsed().as_secs(), 0);
+        assert_eq!(next_others(&mut updates).await, some(&["二"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_other_chat_that_hangs_does_not_take_the_last_messages_of_the_rest() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        host.shows_others(&[("a", "idle", Some("r1")), ("b", "idle", Some("r2"))]).await;
+        next_others(&mut updates).await;
+        let asked = host.request().await;
+        sleep(Duration::from_secs(25)).await;
+        let answer = preview(&asked["entries"][1]["key"], "v2", "二");
+        host.previews(&asked, &[answer]).await;
+        assert_eq!(next_others(&mut updates).await, [None, Some("二".to_owned())]);
+        host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
+        assert_eq!(next_others(&mut updates).await, some(&["一", "二"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_last_message_of_an_other_chat_is_not_shown_when_it_cannot_be_read_now() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let refresher = updates.refresher();
+        let stream = host.shows_others(&[("a", "idle", Some("r1"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
+        assert_eq!(next_others(&mut updates).await, some(&["一"]));
+
+        host.says_sources_changed(&stream).await;
+        host.lists_others("available", &[("a", "done", Some("r1"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", Some("v1"))], &[None]).await;
+        assert_eq!(next_others(&mut updates).await, [None]);
+        for _ in 0..2 {
+            host.is_asked_for(&[("r1", None)], &[None]).await;
+        }
+        host.is_not_asked_for(300).await;
+
+        let (refreshed, ()) = tokio::join!(refresher.refresh(), async {
+            host.lists_others("available", &[("a", "done", Some("r1"))]).await;
+            host.is_asked_for(&[("r1", None)], &[None]).await;
+        });
+        assert_eq!(refreshed, Ok(()));
+        for _ in 0..2 {
+            host.is_asked_for(&[("r1", None)], &[None]).await;
+        }
+        host.is_not_asked_for(300).await;
+
+        host.says_sources_changed(&stream).await;
+        host.lists_others("available", &[("a", "idle", Some("r1"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
+        assert_eq!(next_others(&mut updates).await, some(&["一"]));
+        host.says_sources_changed(&stream).await;
+        host.lists_others("not_running", &[("a", "unknown", None)]).await;
+        assert_eq!(next_others(&mut updates).await, [None], "來源不在了,馬上就沒有");
+        host.is_not_asked_for(300).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn other_chats_of_a_host_that_cannot_tell_last_messages_are_still_listed() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", &["agent_sources"]).await;
+        let mut updates = connection.watch_other_chats();
+        let refresher = updates.refresher();
+        host.shows_others(&[("a", "working", Some("r1"))]).await;
+        assert_eq!(next_others(&mut updates).await, [None]);
+        host.is_not_asked_for(300).await;
+        let (refreshed, ()) = tokio::join!(refresher.refresh(), host.lists_others("available", &[("a", "working", Some("r1"))]));
+        assert_eq!(refreshed, Ok(()));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn whether_the_host_judged_the_last_message_can_be_told_apart() {
         for judged in [None, Some(false), Some(true)] {
@@ -3590,6 +4143,31 @@ mod tests {
             let asked = self.request().await;
             self.reply(listed(&asked, chats)).await;
         }
+
+        /// 列表都是 `chats`,接受 Workspace 的訂閱並讓它再讀一次;一直只讀列表、不訂閱就失敗。
+        async fn subscribes_to_workspaces(&mut self, chats: &[(&str, &str, &str)]) -> Value {
+            self.subscribes_while_showing(|asked| workspace(asked, chats)).await
+        }
+
+        /// 以 `answer` 回列表,直到接受訂閱並再回一次列表;回訂閱的編號。
+        async fn subscribes_while_showing(&mut self, answer: impl Fn(&Value) -> Value) -> Value {
+            for _ in 0..8 {
+                let asked = self.request().await;
+                match asked["type"].as_str().unwrap() {
+                    "agents.list" => self.reply(answer(&asked)).await,
+                    "events.subscribe" => {
+                        let stream = asked["stream_id"].clone();
+                        self.reply(json!({"type": "events.subscribe.result", "request_id": asked["request_id"], "stream_id": stream}))
+                            .await;
+                        let asked = self.request().await;
+                        self.reply(answer(&asked)).await;
+                        return stream;
+                    }
+                    _ => {}
+                }
+            }
+            panic!("不停重讀列表,沒有重新訂閱");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -3677,7 +4255,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn workspaces_go_on_when_a_pane_closed_before_the_subscription() {
-        let (_relay, connection, mut host) = connected().await;
+        let (_relay, connection, mut host) = connected_without_last_messages().await;
         let mut updates = connection.watch_workspaces();
         let asked = host.request().await;
         host.reply(workspace(&asked, &[("a", "idle", "s1"), ("b", "idle", "s2")])).await;
@@ -3711,9 +4289,229 @@ mod tests {
         while host.request().await["type"] != "events.subscribe" {}
     }
 
+    const ONE_CHAT: [(&str, &str, &str); 1] = [("a", "idle", "s1")];
+
+    /// 看著一個 Workspace,直到訂閱成立、列表也重讀過。
+    async fn workspaces_followed(updates: &mut WorkspaceUpdates, host: &mut Host) -> Value {
+        let asked = host.request().await;
+        host.reply(workspace(&asked, &ONE_CHAT)).await;
+        soon(updates.next()).await.unwrap().unwrap();
+        host.subscribes_to_workspaces(&ONE_CHAT).await
+    }
+
+    /// 沒有事件就不再讀,有事件還收得到變化。
+    async fn workspaces_still_followed(updates: &mut WorkspaceUpdates, host: &mut Host, stream: &Value) {
+        assert!(timeout(Duration::from_secs(30), host.request()).await.is_err(), "沒有事件就不再讀");
+        host.pushes(stream, "pane.agent_detected", "b").await;
+        let asked = host.request().await;
+        host.reply(workspace(&asked, &[("a", "idle", "s1"), ("b", "idle", "s2")])).await;
+        assert_eq!(soon(updates.next()).await.unwrap().unwrap()[0].tabs.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspaces_are_subscribed_to_again_after_the_host_forgot_the_session() {
+        let (mut relay, connection, mut host) = connected_without_last_messages().await;
+        let mut updates = connection.watch_workspaces();
+        workspaces_followed(&mut updates, &mut host).await;
+
+        host.relay_closes(None).await;
+        let mut host = relay.answer().await;
+        host.starts_over_at("0.30.0", &[]).await;
+        let stream = host.subscribes_to_workspaces(&ONE_CHAT).await;
+        workspaces_still_followed(&mut updates, &mut host, &stream).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspaces_are_subscribed_to_again_when_events_came_faster_than_they_were_read() {
+        let (_relay, connection, mut host) = connected_without_last_messages().await;
+        let mut updates = connection.watch_workspaces();
+        let stream = workspaces_followed(&mut updates, &mut host).await;
+
+        host.pushes(&stream, "pane.agent_detected", "a").await;
+        let asked = host.request().await;
+        for _ in 0..300 {
+            host.pushes(&stream, "pane.agent_detected", "a").await;
+        }
+        host.reply(workspace(&asked, &ONE_CHAT)).await;
+        let stream = host.subscribes_to_workspaces(&ONE_CHAT).await;
+        workspaces_still_followed(&mut updates, &mut host, &stream).await;
+    }
+
+    /// 這些 Agent 都在同一個 Tab。
+    fn agents_sharing_a_tab(asked: &Value, chats: &[(&str, &str, &str)]) -> Value {
+        let mut answer = workspace(asked, chats);
+        for pane in answer["panes"].as_array_mut().unwrap() {
+            pane["tab_id"] = json!("a-tab");
+            pane["terminal_title_stripped"] = json!("Claude Code");
+        }
+        answer
+    }
+
+    /// 一個 Tab 有兩個 Agent 與一個標題是 `title` 的終端機。
+    fn shared_tab(asked: &Value, title: &str) -> Value {
+        let mut answer = agents_sharing_a_tab(asked, &[("a", "idle", "s1"), ("b", "idle", "s2")]);
+        answer["panes"].as_array_mut().unwrap().push(
+            json!({"pane_id": "t", "workspace_id": "w", "tab_id": "a-tab", "focused": false, "agent_status": "unknown", "terminal_title_stripped": title}),
+        );
+        answer
+    }
+
+    fn titles(listed: &[Workspace]) -> Vec<Option<&str>> {
+        listed[0].tabs[0].panes.iter().map(|pane| pane.title.as_deref()).collect()
+    }
+
+    fn said(listed: &[Workspace]) -> Vec<Option<&str>> {
+        let agents = listed[0].tabs[0].panes.iter().filter_map(|pane| pane.agent.as_ref());
+        agents.map(|agent| agent.last_message.as_ref().map(|message| message.text.as_str())).collect()
+    }
+
+    /// 看著 [`shared_tab`],直到兩個最後一句都有了;回訂閱的編號。
+    async fn shared_tab_followed(updates: &mut WorkspaceUpdates, host: &mut Host) -> Value {
+        let asked = host.request().await;
+        host.reply(shared_tab(&asked, "vim")).await;
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        assert_eq!((titles(&listed), said(&listed)), (vec![None, None, Some("vim")], vec![None, None]), "列表先給");
+
+        let subscribing = host.request().await;
+        assert_eq!(subscribing["type"], "events.subscribe");
+        let stream = subscribing["stream_id"].clone();
+        host.reply(json!({"type": "events.subscribe.result", "request_id": subscribing["request_id"], "stream_id": stream}))
+            .await;
+        let asked = host.request().await;
+        host.reply(shared_tab(&asked, "vim")).await;
+        let (_, asked) = host.locates().await;
+        assert_eq!(entries(&asked), [("/s1", None), ("/s2", None)]);
+        let answers: Vec<Value> = (asked["entries"].as_array().unwrap().iter())
+            .map(|entry| preview(&entry["key"], "v1", entry["path"].as_str().unwrap()))
+            .collect();
+        host.previews(&asked, &answers).await;
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        assert_eq!(said(&listed), [Some("/s1"), Some("/s2")]);
+        assert_eq!(listed[0].chat(&PaneId::from("b".to_owned())).unwrap().last_message.unwrap().text, "/s2");
+        stream
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_agent_in_a_tab_has_its_own_last_message_and_only_the_mentioned_one_is_read_again() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let stream = shared_tab_followed(&mut updates, &mut host).await;
+
+        host.pushes(&stream, "pane.agent_status_changed", "b").await;
+        let asked = host.request().await;
+        host.reply(shared_tab(&asked, "vim")).await;
+        let asked = host.request().await;
+        assert_eq!(entries(&asked), [("/s2", Some("v1"))]);
+        host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v2", "好了")]).await;
+        assert_eq!(said(&soon(updates.next()).await.unwrap().unwrap()), [Some("/s1"), Some("好了")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_title_that_keeps_changing_is_read_again_only_every_two_seconds() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let stream = shared_tab_followed(&mut updates, &mut host).await;
+
+        for title in ["10%", "20%"] {
+            let changed = Instant::now();
+            for _ in 0..50 {
+                host.pushes(&stream, "pane_updated", "t").await;
+            }
+            let asked = host.request().await;
+            assert_eq!(changed.elapsed().as_secs(), 2);
+            host.reply(shared_tab(&asked, title)).await;
+            assert_eq!(titles(&soon(updates.next()).await.unwrap().unwrap()), [None, None, Some(title)]);
+        }
+
+        host.pushes(&stream, "pane_updated", "a").await;
+        assert!(
+            timeout(Duration::from_secs(30), host.request()).await.is_err(),
+            "Agent 換標題不必重讀,標題沒變也不讀"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_that_starts_an_agent_has_a_last_message_instead_of_a_title_until_the_agent_ends() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let stream = shared_tab_followed(&mut updates, &mut host).await;
+
+        host.pushes(&stream, "pane.agent_detected", "t").await;
+        let chats = [("a", "idle", "s1"), ("b", "idle", "s2"), ("t", "idle", "s3")];
+        let stream = host.subscribes_while_showing(|asked| agents_sharing_a_tab(asked, &chats)).await;
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        assert_eq!((titles(&listed), said(&listed)), (vec![None; 3], vec![Some("/s1"), Some("/s2"), None]));
+        let (_, asked) = host.locates().await;
+        assert_eq!(entries(&asked), [("/s1", Some("v1")), ("/s2", Some("v1")), ("/s3", None)]);
+        let key = |at: usize| &asked["entries"][at]["key"];
+        host.previews(&asked, &[unchanged(key(0), "v1"), unchanged(key(1), "v1"), preview(key(2), "v1", "/s3")])
+            .await;
+        assert_eq!(said(&soon(updates.next()).await.unwrap().unwrap()), [Some("/s1"), Some("/s2"), Some("/s3")]);
+        host.pushes(&stream, "pane_updated", "t").await;
+        assert!(timeout(Duration::from_secs(30), host.request()).await.is_err(), "已經是 Agent,換標題不必重讀");
+
+        host.pushes(&stream, "pane.agent_detected", "t").await;
+        let stream = host.subscribes_while_showing(|asked| shared_tab(asked, "zsh")).await;
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        assert_eq!(
+            (titles(&listed), said(&listed)),
+            (vec![None, None, Some("zsh")], vec![Some("/s1"), Some("/s2")])
+        );
+        let (_, asked) = host.locates().await;
+        let key = |at: usize| &asked["entries"][at]["key"];
+        host.previews(&asked, &[unchanged(key(0), "v1"), unchanged(key(1), "v1")]).await;
+        host.pushes(&stream, "pane_updated", "t").await;
+        let asked = host.request().await;
+        host.reply(shared_tab(&asked, "make")).await;
+        assert_eq!(titles(&soon(updates.next()).await.unwrap().unwrap()), [None, None, Some("make")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_agents_last_message_is_checked_after_the_host_forgot_the_session() {
+        let (mut relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        shared_tab_followed(&mut updates, &mut host).await;
+
+        host.relay_closes(None).await;
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        host.subscribes_while_showing(|asked| shared_tab(asked, "vim")).await;
+        let (located, asked) = host.locates().await;
+        assert_eq!(located, ["s1", "s2"], "路徑要重新定位");
+        let key = |at: usize| &asked["entries"][at]["key"];
+        host.previews(&asked, &[preview(key(0), "v2", "斷線時說的"), preview(key(1), "v1", "/s2")])
+            .await;
+        assert_eq!(said(&soon(updates.next()).await.unwrap().unwrap()), [Some("斷線時說的"), Some("/s2")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_without_a_title_has_none() {
+        let (_relay, connection, mut host) = connected().await;
+        for (sent, expected) in [
+            (json!(null), None),
+            (json!(""), None),
+            (json!(" \u{202e} "), None),
+            (json!("make\n\u{202e}test"), Some("maketest")),
+        ] {
+            let asking = tokio::spawn({
+                let connection = connection.clone();
+                async move { connection.workspaces().await }
+            });
+            let asked = host.request().await;
+            let mut answer = shared_tab(&asked, "");
+            if sent.is_null() {
+                answer["panes"][2].as_object_mut().unwrap().remove("terminal_title_stripped");
+            } else {
+                answer["panes"][2]["terminal_title_stripped"] = sent;
+            }
+            host.reply(answer).await;
+            assert_eq!(titles(&asking.await.unwrap().unwrap()), [None, None, expected]);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn workspaces_are_read_again_every_thirty_seconds_from_a_herdr_without_events() {
-        let (_relay, connection, mut host) = connected().await;
+        let (_relay, connection, mut host) = connected_without_last_messages().await;
         let mut updates = connection.watch_workspaces();
         let chats = [("a", "idle", "s1")];
         let asked = host.request().await;
@@ -3732,7 +4530,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn lists_waiting_to_be_read_again_end_with_the_connection() {
         let chats = [("a", "idle", "s1")];
-        let (_relay, connection, mut host) = connected().await;
+        let (_relay, connection, mut host) = connected_without_last_messages().await;
         let mut workspaces = connection.watch_workspaces();
         let asked = host.request().await;
         host.reply(workspace(&asked, &chats)).await;
@@ -4582,6 +5380,95 @@ mod tests {
         assert!(matches!(soon(conversation.next()).await, Some(Ok(_))));
         drop(conversation);
         assert_eq!(soon(suggestions.next()).await, None);
+    }
+
+    fn todo(text: &str, status: TodoStatus) -> Todos {
+        let todo = ConversationTodo {
+            text: text.to_owned(),
+            status: "pending".to_owned(),
+        };
+        let mut todo = Todo::from(todo);
+        todo.status = status;
+        Todos::Listed(vec![todo])
+    }
+
+    /// 帶進度的一頁。
+    fn progressing(reset: bool, progress: Value) -> Value {
+        let mut page = page(reset, "c1", None, &[]);
+        page["progress"] = progress;
+        page
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn todos_follow_the_conversation_and_none_yet_cleared_and_not_provided_are_told_apart() {
+        let (mut relay, connection, mut host) = connected().await;
+        let mut conversation = conversation(&connection);
+        let mut todos = conversation.todos();
+        assert!(timeout(Duration::from_secs(1), todos.next()).await.is_err(), "還沒讀到");
+        let asked = opening(&mut host).await;
+        let update = |page: Value| json!({"type": "conversation.update", "stream_id": asked["stream_id"], "page": page});
+        host.reply(opened(&asked, &page(true, "c1", None, &["a"]))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided), "舊主機沒說");
+        host.reply(update(progressing(false, json!({"todos_known": true})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NoneYet));
+        host.reply(update(progressing(false, json!({"permission_mode": "plan"})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided), "後來看不出來了");
+
+        for (said, status) in [
+            ("pending", TodoStatus::Pending),
+            ("in_progress", TodoStatus::InProgress),
+            ("completed", TodoStatus::Completed),
+            ("paused", TodoStatus::Unknown),
+        ] {
+            host.reply(update(progressing(false, json!({"todos": [{"text": "寫測試", "status": said}]}))))
+                .await;
+            assert_eq!(soon(todos.next()).await, Some(todo("寫測試", status)));
+        }
+        host.reply(update(progressing(false, json!({"todos_known": true})))).await;
+        host.reply(update(page(false, "c2", None, &["b"]))).await;
+        assert!(timeout(Duration::from_secs(1), todos.next()).await.is_err(), "沒帶清單就是沒變");
+        assert_eq!(
+            soon(conversation.todos().next()).await,
+            Some(todo("寫測試", TodoStatus::Unknown)),
+            "後來才看的也有"
+        );
+        host.reply(update(progressing(false, json!({"todos_known": false})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided), "主機說不準了,不留舊的");
+        host.reply(update(progressing(false, json!({"todos": []})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::Listed(Vec::new())), "全部清掉");
+        host.reply(update(progressing(true, json!({"todos": [{"text": "舊的", "status": "pending"}]}))))
+            .await;
+        assert_eq!(soon(todos.next()).await, Some(todo("舊的", TodoStatus::Pending)), "快照裡的清單");
+
+        host.relay_closes(None).await;
+        let mut again = relay.answer().await;
+        again.starts_over().await;
+        let asked = opening(&mut again).await;
+        again.reply(opened(&asked, &progressing(true, json!({"todos_known": true})))).await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NoneYet), "重新連線後不留舊的");
+        assert!(soon(conversation.next()).await.is_some());
+        drop(conversation);
+        assert_eq!(soon(todos.next()).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn todos_of_another_source_are_not_kept_once_its_reference_is_gone() {
+        let (mut relay, connection, mut host) = connected().await;
+        let conversation = connection.conversation(&ConversationId::of_reference("ref".to_owned()));
+        let mut todos = conversation.todos();
+        let asked = host.request().await;
+        host.reply(opened(&asked, &progressing(true, json!({"todos": [{"text": "澆水", "status": "pending"}]}))))
+            .await;
+        assert_eq!(soon(todos.next()).await, Some(todo("澆水", TodoStatus::Pending)));
+
+        host.relay_closes(None).await;
+        let mut again = relay.answer().await;
+        again.starts_over().await;
+        let asked = again.request().await;
+        again
+            .reply(json!({"type": "error", "request_id": asked["request_id"], "code": "transcript_not_allowed", "message": ""}))
+            .await;
+        assert_eq!(soon(todos.next()).await, Some(Todos::NotProvided));
     }
 
     #[tokio::test(start_paused = true)]

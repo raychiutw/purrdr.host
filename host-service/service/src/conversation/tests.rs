@@ -48,6 +48,339 @@ fn lines_of(case: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn a_missing_list_only_means_none_yet_when_the_calls_can_be_seen() {
+    let known = |agent: &str, lines: &[&str]| {
+        let mut facts = ConversationFacts::default();
+        fold_facts(&mut facts, agent_of(agent).unwrap(), &records_of(lines));
+        facts.page_progress().and_then(|progress| progress.todos_known)
+    };
+    let start = r#"{"type":"session_meta","payload":{}}"#;
+    let direct = r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}"}}"#;
+    let wrapped = r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":""}}"#;
+    let claude = r#"{"type":"assistant","message":{"model":"claude-opus-5-6","content":[{"type":"tool_use","id":"a","name":"Bash","input":{}}]}}"#;
+    assert_eq!(known("codex", &[start]), None);
+    assert_eq!(known("codex", &[start, direct]), Some(true));
+    assert_eq!(known("codex", &[direct, wrapped]), None);
+    assert_eq!(known("claude", &[claude]), None);
+    let [asked, answered] = updated("8", "completed");
+    assert_eq!(known("claude", &[&asked, &answered]), Some(false), "列過但說不準");
+}
+
+#[test]
+fn a_missing_list_is_not_none_yet_when_only_part_of_the_conversation_was_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("conversation.jsonl");
+    let call = |name: &str, arguments: &str| {
+        json!({"type": "response_item", "payload": {"type": "function_call", "name": name, "arguments": arguments}}).to_string() + "\n"
+    };
+    let plan = call("update_plan", r#"{"plan":[{"step":"寫測試","status":"pending"}]}"#);
+    let said = json!({"type": "event_msg", "payload": {"type": "user_message", "message": "哈囉"}}).to_string() + "\n";
+    let read = |calls: usize| {
+        std::fs::write(&path, plan.clone() + &call("exec_command", "{}").repeat(calls) + &said).unwrap();
+        let (_, stream) = snapshot(&path, AgentKind::Codex, 1, None).unwrap();
+        let progress = stream.facts.page_progress();
+        progress.map(|progress| (progress.todos.is_some(), progress.todos_known))
+    };
+    assert_eq!(read(3), Some((true, Some(true))));
+    assert_eq!(read(LOOKBACK_LINES * 3), None, "列過的在沒讀到的那一段");
+}
+
+#[test]
+fn a_malformed_list_leaves_the_last_one() {
+    let list = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"TodoWrite","input":{"todos":[{"content":"寫測試","status":"pending"}]}}]}}"#;
+    let malformed = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"TodoWrite","input":{"todos":"寫測試"}}]}}"#;
+    let (_, progress) = facts_after("claude", &[list, malformed]);
+    assert_eq!(progress.unwrap().todos.unwrap()[0].text, "寫測試");
+}
+
+const CLAUDE_TASKS: &str = include_str!("../../../../fixtures/claude-2.1.358/tasks.jsonl");
+
+/// 每讀一行之後的待辦,連續相同的只留一份;`None` 是主機沒有提供。
+fn lists_along(lines: &[&str]) -> Vec<Option<Vec<(String, String)>>> {
+    let mut facts = ConversationFacts::default();
+    let mut lists = Vec::new();
+    for line in lines {
+        facts.apply(AgentKind::Claude, line);
+        let todos = facts.progress().and_then(|progress| progress.todos);
+        lists.push(todos.map(|todos| todos.into_iter().map(|todo| (todo.text, todo.status)).collect()));
+    }
+    lists.dedup();
+    lists
+}
+
+fn listed(items: &[(&str, &str)]) -> Option<Vec<(String, String)>> {
+    Some(items.iter().map(|(text, status)| ((*text).to_owned(), (*status).to_owned())).collect())
+}
+
+/// 一次 Task 工具呼叫與它的結果,兩行。
+fn task_call(name: &str, input: Value, result: Value) -> [String; 2] {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = format!("call-{}", CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    [
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": name, "input": input}]}}).to_string(),
+        json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": "好"}]}, "toolUseResult": result})
+            .to_string(),
+    ]
+}
+
+fn created(id: &str, subject: &str) -> [String; 2] {
+    task_call("TaskCreate", json!({"subject": subject}), json!({"task": {"id": id, "subject": subject}}))
+}
+
+fn updated(id: &str, status: &str) -> [String; 2] {
+    task_call(
+        "TaskUpdate",
+        json!({"taskId": id, "status": status}),
+        json!({"success": true, "taskId": id, "updatedFields": ["status"], "statusChange": {"from": "pending", "to": status}}),
+    )
+}
+
+/// 先一起呼叫,再依序有結果。
+fn together<const N: usize>(calls: [[String; 2]; N]) -> Vec<[String; 2]> {
+    let (asked, answered): (Vec<_>, Vec<_>) = calls.into_iter().map(|[asked, answered]| (asked, answered)).unzip();
+    let lines: Vec<String> = asked.into_iter().chain(answered).collect();
+    lines.as_chunks::<2>().0.to_vec()
+}
+
+fn last_list(calls: &[[String; 2]]) -> Option<Vec<(String, String)>> {
+    let lines: Vec<&str> = calls.iter().flatten().map(String::as_str).collect();
+    lists_along(&lines).pop().flatten()
+}
+
+#[test]
+fn recorded_claude_tasks_become_the_list_as_they_change() {
+    let lines: Vec<&str> = CLAUDE_TASKS.lines().collect();
+    assert_eq!(
+        lists_along(&lines),
+        [
+            None,
+            listed(&[("整理標籤", "pending")]),
+            listed(&[("整理標籤", "pending"), ("更新說明", "pending")]),
+            listed(&[("整理標籤", "pending"), ("更新說明", "pending"), ("發行", "pending")]),
+            listed(&[("整理標籤", "in_progress"), ("更新說明", "pending"), ("發行", "pending")]),
+            listed(&[("整理標籤", "completed"), ("更新說明", "pending"), ("發行", "pending")]),
+            listed(&[("整理標籤", "completed"), ("更新說明文件", "in_progress"), ("發行", "pending")]),
+            listed(&[("整理標籤", "completed"), ("更新說明文件", "in_progress")]),
+            listed(&[("整理標籤", "completed"), ("更新說明文件", "in_progress"), ("接著做", "pending")]),
+        ]
+    );
+}
+
+#[test]
+fn claude_tasks_read_from_the_middle_are_not_shown_until_the_whole_list_is_seen() {
+    let lines: Vec<&str> = CLAUDE_TASKS.lines().skip(4).collect();
+    assert_eq!(
+        lists_along(&lines),
+        [
+            None,
+            listed(&[("整理標籤", "completed"), ("更新說明文件", "in_progress")]),
+            listed(&[("整理標籤", "completed"), ("更新說明文件", "in_progress"), ("接著做", "pending")]),
+        ]
+    );
+}
+
+#[test]
+fn claude_tasks_someone_else_touched_are_not_shown() {
+    let first = created("1", "一");
+    assert_eq!(last_list(&[first.clone(), created("3", "三")]), None, "少了第 2 項");
+    assert_eq!(last_list(&[first.clone(), updated("2", "completed")]), None, "改了沒看過的");
+    let without_details = task_call("TaskUpdate", json!({"taskId": "1", "status": "completed"}), Value::Null);
+    assert_eq!(last_list(&[first.clone(), without_details]), None, "看不出結果");
+    assert_eq!(last_list(&[created("a", "一")]), None, "不認得的編號");
+    assert_eq!(last_list(&[first.clone(), first]), listed(&[("一", "pending")]), "從 1 重新編");
+}
+
+#[test]
+fn a_claude_task_that_was_changed_out_of_sight_is_not_shown() {
+    let mut finished = updated("1", "completed");
+    finished[1] = finished[1].replace(r#""from":"pending""#, r#""from":"in_progress""#);
+    assert!(finished[1].contains("in_progress"));
+    assert_eq!(last_list(&[created("1", "一"), finished]), None);
+}
+
+#[test]
+fn numbers_are_still_checked_after_the_whole_list_was_seen() {
+    let whole = |ids: &[&str]| {
+        let tasks: Vec<_> = ids.iter().map(|id| json!({"id": id, "subject": id, "status": "pending"})).collect();
+        task_call("TaskList", json!({}), json!({"tasks": tasks}))
+    };
+    let joined = |ids: &[&str]| listed(&ids.iter().map(|id| (*id, "pending")).collect::<Vec<_>>());
+    assert_eq!(
+        last_list(&[whole(&["2", "3"]), created("5", "5")]),
+        joined(&["2", "3", "5"]),
+        "第 4 項可能早就刪了"
+    );
+    assert_eq!(last_list(&[whole(&["2", "3"]), created("5", "5"), created("7", "7")]), None);
+    assert_eq!(last_list(&[created("1", "1"), whole(&["1"]), created("3", "3")]), None);
+    assert_eq!(last_list(&[whole(&["2", "3"]), created("1", "1")]), joined(&["1"]), "重新編號");
+}
+
+#[test]
+fn a_whole_list_read_while_something_else_changed_is_not_used() {
+    let [asked, answered] = task_call("TaskList", json!({}), json!({"tasks": [{"id": "1", "subject": "一", "status": "pending"}]}));
+    let [finishing, finished] = updated("1", "completed");
+    let lines = [created("1", "一"), [asked, finishing], [finished, answered]];
+    assert_eq!(last_list(&lines), listed(&[("一", "completed")]));
+}
+
+#[test]
+fn a_forked_claude_conversation_starts_its_own_list() {
+    let forked: Vec<&str> = include_str!("../../../../fixtures/claude-2.1.358/tasks-forked.jsonl").lines().collect();
+    let lists = lists_along(&forked);
+    assert_eq!(lists[lists.len() - 2..], [None, listed(&[("分支", "pending")])]);
+    let mut again = vec![created("1", "舊一"), created("2", "舊二")];
+    again.extend(together([created("2", "新二"), created("1", "新一")]));
+    assert_eq!(last_list(&again), listed(&[("新一", "pending"), ("新二", "pending")]), "接著列的");
+    let from_the_middle = [created("3", "舊三"), created("1", "新一"), created("2", "新二")];
+    assert_eq!(last_list(&from_the_middle), listed(&[("新一", "pending"), ("新二", "pending")]), "只讀到後半段");
+    let after_a_change_out_of_sight = [updated("5", "completed"), created("6", "舊六"), created("1", "新一")];
+    assert_eq!(last_list(&after_a_change_out_of_sight), listed(&[("新一", "pending")]));
+}
+
+#[test]
+fn claude_tasks_asked_for_together_after_a_fork_are_all_kept() {
+    for old in [vec!["1"], vec!["1", "2"], vec!["1", "2", "3"]] {
+        let mut calls: Vec<_> = old.into_iter().map(|id| created(id, "舊")).collect();
+        let ([first, first_done], [second, second_done]) = (created("1", "新一"), created("2", "新二"));
+        calls.extend([[first, second], [second_done, first_done]]);
+        assert_eq!(last_list(&calls), listed(&[("新一", "pending"), ("新二", "pending")]));
+    }
+}
+
+#[test]
+fn a_whole_list_may_arrive_before_the_task_it_already_has() {
+    let [creating, done] = created("2", "二");
+    let tasks = json!([{"id": "1", "subject": "一", "status": "pending"}, {"id": "2", "subject": "二", "status": "pending"}]);
+    let [asked, answered] = task_call("TaskList", json!({}), json!({"tasks": tasks}));
+    let lines = [created("1", "一"), [creating, asked], [answered, done]];
+    assert_eq!(last_list(&lines), listed(&[("一", "pending"), ("二", "pending")]));
+}
+
+/// 互動模式第 `second` 秒的兩行。
+fn typed_at(second: u32, lines: [String; 2]) -> [String; 2] {
+    lines.map(|line| {
+        let mut line: Value = serde_json::from_str(&line).unwrap();
+        line["entrypoint"] = json!("cli");
+        line["timestamp"] = json!(format!("2026-12-30T11:41:{second:02}.000Z"));
+        line.to_string()
+    })
+}
+
+#[test]
+fn a_finished_list_stays_for_the_few_seconds_claude_keeps_it() {
+    let next_after = |waited: u32| {
+        last_list(&[
+            typed_at(0, created("1", "一")),
+            typed_at(1, updated("1", "completed")),
+            typed_at(1 + waited, created("2", "二")),
+        ])
+    };
+    assert_eq!(next_after(4), listed(&[("一", "completed"), ("二", "pending")]));
+    assert_eq!(next_after(6), listed(&[("二", "pending")]));
+}
+
+#[test]
+fn reopening_a_task_claude_already_cleared_does_not_hide_the_next_list() {
+    let reopening = task_call(
+        "TaskUpdate",
+        json!({"taskId": "1", "status": "in_progress"}),
+        json!({"success": false, "taskId": "1", "updatedFields": [], "error": "Task not found"}),
+    );
+    let calls = [
+        typed_at(0, created("1", "一")),
+        typed_at(1, updated("1", "completed")),
+        typed_at(20, reopening),
+        typed_at(21, created("2", "二")),
+    ];
+    assert_eq!(last_list(&calls[..3]), listed(&[]));
+    assert_eq!(last_list(&calls), listed(&[("二", "pending")]));
+}
+
+#[test]
+fn list_previews_leave_out_claude_tasks() {
+    let mut facts = ConversationFacts::default();
+    for line in created("1", "一") {
+        facts.apply(AgentKind::Claude, &line);
+    }
+    assert!(facts.progress().is_some());
+    assert_eq!(facts.preview_progress(), None);
+}
+
+#[test]
+fn a_finished_list_claude_cleared_does_not_come_back_with_the_next_one() {
+    let recorded = include_str!("../../../../fixtures/claude-2.1.358/tasks-all-done.jsonl");
+    let done = listed(&[("甲", "completed"), ("乙", "completed")]);
+    let lists = lists_along(&recorded.lines().collect::<Vec<_>>());
+    assert_eq!(lists[lists.len() - 2..], [done, listed(&[("丙", "pending")])]);
+    let not_interactive = recorded.replace(r#""entrypoint":"cli""#, r#""entrypoint":"sdk-cli""#);
+    let until_created: Vec<&str> = not_interactive.lines().take_while(|line| !line.contains(r#""tasks":["#)).collect();
+    assert_eq!(
+        lists_along(&until_created).pop().flatten(),
+        listed(&[("甲", "completed"), ("乙", "completed"), ("丙", "pending")])
+    );
+}
+
+#[test]
+fn claude_tasks_created_together_may_finish_out_of_order() {
+    let tenth = together(["2", "1", "10", "3", "4", "5", "6", "7", "8", "9"].map(|id| created(id, id)));
+    let ordered: Vec<_> = (1..=10).map(|id| (id.to_string(), "pending".to_owned())).collect();
+    assert_eq!(last_list(&tenth), Some(ordered));
+}
+
+#[test]
+fn a_failed_task_call_changes_nothing() {
+    let mut failed = task_call("TaskUpdate", json!({"taskId": "1", "status": "completed"}), json!("Error: 擋下"));
+    failed[1] = failed[1].replace(r#""type":"tool_result""#, r#""type":"tool_result","is_error":true"#);
+    assert!(failed[1].contains("is_error"));
+    assert_eq!(last_list(&[created("1", "一"), failed]), listed(&[("一", "pending")]));
+}
+
+#[test]
+fn deleting_every_claude_task_leaves_an_empty_list() {
+    assert_eq!(last_list(&[created("1", "一"), updated("1", "deleted")]), listed(&[]));
+}
+
+#[test]
+fn claude_task_subjects_are_redacted() {
+    let secret = "用 ghp_abcdefghijklmnopqrstuvwxyz0123456789 測";
+    assert_eq!(last_list(&[created("1", secret)]), listed(&[("用 [REDACTED] 測", "pending")]));
+}
+
+#[test]
+fn the_tasks_of_a_claude_subagent_are_not_the_conversations() {
+    let inner = created("2", "子").map(|line| {
+        let mut line: Value = serde_json::from_str(&line).unwrap();
+        line["isSidechain"] = json!(true);
+        line.to_string()
+    });
+    assert_eq!(last_list(&[created("1", "一"), inner]), listed(&[("一", "pending")]));
+}
+
+#[test]
+fn the_list_claude_wrote_last_is_the_one_shown() {
+    let written = task_call("TodoWrite", json!({"todos": [{"content": "寫測試", "status": "pending"}]}), json!({}));
+    assert_eq!(last_list(&[created("1", "一"), written.clone()]), listed(&[("寫測試", "pending")]));
+    assert_eq!(last_list(&[written, created("1", "一")]), listed(&[("一", "pending")]));
+}
+
+#[test]
+fn recorded_codex_plans_are_listed_only_when_the_call_itself_is_recorded() {
+    let progress = |recorded: &str| {
+        let mut facts = ConversationFacts::default();
+        fold_facts(&mut facts, AgentKind::Codex, &records_of(&recorded.lines().collect::<Vec<_>>()));
+        serde_json::to_value(facts.page_progress()).unwrap()
+    };
+    assert_eq!(
+        progress(include_str!("../../../../fixtures/codex-0.173.0/update-plan-direct.jsonl")),
+        json!({"todos": [{"text": "寫測試", "status": "in_progress"}, {"text": "實作", "status": "pending"}], "todos_known": true})
+    );
+    assert_eq!(
+        progress(include_str!("../../../../fixtures/codex-0.173.0/update-plan-in-exec.jsonl")),
+        Value::Null
+    );
+}
+
+#[test]
 fn metadata_and_progress_match_the_shared_cases() {
     let cases = cases();
     let facts = cases["facts"].as_array().unwrap();

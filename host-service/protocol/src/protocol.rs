@@ -1807,13 +1807,16 @@ pub struct ConversationMetadata {
     pub approval_policy: Option<String>,
 }
 
-/// 對話的進度(最新值)。context 採主機服務口徑(ADR-0023,同 transcript.update.context,另加 Pi/OMP:contextSnapshot.promptTokens,沒有就 input + cacheRead + cacheWrite,中斷或出錯的輪次不算);Grok 沒有。todos 是最新一份整份清單(Claude 的 TodoWrite、Codex 的 update_plan)。
+/// 對話的進度(最新值)。context 採主機服務口徑(ADR-0023,同 transcript.update.context,另加 Pi/OMP:contextSnapshot.promptTokens,沒有就 input + cacheRead + cacheWrite,中斷或出錯的輪次不算);Grok 沒有。todos 是最新一份整份清單(Claude 的 TodoWrite 或 Task 工具、Codex 的 update_plan);Task 工具只記改了什麼,主機沒讀到全部時不帶,herdr 對話的列表預覽接著上次讀,一律不帶。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<TranscriptContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todos: Option<Vec<ConversationTodo>>,
+    /// 主機看得出這段對話有沒有列待辦(目前只有直接呼叫工具的 Codex):true 而沒有 todos 就是還沒列過,主機從頭讀過才會這樣說。false 是列過但主機說不準現在的內容,之前的清單不算數。沒有這欄又沒有 todos 時,不知道有沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todos_known: Option<bool>,
     /// Claude 的目前權限模式(對話紀錄最後一筆 permission-mode 行或使用者行的 permissionMode;default、manual 也算 normal,bypass 算 bypassPermissions;認不得的值略過)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
@@ -2718,7 +2721,7 @@ pub struct TabCreateResult {
     pub root_pane_id: String,
 }
 
-/// 關閉 tab(herdr tab.close):裡面的 pane 與程序都會停止。關掉 workspace 的最後一個 tab 時,herdr 連 workspace 一起關(實測 herdr 0.9.5:仍回成功、不回錯誤);若那是 herdr 唯一的 workspace,herdr 會另開一個空的新 workspace(新的 workspace_id)。app 要關最後一個 tab 前應先提示使用者「會一併關閉這個 Workspace」。tab 不存在時以 herdr_error 回報(herdr_code tab_not_found)。
+/// 關閉 tab(herdr tab.close):裡面的 pane 與程序都會停止。關掉 workspace 的最後一個 tab 時,herdr 連 workspace 一起關(實測 herdr 0.9.5:仍回成功、不回錯誤);若那是 herdr 唯一的 workspace,herdr 會另開一個空的新 workspace(新的 workspace_id)。app 要關最後一個 tab 前應先提示使用者「會一併關閉這個 Workspace」。關掉最後一個 tab 會連同 repo 的 worktree workspace 一起關時不關,回報和 workspace.close 相同的錯誤與 open_worktrees;主機送出前先確認,確認不了就不關。tab 不存在時以 herdr_error 回報(herdr_code tab_not_found)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TabClose {
     pub request_id: String,
@@ -2731,7 +2734,7 @@ pub struct TabCloseResult {
     pub request_id: String,
 }
 
-/// 關閉 workspace(herdr workspace.close):裡面的 tab、pane 與程序都會停止。不連同 worktree 群組一起關，同 repo 的 worktree workspace 還開著時以 herdr_error 回報(herdr_code workspace_group_close_required)。
+/// 關閉 workspace(herdr workspace.close):裡面的 tab、pane 與程序都會停止。不連同 worktree 群組一起關，同 repo 的 worktree workspace 還開著時以 herdr_error 回報(herdr_code workspace_group_close_required),擋住的在 open_worktrees。herdr 0.9.0 之前會一起關掉它們,主機先確認並以同一個錯誤擋下;確認不了就不關。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceClose {
     pub request_id: String,
@@ -4538,6 +4541,9 @@ pub struct AgentActivationItem {
     /// 原因的安全摘要(英文,給人看;已去控制字元、家目錄換成 ~、最多 400 字元)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// reason 是 agent_integration_herdr_too_old 時,至少需要的 herdr 版本(正式版,例如 0.7.5)。省略是主機說不出來,或主機較舊。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_herdr_version: Option<String>,
 }
 
 /// installed:已裝好;not_installed:沒裝;installing:安裝中(主機目前不會在回覆裡留這個值,保留給之後);failed:這次安裝失敗(附 reason);locked:被使用者或組織的設定鎖住無法開啟(例如 Claude Code 的 disableAllHooks);not_applicable:這種 Agent 沒有這一項。列舉容許未知值。
@@ -6529,12 +6535,18 @@ pub struct ErrorMessage {
     /// code 是 herdr_error 時，herdr 原本的錯誤碼。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_code: Option<String>,
+    /// code 是 herdr_capability_missing 或 agent_integration_herdr_too_old 時,至少需要的 herdr 版本(正式版,例如 0.7.5)。省略是主機說不出來,或主機較舊。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_herdr_version: Option<String>,
     /// code 是 herdr_unavailable 或 may_have_reached_herdr 是 false,且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_state: Option<HerdrReadiness>,
     /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼拒絕了這個改變(herdr_code),或與 herdr 無關的錯誤。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub may_have_reached_herdr: Option<bool>,
+    /// herdr_code 是 workspace_group_close_required 或 confirmation_required 時,同一個 repo 還開著而擋住關閉的 worktree:各自的 Workspace 與它的名稱,至少一個。省略是主機說不準有哪些,或主機較舊。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_worktrees: Option<Vec<Workspace>>,
     /// code 是 device_approval_closed 時,true 是這次的驗證碼不對而且錯滿 5 次,這筆因此作廢。省略是別的原因已經結束,或主機較舊而沒有說。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_attempts_exceeded: Option<bool>,

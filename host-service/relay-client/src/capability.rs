@@ -2,6 +2,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use purrdr_relay_wire::pairing_wire::host_fingerprint;
+
+use crate::handshake::key_from_hex;
 use crate::resume::Link;
 
 /// 主機服務不一定有的功能。沒有時,需要它的操作回 [`Error::HostTooOld`](crate::Error::HostTooOld),什麼都不送。
@@ -128,85 +131,156 @@ pub enum Capability {
     LoginShells,
     /// 主機使用中繼的狀態與今天的用量。
     RelayUsage,
+    /// 替已加入的裝置換一份經中繼連線的憑證。主機服務沒有啟用中繼時也沒有。
+    RelayCredentials,
 }
 
 /// 怎麼看出主機有沒有一項功能。
 enum Sign {
-    /// 打招呼時宣告的功能名稱。
-    Feature(&'static str),
+    /// 打招呼時宣告的功能名稱,與第一個宣告它的正式版。
+    Feature(&'static str, (u32, u32, u32)),
     /// 沒有功能名稱的,看主機服務的版本。
-    Since(u32, u32, u32),
+    Since((u32, u32, u32)),
 }
 
 impl Capability {
     fn sign(self) -> Sign {
         match self {
-            Capability::Conversations => Sign::Feature("conversation_channel"),
-            Capability::Suggestions => Sign::Feature("pane_screen_state"),
-            Capability::Stop => Sign::Feature("agent_stop"),
-            Capability::StopOne => Sign::Feature("agent_stop_one"),
-            Capability::ForceStop => Sign::Since(0, 7, 0),
-            Capability::Approvals => Sign::Feature("agent_requests"),
-            Capability::ApprovalCompleteness => Sign::Feature("approval_completeness"),
-            Capability::DenyReason => Sign::Feature("deny_reason"),
-            Capability::Questions => Sign::Feature("agent_questions"),
-            Capability::ScreenRequests => Sign::Feature("screen_requests"),
-            Capability::TerminalReplay => Sign::Feature("terminal_replay"),
-            Capability::Workspaces => Sign::Since(0, 17, 0),
-            Capability::NewChats => Sign::Since(0, 22, 0),
-            Capability::RenameTab => Sign::Since(0, 13, 1),
-            Capability::CloseTab => Sign::Since(0, 15, 0),
-            Capability::ChangeWorkspaces => Sign::Since(0, 6, 1),
-            Capability::Worktrees => Sign::Since(0, 6, 1),
-            Capability::GitProjects => Sign::Since(0, 7, 0),
-            Capability::FolderSessions => Sign::Since(0, 7, 0),
-            Capability::AllSessions => Sign::Feature("sessions_list_all"),
-            Capability::Folders => Sign::Since(0, 12, 0),
-            Capability::LaunchOptions => Sign::Feature("agent_launch_options"),
-            Capability::OtherSources => Sign::Feature("agent_sources"),
-            Capability::OtherTerminalSizes => Sign::Feature("agent_terminal_fit"),
-            Capability::OtherControls => Sign::Feature("agent_source_controls"),
-            Capability::OtherUsage => Sign::Feature("agent_source_usage"),
-            Capability::Ades => Sign::Feature("ade_status"),
-            Capability::Creations => Sign::Feature("ade_creates"),
-            Capability::SourceCreation => Sign::Feature("agent_source_create"),
-            Capability::PermissionModes => Sign::Feature("launch_permission_modes"),
-            Capability::Controls => Sign::Feature("agent_controls"),
-            Capability::SwitchControls => Sign::Feature("agent_controls_switch"),
-            Capability::SwitchWhileWorking => Sign::Feature("agent_controls_switch_working"),
-            Capability::Ultracode => Sign::Feature("agent_controls_ultracode"),
-            Capability::Usage => Sign::Since(0, 19, 0),
-            Capability::Workflows => Sign::Feature("workflow_parsed"),
-            Capability::ToolOutput => Sign::Feature("paged_tool_output"),
-            Capability::Changes => Sign::Since(0, 7, 0),
-            Capability::Renames => Sign::Feature("git_renames"),
-            Capability::SlashCommands => Sign::Feature("slash_list_agents"),
-            Capability::OtherSlashCommands => Sign::Feature("slash_list_sources"),
-            Capability::Attachments => Sign::Since(0, 6, 1),
-            Capability::Files => Sign::Since(0, 4, 0),
-            Capability::Notes => Sign::Since(0, 22, 0),
-            Capability::NoteActions => Sign::Feature("you_should_know_actions"),
-            Capability::AgentActivation => Sign::Feature("agent_activation"),
-            Capability::PairedDevices => Sign::Since(0, 6, 1),
-            Capability::DeviceDetails => Sign::Feature("paired_device_details"),
-            Capability::NewDevices => Sign::Feature("device_approval"),
-            Capability::HostServiceUpdates => Sign::Since(0, 6, 1),
-            Capability::UpdateChannels => Sign::Feature("update_channel"),
-            Capability::HerdrSetup => Sign::Feature("herdr_setup"),
-            Capability::HerdrUpdate => Sign::Feature("herdr_update"),
-            Capability::StatusBar => Sign::Since(0, 29, 1),
-            Capability::RelayUsage => Sign::Since(0, 26, 0),
-            Capability::FileManagement => Sign::Feature("file_management"),
-            Capability::FolderUploads => Sign::Feature("folder_upload"),
-            Capability::LargeFolderUploads => Sign::Feature("large_folder_upload"),
-            Capability::SameNameChoices => Sign::Feature("file_conflicts"),
-            Capability::LoginShells => Sign::Feature("login_shell"),
+            Capability::Conversations => Sign::Feature("conversation_channel", (0, 22, 0)),
+            Capability::Suggestions => Sign::Feature("pane_screen_state", (0, 27, 0)),
+            Capability::Stop => Sign::Feature("agent_stop", (0, 30, 0)),
+            Capability::StopOne => Sign::Feature("agent_stop_one", (0, 31, 0)),
+            Capability::ForceStop => Sign::Since((0, 7, 0)),
+            Capability::Approvals => Sign::Feature("agent_requests", (0, 20, 0)),
+            Capability::ApprovalCompleteness => Sign::Feature("approval_completeness", (0, 31, 0)),
+            Capability::DenyReason => Sign::Feature("deny_reason", (0, 23, 0)),
+            Capability::Questions => Sign::Feature("agent_questions", (0, 20, 0)),
+            Capability::ScreenRequests => Sign::Feature("screen_requests", (0, 27, 0)),
+            Capability::TerminalReplay => Sign::Feature("terminal_replay", (0, 23, 0)),
+            Capability::Workspaces => Sign::Since((0, 17, 0)),
+            Capability::NewChats => Sign::Since((0, 22, 0)),
+            Capability::RenameTab => Sign::Since((0, 13, 1)),
+            Capability::CloseTab => Sign::Since((0, 15, 0)),
+            Capability::ChangeWorkspaces => Sign::Since((0, 6, 1)),
+            Capability::Worktrees => Sign::Since((0, 6, 1)),
+            Capability::GitProjects => Sign::Since((0, 7, 0)),
+            Capability::FolderSessions => Sign::Since((0, 7, 0)),
+            Capability::AllSessions => Sign::Feature("sessions_list_all", (0, 29, 1)),
+            Capability::Folders => Sign::Since((0, 12, 0)),
+            Capability::LaunchOptions => Sign::Feature("agent_launch_options", (0, 29, 1)),
+            Capability::OtherSources => Sign::Feature("agent_sources", (0, 30, 0)),
+            Capability::OtherTerminalSizes => Sign::Feature("agent_terminal_fit", (0, 31, 0)),
+            Capability::OtherControls => Sign::Feature("agent_source_controls", (0, 31, 0)),
+            Capability::OtherUsage => Sign::Feature("agent_source_usage", (0, 31, 0)),
+            Capability::Ades => Sign::Feature("ade_status", (0, 31, 0)),
+            Capability::Creations => Sign::Feature("ade_creates", (0, 31, 0)),
+            Capability::SourceCreation => Sign::Feature("agent_source_create", (0, 31, 0)),
+            Capability::PermissionModes => Sign::Feature("launch_permission_modes", (0, 31, 0)),
+            Capability::Controls => Sign::Feature("agent_controls", (0, 27, 0)),
+            Capability::SwitchControls => Sign::Feature("agent_controls_switch", (0, 27, 0)),
+            Capability::SwitchWhileWorking => Sign::Feature("agent_controls_switch_working", (0, 30, 0)),
+            Capability::Ultracode => Sign::Feature("agent_controls_ultracode", (0, 27, 0)),
+            Capability::Usage => Sign::Since((0, 19, 0)),
+            Capability::Workflows => Sign::Feature("workflow_parsed", (0, 22, 0)),
+            Capability::ToolOutput => Sign::Feature("paged_tool_output", (0, 23, 0)),
+            Capability::Changes => Sign::Since((0, 7, 0)),
+            Capability::Renames => Sign::Feature("git_renames", (0, 31, 0)),
+            Capability::SlashCommands => Sign::Feature("slash_list_agents", (0, 29, 1)),
+            Capability::OtherSlashCommands => Sign::Feature("slash_list_sources", (0, 31, 0)),
+            Capability::Attachments => Sign::Since((0, 6, 1)),
+            Capability::Files => Sign::Since((0, 4, 0)),
+            Capability::Notes => Sign::Since((0, 22, 0)),
+            Capability::NoteActions => Sign::Feature("you_should_know_actions", (0, 22, 0)),
+            Capability::AgentActivation => Sign::Feature("agent_activation", (0, 29, 1)),
+            Capability::PairedDevices => Sign::Since((0, 6, 1)),
+            Capability::DeviceDetails => Sign::Feature("paired_device_details", (0, 30, 0)),
+            Capability::NewDevices => Sign::Feature("device_approval", (0, 23, 0)),
+            Capability::HostServiceUpdates => Sign::Since((0, 6, 1)),
+            Capability::UpdateChannels => Sign::Feature("update_channel", (0, 23, 0)),
+            Capability::HerdrSetup => Sign::Feature("herdr_setup", (0, 30, 0)),
+            Capability::HerdrUpdate => Sign::Feature("herdr_update", (0, 31, 0)),
+            Capability::StatusBar => Sign::Since((0, 29, 1)),
+            Capability::RelayUsage => Sign::Since((0, 26, 0)),
+            Capability::RelayCredentials => Sign::Feature("relay_access", (0, 26, 0)),
+            Capability::FileManagement => Sign::Feature("file_management", (0, 24, 0)),
+            Capability::FolderUploads => Sign::Feature("folder_upload", (0, 22, 0)),
+            Capability::LargeFolderUploads => Sign::Feature("large_folder_upload", (0, 31, 0)),
+            Capability::SameNameChoices => Sign::Feature("file_conflicts", (0, 31, 0)),
+            Capability::LoginShells => Sign::Feature("login_shell", (0, 23, 0)),
         }
+    }
+
+    /// 第一個有這項功能的正式版。
+    fn since(self) -> ReleaseVersion {
+        let (Sign::Feature(_, since) | Sign::Since(since)) = self.sign();
+        ReleaseVersion::from(since)
+    }
+
+    /// 連線時要求了其他來源,主機才宣告的。
+    fn is_only_on_request(self) -> bool {
+        matches!(
+            self,
+            Capability::OtherTerminalSizes | Capability::OtherControls | Capability::OtherUsage | Capability::SourceCreation
+        )
     }
 }
 
 /// 主版、次版、修訂,與是不是正式版;beta 比同版號的正式版舊。
 pub(crate) type Version = (u32, u32, u32, bool);
+
+/// 一個正式版的版本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub struct ReleaseVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl ReleaseVersion {
+    /// 不是正式版的寫法就是空的。
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        let (major, minor, patch, is_release) = version(text)?;
+        is_release.then_some(ReleaseVersion::from((major, minor, patch)))
+    }
+
+    fn as_version(self) -> Version {
+        (self.major, self.minor, self.patch, true)
+    }
+}
+
+impl From<(u32, u32, u32)> for ReleaseVersion {
+    fn from((major, minor, patch): (u32, u32, u32)) -> Self {
+        ReleaseVersion { major, minor, patch }
+    }
+}
+
+impl std::fmt::Display for ReleaseVersion {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// 主機的作業系統。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HostOs {
+    MacOs,
+    Linux,
+    Windows,
+}
+
+impl HostOs {
+    /// 不認得的是空的。
+    fn of(text: &str) -> Option<Self> {
+        match text {
+            "macos" => Some(HostOs::MacOs),
+            "linux" => Some(HostOs::Linux),
+            "windows" => Some(HostOs::Windows),
+            _ => None,
+        }
+    }
+}
 
 /// 看不懂的版本是空的,當成什麼都沒有。
 pub(crate) fn version(text: &str) -> Option<Version> {
@@ -225,6 +299,8 @@ struct Facts {
     read_only: bool,
     features: Vec<String>,
     host_id: Option<String>,
+    host_fingerprint: Option<String>,
+    os: Option<HostOs>,
     home: Option<String>,
     host_service_version: String,
     version: Option<Version>,
@@ -237,6 +313,11 @@ impl Greeting {
             read_only: welcome.read_only,
             features: welcome.features.unwrap_or_default(),
             host_id: welcome.host_id,
+            host_fingerprint: welcome
+                .host_identity
+                .and_then(|identity| key_from_hex(&identity.noise_public_key))
+                .map(|key| host_fingerprint(&key)),
+            os: welcome.host_os.as_deref().and_then(HostOs::of),
             home: welcome.home_directory,
             version: version(&welcome.host_service_version),
             host_service_version: welcome.host_service_version,
@@ -251,6 +332,15 @@ impl Greeting {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).host_id.clone()
     }
 
+    /// 經中繼連線時用來核對主機的指紋;太舊的主機沒有。
+    pub(crate) fn host_fingerprint(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).host_fingerprint.clone()
+    }
+
+    pub(crate) fn os(&self) -> Option<HostOs> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).os
+    }
+
     /// 主機使用者家目錄的完整路徑。
     pub(crate) fn home(&self) -> Option<String> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).home.clone()
@@ -262,10 +352,24 @@ impl Greeting {
     }
 
     pub(crate) fn supports(&self, capability: Capability) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).supports(capability)
+    }
+
+    /// 主機太舊而沒有這項功能時,至少要更新到哪一版;說不出來是空的。
+    pub(crate) fn needed_version(&self, capability: Capability) -> Option<ReleaseVersion> {
         let facts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_old = facts.version? < capability.since().as_version();
+        let could_have_sources = facts.version? >= Capability::OtherSources.since().as_version();
+        let was_not_requested = capability.is_only_on_request() && could_have_sources && !facts.supports(Capability::OtherSources);
+        (is_old && !was_not_requested && !facts.supports(capability)).then(|| capability.since())
+    }
+}
+
+impl Facts {
+    fn supports(&self, capability: Capability) -> bool {
         match capability.sign() {
-            Sign::Feature(name) => facts.features.iter().any(|feature| feature == name),
-            Sign::Since(major, minor, patch) => facts.version >= Some((major, minor, patch, true)),
+            Sign::Feature(name, _) => self.features.iter().any(|feature| feature == name),
+            Sign::Since(since) => self.version >= Some(ReleaseVersion::from(since).as_version()),
         }
     }
 }

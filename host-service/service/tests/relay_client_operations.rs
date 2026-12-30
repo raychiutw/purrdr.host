@@ -364,7 +364,7 @@ impl Home {
         self.write_for("w1:p1", lines);
     }
 
-    fn write_for(&self, pane: &str, lines: &str) {
+    pub(crate) fn write_for(&self, pane: &str, lines: &str) {
         let folder = self.transcript().parent().unwrap().to_owned();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(format!("session-{}.jsonl", pane.replace(':', "-"))), lines).unwrap();

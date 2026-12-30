@@ -27,6 +27,10 @@ use crate::transcript_json::{normalized_date, string, truncated};
 use crate::transcript_reader::{CallLookup, Options, Resume, Span, Transcript};
 use crate::transcript_reads;
 
+mod claude_tasks;
+
+use claude_tasks::ClaudeTasks;
+
 /// 快照往前讀的預設與最大 byte 數(單次讀取的上限)。
 const DEFAULT_SNAPSHOT_BYTES: u64 = 4 << 20;
 const MAX_SNAPSHOT_BYTES: u64 = 8 << 20;
@@ -89,6 +93,14 @@ fn validated_cursor(path: &Path, offset: u64, expected: &str) -> Option<(Vec<u8>
 
 // MARK: - metadata 與進度
 
+const NO_PROGRESS: ConversationProgress = ConversationProgress {
+    context: None,
+    todos: None,
+    todos_known: None,
+    permission_mode: None,
+    observed_permission_modes: None,
+};
+
 /// 從對話紀錄逐行讀出的最新狀態;較晚的值覆蓋較早的。
 #[derive(Debug, Clone, Default)]
 pub struct ConversationFacts {
@@ -97,6 +109,15 @@ pub struct ConversationFacts {
     approval_policy: Option<String>,
     context: Option<TranscriptContext>,
     todos: Option<Vec<ConversationTodo>>,
+    /// 用 Task 工具列的;`uses_tasks` 是最近一次列待辦用的就是它。
+    tasks: ClaudeTasks,
+    uses_tasks: bool,
+    /// Codex 直接呼叫過工具。
+    calls_tools: bool,
+    /// Codex 把工具包在程式裡呼叫,裡面有沒有列待辦看不出來。
+    wraps_tools: bool,
+    /// 只讀到一部分,更早的沒有看過。
+    misses_earlier: bool,
     permission_mode: Option<&'static str>,
     observed_permission_modes: Vec<&'static str>,
     /// 最後一筆 `/effort ultracode` 指令輸出的結果(`on`／`off`;Claude Code)。
@@ -139,14 +160,36 @@ impl ConversationFacts {
     pub fn progress(&self) -> Option<ConversationProgress> {
         let progress = ConversationProgress {
             context: self.context.clone(),
-            todos: self.todos.clone(),
+            todos: if self.uses_tasks { self.tasks.todos() } else { self.todos.clone() },
+            todos_known: None,
             permission_mode: self.permission_mode.map(str::to_owned),
             observed_permission_modes: (!self.observed_permission_modes.is_empty())
                 .then(|| self.observed_permission_modes.iter().map(|mode| (*mode).to_owned()).collect()),
         };
-        let is_empty =
-            progress.context.is_none() && progress.todos.is_none() && progress.permission_mode.is_none() && progress.observed_permission_modes.is_none();
-        (!is_empty).then_some(progress)
+        unless_empty(progress)
+    }
+
+    /// 對話頁用的進度,也說看不看得出有沒有待辦。
+    pub(crate) fn page_progress(&self) -> Option<ConversationProgress> {
+        let todos_known = if self.uses_tasks && self.tasks.todos().is_none() {
+            Some(false)
+        } else {
+            (self.calls_tools && !self.wraps_tools && !self.misses_earlier).then_some(true)
+        };
+        if todos_known.is_none() {
+            return self.progress();
+        }
+        Some(ConversationProgress {
+            todos_known,
+            ..self.progress().unwrap_or(NO_PROGRESS)
+        })
+    }
+
+    /// 列表預覽用的進度。接著上次讀的那一段看不出 Task 工具的整份清單,app 會沿用舊的,所以都不帶。
+    fn preview_progress(mut self) -> Option<ConversationProgress> {
+        self.tasks = ClaudeTasks::default();
+        self.uses_tasks = false;
+        self.progress()
     }
 
     /// Agent 版本:只認長得像版本的字串(英數、點、連字號、加號,最多 32 字元),不收任意文字。
@@ -215,9 +258,15 @@ impl ConversationFacts {
                 }
                 let content = message.and_then(|message| message.get("content")).and_then(Value::as_array);
                 for block in content.into_iter().flatten().filter_map(Value::as_object) {
-                    if string(block, "type") == Some("tool_use") && string(block, "name") == Some("TodoWrite") {
-                        let items = block.get("input").and_then(|input| input.get("todos")).and_then(Value::as_array);
-                        self.todos = Some(items.into_iter().flatten().filter_map(|item| todo(item, "content")).collect());
+                    if string(block, "type") != Some("tool_use") {
+                        continue;
+                    }
+                    self.tasks.call(block);
+                    if string(block, "name") == Some("TodoWrite")
+                        && let Some(items) = block.get("input").and_then(|input| input.get("todos")).and_then(Value::as_array)
+                    {
+                        self.todos = Some(items.iter().filter_map(|item| todo(item, "content")).collect());
+                        self.uses_tasks = false;
                     }
                 }
             }
@@ -225,6 +274,7 @@ impl ConversationFacts {
             Some("user") => {
                 if !is_sidechain {
                     self.record_permission_mode(object.get("permissionMode"));
+                    self.uses_tasks |= self.tasks.answer(object);
                 }
                 for message in claude_transcript::messages(line) {
                     for part in message.parts {
@@ -250,6 +300,10 @@ impl ConversationFacts {
         let Some(payload) = object.get("payload").and_then(Value::as_object) else {
             return;
         };
+        if string(object, "type") == Some("response_item") {
+            self.calls_tools |= string(payload, "type") == Some("function_call");
+            self.wraps_tools |= string(payload, "type") == Some("custom_tool_call") && string(payload, "name") == Some("exec");
+        }
         match (string(object, "type"), string(payload, "type")) {
             (Some("turn_context"), _) => {
                 self.set_model(string(payload, "model"));
@@ -346,15 +400,18 @@ fn permission_mode(value: &str) -> Option<&'static str> {
 
 fn todo(item: &Value, text_field: &str) -> Option<ConversationTodo> {
     let text = item.get(text_field).and_then(Value::as_str).filter(|text| !text.is_empty())?;
-    let status = match item.get("status").and_then(Value::as_str) {
+    Some(ConversationTodo {
+        text: message_text::redact(text),
+        status: todo_status(item.get("status")).to_owned(),
+    })
+}
+
+fn todo_status(status: Option<&Value>) -> &'static str {
+    match status.and_then(Value::as_str) {
         Some("completed") => "completed",
         Some("in_progress") => "in_progress",
         _ => "pending",
-    };
-    Some(ConversationTodo {
-        text: text.to_owned(),
-        status: status.to_owned(),
-    })
+    }
 }
 
 /// 斜線指令的本地輸出(對話紀錄的 `local-command-stdout` 與畫面上的 `⎿` 行共用這一份判讀,錄製 2.1.349)。
@@ -685,7 +742,7 @@ impl StreamState {
     }
 
     fn changed_progress(&mut self) -> Option<ConversationProgress> {
-        let current = self.facts.progress();
+        let current = self.facts.page_progress();
         (current.is_some() && current != self.sent_progress).then(|| {
             self.sent_progress.clone_from(&current);
             current.unwrap()
@@ -701,10 +758,14 @@ fn lookback(path: &Path, agent: AgentKind, from: u64, facts: &mut ConversationFa
     }
     match transcript::window(path, from, LOOKBACK_LINES, Some(LOOKBACK_BYTES)) {
         Ok(earlier) => {
+            facts.misses_earlier = earlier.start > 0;
             fold_facts(facts, agent, &earlier.records);
             earlier.records
         }
-        Err(_) => Vec::new(),
+        Err(_) => {
+            facts.misses_earlier = true;
+            Vec::new()
+        }
     }
 }
 
@@ -1073,8 +1134,18 @@ pub(crate) fn preview(path: &Path, agent: AgentKind, key: String, known_version:
         date: last.as_ref().and_then(|last| last.date.clone()),
         is_from_user: last.as_ref().map(|last| last.is_from_user),
         may_contain_secret: last.as_ref().map(|last| crate::push_preview::may_contain_secret(&last.text)),
-        progress: facts.progress(),
+        progress: facts.preview_progress(),
     })
+}
+
+/// 列表預覽只帶內容;什麼都不剩就沒有進度。
+fn without_todos_known(progress: ConversationProgress) -> Option<ConversationProgress> {
+    unless_empty(ConversationProgress { todos_known: None, ..progress })
+}
+
+fn unless_empty(progress: ConversationProgress) -> Option<ConversationProgress> {
+    let is_empty = progress.context.is_none() && progress.todos.is_none() && progress.permission_mode.is_none() && progress.observed_permission_modes.is_none();
+    (!is_empty).then_some(progress)
 }
 
 /// 沒有對話紀錄檔的對話:由最新一頁算預覽,`version` 是預覽內容的雜湊。
@@ -1089,7 +1160,7 @@ pub(crate) fn preview_of_page(page: &ConversationPage, key: String, known_versio
         date: last.as_ref().and_then(|last| last.date.clone()),
         is_from_user: last.as_ref().map(|last| last.is_from_user),
         may_contain_secret: last.as_ref().map(|last| crate::push_preview::may_contain_secret(&last.text)),
-        progress: page.progress.clone(),
+        progress: page.progress.clone().and_then(without_todos_known),
     };
     let content = serde_json::to_vec(&(&preview.text, &preview.date, preview.is_from_user, &preview.progress)).expect("預覽可序列化");
     preview.version = hex(&Sha256::digest(content)[..FINGERPRINT_BYTES]);

@@ -17,7 +17,7 @@ use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
 use crate::conversation;
-use crate::protocol::{ConversationPage, ConversationProgress, TranscriptContext, TranscriptStreamEnd};
+use crate::protocol::{ConversationPage, ConversationProgress, TranscriptStreamEnd};
 use crate::random_key::random_key;
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
@@ -187,12 +187,17 @@ impl Located {
         digest(&self.transcript.session_id)
     }
 
-    /// 對話紀錄裡的 context 用量,和 herdr 同一份算法。
-    async fn context(&self) -> Option<TranscriptContext> {
+    /// 對話紀錄裡的 context 用量與待辦,和 herdr 同一份算法。
+    async fn progress(&self) -> Option<ConversationProgress> {
         let path = PathBuf::from(self.transcript.path.as_ref()?);
         let agent = AgentKind::from_source(&self.transcript.agent)?;
         let reading = tokio::task::spawn_blocking(move || conversation::facts_of(&path, agent));
-        reading.await.ok()?.ok()?.progress()?.context
+        let read = reading.await.ok()?.ok()?.page_progress()?;
+        (read.context.is_some() || read.todos.is_some() || read.todos_known.is_some()).then_some(ConversationProgress {
+            permission_mode: None,
+            observed_permission_modes: None,
+            ..read
+        })
     }
 
     fn params(&self, limit: usize) -> Value {
@@ -207,15 +212,6 @@ impl Located {
         }
         params
     }
-}
-
-fn progress(context: Option<TranscriptContext>) -> Option<ConversationProgress> {
-    context.map(|context| ConversationProgress {
-        context: Some(context),
-        todos: None,
-        permission_mode: None,
-        observed_permission_modes: None,
-    })
 }
 
 struct Page {
@@ -290,7 +286,7 @@ impl TerminalConversation {
                     shown.cursor = Some(Position::after(page.rows.last(), &epoch).cursor());
                 }
                 if before.is_none() {
-                    shown.progress = progress(located.context().await);
+                    shown.progress = located.progress().await;
                 }
                 return Ok((shown, stream::empty().boxed()));
             }
@@ -310,7 +306,7 @@ impl TerminalConversation {
             epoch: epoch.clone(),
             uses_path: false,
             transcript: None,
-            context: None,
+            progress: None,
             measured: None,
         };
         let page = match resumed {
@@ -324,9 +320,9 @@ impl TerminalConversation {
         };
         let mut page = page;
         updates.transcript = Some(located);
-        updates.context = None;
+        updates.progress = None;
         updates.measured = None;
-        page.progress = updates.changed_context().await;
+        page.progress = updates.changed_progress().await;
         let updates = unfold(Some(updates), |updates| async move { updates?.next().await });
         Ok((page, updates.boxed()))
     }
@@ -442,8 +438,8 @@ struct Updates {
     epoch: String,
     uses_path: bool,
     transcript: Option<Located>,
-    context: Option<TranscriptContext>,
-    /// 上次算 context 時對話紀錄的大小與修改時間;沒變就不重讀。
+    progress: Option<ConversationProgress>,
+    /// 上次算進度時對話紀錄的大小與修改時間;沒變就不重讀。
     measured: Option<(u64, SystemTime)>,
 }
 
@@ -474,8 +470,8 @@ impl Updates {
                 event = subscription.next() => event,
                 () = tokio::time::sleep(self.conversation.context_poll) => {
                     // 有些用量行不是訊息(Codex 的 token_count),Orca 不會為它送事件。
-                    if let Some(progress) = self.changed_context().await {
-                        return Ok(self.context_page(progress));
+                    if let Some(progress) = self.changed_progress().await {
+                        return Ok(self.progress_page(progress));
                     }
                     continue;
                 }
@@ -507,13 +503,13 @@ impl Updates {
                 _ => None,
             };
             if let Some(mut page) = page {
-                page.progress = self.changed_context().await;
+                page.progress = self.changed_progress().await;
                 return Ok(page);
             }
         }
     }
 
-    async fn changed_context(&mut self) -> Option<ConversationProgress> {
+    async fn changed_progress(&mut self) -> Option<ConversationProgress> {
         let located = self.transcript.as_ref()?;
         let size_and_time = std::fs::metadata(located.transcript.path.as_ref()?)
             .ok()
@@ -521,17 +517,17 @@ impl Updates {
         if size_and_time.is_some() && size_and_time == self.measured {
             return None;
         }
-        let context = located.context().await;
+        let progress = located.progress().await;
         self.measured = size_and_time;
-        let context = context?;
-        if self.context.as_ref() == Some(&context) {
+        let progress = progress?;
+        if self.progress.as_ref() == Some(&progress) {
             return None;
         }
-        self.context = Some(context.clone());
-        progress(Some(context))
+        self.progress = Some(progress.clone());
+        Some(progress)
     }
 
-    fn context_page(&self, progress: ConversationProgress) -> ConversationPage {
+    fn progress_page(&self, progress: ConversationProgress) -> ConversationPage {
         ConversationPage {
             suggestion: None,
             reset: false,
@@ -601,7 +597,7 @@ impl Updates {
     }
 
     async fn start_over(&mut self, located: &mut Located) -> Result<ConversationPage, SourceFailure> {
-        self.context = None;
+        self.progress = None;
         self.measured = None;
         self.subscription = None;
         let page = self.conversation.backwards(located, None, self.bounds).await?;

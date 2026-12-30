@@ -235,6 +235,21 @@ impl RelayHost {
         Client::with_ssh(None, self.ssh.settings())
     }
 
+    /// 只以憑證經中繼連線的 client。
+    pub fn client_over_relay(&self) -> Client {
+        Client::with_connector(Arc::new(self.relay.clone()))
+    }
+
+    /// 等中繼服務認得(或不再認得)這把 app 金鑰。
+    pub async fn wait_until_relay_knows(&self, app_key: &str, known: bool) {
+        within(self.connection.wait_until_app_key_is_listed(app_key, known)).await;
+    }
+
+    /// 主機不再有中繼的設定。
+    pub fn forget_relay(&self) {
+        PairingStore::new(self.directory.path()).remove().unwrap();
+    }
+
     /// 主機服務的執行檔換成 `program`。
     pub fn installation(&self, program: impl Into<PathBuf>) -> HostInstallation {
         HostInstallation::at(program).with_state_directory(self.directory.path())

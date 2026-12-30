@@ -171,6 +171,7 @@ async fn herdr_without_the_method_reports_herdr_capability_missing() {
     let result = client.request(presence("w1:p1", None, 1)).await;
 
     assert_eq!(result["code"], "herdr_capability_missing", "{result}");
+    assert_eq!(result["minimum_herdr_version"], "0.7.4", "{result}");
 }
 
 #[tokio::test]

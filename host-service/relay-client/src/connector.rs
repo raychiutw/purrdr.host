@@ -22,6 +22,7 @@ use crate::ssh_destination::SshDestination;
 use crate::ssh_host_key::SshHostKey;
 use crate::tailscale_sign_in::Caller;
 use crate::this_computer::{HostInstallation, ThisComputer};
+use crate::traffic::TrafficCounter;
 
 const QUEUE: usize = 128;
 /// 撥號的上限。
@@ -44,6 +45,8 @@ pub struct Dial {
     pub relay_url: String,
     pub room: String,
     pub app_key: String,
+    /// 收送的位元組記在這裡。
+    pub traffic: TrafficCounter,
 }
 
 impl std::fmt::Debug for Dial {
@@ -126,8 +129,8 @@ pub trait Connector: Send + Sync {
         Box::pin(async { Err(HttpsFailure::Unreachable) })
     }
 
-    /// 直接連上主機服務。權杖不被接受時照樣連上,由主機說明原因後關閉。期限由呼叫端看,途中要等使用者登入時移動 `deadline`。
-    fn open(&self, _place: Place, _device_token: String, _deadline: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+    /// 直接連上主機服務。權杖不被接受時照樣連上,由主機說明原因後關閉。期限由呼叫端看,途中要等使用者登入時移動 `deadline`。收送的位元組記在 `traffic`。
+    fn open(&self, _place: Place, _device_token: String, _deadline: Deadline, _traffic: TrafficCounter) -> BoxFuture<'_, Result<Wire<String>, Error>> {
         Box::pin(async { Err(Error::HostNotInstalled) })
     }
 }
@@ -187,7 +190,7 @@ impl Connector for WebSocketConnector {
                     WebSocketError::InvalidStatusCode(status) => DialError::Rejected(status),
                     _ => DialError::Network,
                 })?;
-            Ok(carry(socket, Frame::binary, ()))
+            Ok(carry(socket, Frame::binary, (), dial.traffic))
         })
     }
 
@@ -230,19 +233,19 @@ impl Connector for WebSocketConnector {
         Box::pin(async move { self.https.request(&server, request).await })
     }
 
-    fn open(&self, place: Place, device_token: String, deadline: Deadline) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+    fn open(&self, place: Place, device_token: String, deadline: Deadline, traffic: TrafficCounter) -> BoxFuture<'_, Result<Wire<String>, Error>> {
         Box::pin(async move {
             match place {
-                Place::ThisComputer => self.installed()?.open(&device_token).await,
-                Place::Ssh(place) => self.ssh()?.open(&place, &device_token, deadline).await,
-                Place::Https(server) => self.https.open(&server, &device_token).await,
+                Place::ThisComputer => self.installed()?.open(&device_token, traffic).await,
+                Place::Ssh(place) => self.ssh()?.open(&place, &device_token, deadline, traffic).await,
+                Place::Https(server) => self.https.open(&server, &device_token, traffic).await,
             }
         })
     }
 }
 
 /// 在背景搬 WebSocket 的兩個方向;兩個方向都結束、放掉 `socket` 之後才放掉 `held`。
-pub(crate) fn carry<S, T>(socket: WebSocket<S>, frame: fn(T) -> Frame, held: impl Send + Sync + 'static) -> Wire<T>
+pub(crate) fn carry<S, T>(socket: WebSocket<S>, frame: fn(T) -> Frame, held: impl Send + Sync + 'static, traffic: TrafficCounter) -> Wire<T>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     T: Send + 'static,
@@ -254,11 +257,12 @@ where
     let (writing, writer_ended) = oneshot::channel::<()>();
     let held = Arc::new(held);
     let also_held = held.clone();
+    let arrived = traffic.clone();
     tokio::spawn(async move {
         let _held = held;
         let _reading = reading;
         tokio::select! {
-            () = read(stream, &received) => {}
+            () = read(stream, &received, &arrived) => {}
             () = received.closed() => {}
             _ = writer_ended => {}
         }
@@ -271,7 +275,7 @@ where
             tokio::time::sleep(CLOSE_TIMEOUT).await;
         };
         tokio::select! {
-            () = write(sink, to_send, frame) => {}
+            () = write(sink, to_send, frame, &traffic) => {}
             () = closing => {}
         }
     });
@@ -279,10 +283,13 @@ where
 }
 
 /// 把收到的訊息交出去,直到斷線、接收端放掉,或 ping 過量。
-async fn read(mut stream: impl Stream<Item = Frame> + Unpin, received: &mpsc::Sender<Incoming>) {
+async fn read(mut stream: impl Stream<Item = Frame> + Unpin, received: &mpsc::Sender<Incoming>, traffic: &TrafficCounter) {
     let mut window = Instant::now();
     let mut pings = 0;
     while let Some(frame) = stream.next().await {
+        if matches!(frame.opcode(), OpCode::Text | OpCode::Binary) {
+            traffic.received(frame.payload().len());
+        }
         let event = match frame.opcode() {
             OpCode::Text => String::from_utf8(frame.payload().to_vec()).ok().map(Incoming::Text),
             OpCode::Binary => Some(Incoming::Binary(frame.payload().to_vec())),
@@ -312,21 +319,26 @@ async fn read(mut stream: impl Stream<Item = Frame> + Unpin, received: &mpsc::Se
 }
 
 /// 送出資料與定時 ping;送出端放掉後送 Close。
-async fn write<T>(mut sink: impl Sink<Frame> + Unpin, mut to_send: mpsc::Receiver<T>, frame: fn(T) -> Frame) {
+async fn write<T>(mut sink: impl Sink<Frame> + Unpin, mut to_send: mpsc::Receiver<T>, frame: fn(T) -> Frame, traffic: &TrafficCounter) {
     let mut keepalive = tokio::time::interval(KEEPALIVE_INTERVAL);
     keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
     keepalive.tick().await;
     loop {
-        let next = tokio::select! {
+        let (next, content) = tokio::select! {
             message = to_send.recv() => match message {
-                Some(message) => frame(message),
+                Some(message) => {
+                    let next = frame(message);
+                    let content = next.payload().len();
+                    (next, content)
+                }
                 None => break,
             },
-            _ = keepalive.tick() => Frame::ping(Vec::new()),
+            _ = keepalive.tick() => (Frame::ping(Vec::new()), 0),
         };
         if !matches!(timeout(SEND_TIMEOUT, sink.send(next)).await, Ok(Ok(()))) {
             return;
         }
+        traffic.sent(content);
     }
     let _ = timeout(CLOSE_TIMEOUT, sink.send(Frame::close(CloseCode::Normal, ""))).await;
 }
@@ -334,7 +346,7 @@ async fn write<T>(mut sink: impl Sink<Frame> + Unpin, mut to_send: mpsc::Receive
 #[cfg(test)]
 // tungstenite 的握手 callback 簽名固定回大的 ErrorResponse，不是我們能改的。
 #[allow(clippy::result_large_err)]
-mod tests {
+pub(crate) mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio_tungstenite::tungstenite::Message;
@@ -353,10 +365,11 @@ mod tests {
             relay_url: format!("https://127.0.0.1:{port}"),
             room: ROOM.to_owned(),
             app_key: KEY.to_owned(),
+            traffic: TrafficCounter::default(),
         }
     }
 
-    fn plaintext() -> WebSocketConnector {
+    pub(crate) fn plaintext() -> WebSocketConnector {
         WebSocketConnector {
             plaintext: true,
             ..WebSocketConnector::default()
@@ -526,6 +539,36 @@ mod tests {
         assert!(matches!(within(wire.incoming.recv()).await, Some(Incoming::Binary(bytes)) if bytes.len() == 65_535));
         relay.write_all(&message(65_536)).await.unwrap();
         assert!(within(wire.incoming.recv()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn what_arrived_is_counted_even_when_nobody_takes_it() {
+        let (listener, port) = listen().await;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap().into_inner()
+        });
+        let target = dial(port);
+        let traffic = target.traffic.clone();
+        let wire = plaintext().connect(target).await.unwrap();
+        let mut relay = server.await.unwrap();
+        relay.write_all(&[0x89, 2, 1, 1]).await.unwrap();
+        relay.write_all(&[0x82, 3, 7, 7, 7, 0x81, 2, b'{', b'}']).await.unwrap();
+        drop(relay);
+        within(wire.outgoing.closed()).await;
+        assert_eq!((traffic.read().received, traffic.read().sent), (5, 0));
+    }
+
+    #[tokio::test]
+    async fn only_what_was_written_is_counted_as_sent() {
+        let (outgoing, to_send) = mpsc::channel(8);
+        for length in [3, 40, 500] {
+            outgoing.send(vec![0; length]).await.unwrap();
+        }
+        let breaks_at_the_third = futures_util::sink::unfold(0, |written, _: Frame| async move { if written < 2 { Ok(written + 1) } else { Err(()) } });
+        let traffic = TrafficCounter::default();
+        write(Box::pin(breaks_at_the_third), to_send, Frame::binary, &traffic).await;
+        assert_eq!(traffic.read().sent, 43);
     }
 
     #[tokio::test]

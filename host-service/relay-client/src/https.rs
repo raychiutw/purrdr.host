@@ -30,6 +30,7 @@ use yawc::{Frame, HttpRequestBuilder, Options, WebSocket, WebSocketError};
 use crate::cloudflare::{self, Web, WebAnswer, WebFailure, WebRequest};
 use crate::connector::{BoxFuture, DIAL_TIMEOUT, Wire, carry};
 use crate::error::Error;
+use crate::traffic::TrafficCounter;
 
 const ANSWER_LIMIT: usize = 64 << 10;
 
@@ -164,7 +165,7 @@ impl Https {
     }
 
     /// 連上主機服務的 WebSocket。
-    pub(crate) async fn open(&self, server: &LinkAddress, device_token: &str) -> Result<Wire<String>, Error> {
+    pub(crate) async fn open(&self, server: &LinkAddress, device_token: &str, traffic: TrafficCounter) -> Result<Wire<String>, Error> {
         let place = Authority::of(server).ok_or(Error::HostUnreachable)?;
         let url = format!("wss://{}/v1/ws", place.header()).parse().map_err(|_| Error::HostUnreachable)?;
         let request = HttpRequestBuilder::new().header(AUTHORIZATION, format!("Bearer {device_token}"));
@@ -179,7 +180,7 @@ impl Https {
                 })
         };
         let socket = timeout(DIAL_TIMEOUT, greeting).await.map_err(|_| Error::HostUnreachable)??;
-        Ok(carry(socket, Frame::text, ()))
+        Ok(carry(socket, Frame::text, (), traffic))
     }
 
     async fn connect(&self, server: &LinkAddress, place: &Authority) -> Result<TlsStream<TcpStream>, HttpsFailure> {
@@ -449,7 +450,10 @@ mod tests {
         );
         assert_eq!(server.heard.lock().unwrap().len(), 0, "什麼都沒送出");
         assert_eq!(
-            Https::default().open(&at(&server, None), "device-token-value").await.err(),
+            Https::default()
+                .open(&at(&server, None), "device-token-value", TrafficCounter::default())
+                .await
+                .err(),
             Some(Error::CertificateUntrusted)
         );
 
@@ -510,7 +514,10 @@ mod tests {
         let server = serve(certificate(&key, "127.0.0.1", 2026), &key, elsewhere).await;
         let there = at(&server, Some(fingerprint(&key)));
         assert_eq!(Https::default().request(&there, asking()).await.unwrap().status, 307);
-        assert_eq!(Https::default().open(&there, "device-token-value").await.err(), Some(Error::HostUnreachable));
+        assert_eq!(
+            Https::default().open(&there, "device-token-value", TrafficCounter::default()).await.err(),
+            Some(Error::HostUnreachable)
+        );
         let heard = server.heard.lock().unwrap();
         assert!(heard.len() == 2 && !heard.concat().contains("/elsewhere"), "{heard:?}");
     }
@@ -521,7 +528,10 @@ mod tests {
         let down = "HTTP/1.1 502 Bad Gateway\r\nretry-after: 7\r\ncontent-length: 0\r\n\r\n";
         let server = serve(certificate(&key, "127.0.0.1", 2026), &key, down).await;
         let there = at(&server, Some(fingerprint(&key)));
-        assert_eq!(Https::default().open(&there, "device-token-value").await.err(), Some(Error::HostNotRunning));
+        assert_eq!(
+            Https::default().open(&there, "device-token-value", TrafficCounter::default()).await.err(),
+            Some(Error::HostNotRunning)
+        );
         let answer = Https::default().request(&there, asking()).await.unwrap();
         assert_eq!((answer.status, answer.retry_after), (502, Some(Duration::from_secs(7))));
     }

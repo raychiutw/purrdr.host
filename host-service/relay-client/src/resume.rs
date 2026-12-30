@@ -19,6 +19,7 @@ use crate::deadline::Deadline;
 use crate::direct::DirectWire;
 use crate::error::Error;
 use crate::secure_wire::SecureWire;
+use crate::traffic::TrafficCounter;
 
 /// hello 的 `app_version`:說明看得懂到哪一版的錯誤碼。沒帶時主機把新的換成舊的,就分不出送出結果不明與請求已經結束。
 const UNDERSTOOD_ERRORS: &str = "0.56.0";
@@ -204,6 +205,8 @@ pub(crate) struct Route {
     pub(crate) connector: Arc<dyn Connector>,
     pub(crate) credentials: Credentials,
     pub(crate) accepts: Accepts,
+    /// 每次連上的都記在同一個。
+    pub(crate) traffic: TrafficCounter,
 }
 
 /// 連線時告訴主機這個使用端看得懂什麼。
@@ -225,7 +228,7 @@ impl Route {
             Access::Direct(place) => {
                 let wire = self
                     .connector
-                    .open(place.clone(), self.credentials.device_token.clone(), deadline.clone())
+                    .open(place.clone(), self.credentials.device_token.clone(), deadline.clone(), self.traffic.clone())
                     .await?;
                 let mut link = Link::new(Line::Direct(DirectWire(wire)), false);
                 link.greet(self.accepts).await?;
@@ -240,7 +243,7 @@ impl Route {
             Some(session) => session.request(),
             None => ResumableSession::new()?.request(),
         };
-        let mut host = SecureWire::connect(&*self.connector, relay.target(), &relay.host_fingerprint).await?;
+        let mut host = SecureWire::connect(&*self.connector, relay.target(self.traffic.clone()), &relay.host_fingerprint).await?;
         host.send(&Frame::Auth(self.credentials.device_token.clone())).await?;
         host.send(&Frame::Resume(asked)).await?;
         let reply = resume_reply(&mut host).await?;

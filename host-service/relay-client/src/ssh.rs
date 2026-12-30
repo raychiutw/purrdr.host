@@ -15,6 +15,7 @@ use crate::ssh_command::{self, HostKeyRecord, Purpose, RemoteSystem};
 use crate::ssh_destination::SshDestination;
 use crate::ssh_host_key::{self, SshHostKey};
 use crate::tailscale_sign_in::{self, Asking, Caller, Prompts, TailscaleSignIns};
+use crate::traffic::TrafficCounter;
 
 /// 慢的網路上下載主機服務的上限。
 const INSTALL_PATIENCE: Duration = Duration::from_secs(600);
@@ -97,8 +98,8 @@ impl SshSettings {
         host_program::join(self.host_service(place, "ssh-pair")?.on_behalf_of(caller), device_name).await
     }
 
-    pub(crate) async fn open(&self, place: &SshPlace, device_token: &str, deadline: Deadline) -> Result<Wire<String>, Error> {
-        host_program::open(self.host_service(place, "bridge")?.until(deadline), device_token).await
+    pub(crate) async fn open(&self, place: &SshPlace, device_token: &str, deadline: Deadline, traffic: TrafficCounter) -> Result<Wire<String>, Error> {
+        host_program::open(self.host_service(place, "bridge")?.until(deadline), device_token, traffic).await
     }
 
     pub(crate) async fn is_running(&self, place: &SshPlace) -> Result<bool, Error> {

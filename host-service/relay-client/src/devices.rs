@@ -7,11 +7,27 @@ use crate::chats::printable;
 use crate::error::Error;
 use crate::host::Host;
 
+/// 主機在配對時隨機產生的編號,可以存起來:改名不會變,重新配對就是新的一筆。只用來指出是哪一台,不能用來連線。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeviceId(String);
+
+impl DeviceId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for DeviceId {
+    fn from(text: String) -> Self {
+        DeviceId(text)
+    }
+}
+
 /// 一台已配對裝置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PairedDevice {
-    id: String,
+    pub id: DeviceId,
     /// 裝置自己取的名稱,一行,已去掉控制字元。
     pub name: String,
     /// 是這台裝置。
@@ -61,7 +77,7 @@ impl DeviceTransport {
 impl PairedDevice {
     fn of(wire: Wire, tells_last_connected: bool) -> Self {
         PairedDevice {
-            id: wire.device_id,
+            id: DeviceId(wire.device_id),
             name: printable(&wire.name),
             is_this_device: wire.current,
             is_read_only: wire.read_only,
@@ -92,17 +108,23 @@ pub(crate) async fn list(host: &Host) -> Result<Vec<PairedDevice>, Error> {
         .collect())
 }
 
-/// 主機上已經沒有它也是成功。
 pub(crate) async fn remove(host: &Host, device: &PairedDevice) -> Result<(), Error> {
     host.may_write()?;
     host.require(Capability::PairedDevices)?;
     if device.is_this_device {
         return Err(Error::ThisDevice);
     }
+    remove_by_id(host, &device.id).await
+}
+
+/// 主機上已經沒有它也是成功。
+pub(crate) async fn remove_by_id(host: &Host, device: &DeviceId) -> Result<(), Error> {
+    host.may_write()?;
+    host.require(Capability::PairedDevices)?;
     let ask = |request_id| {
         ClientMessage::DevicesRevoke(DevicesRevoke {
             request_id,
-            device_id: device.id.clone(),
+            device_id: device.0.clone(),
         })
     };
     match host.request(ask).await? {

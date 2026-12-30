@@ -200,7 +200,7 @@ async fn a_tab_that_was_not_created_says_why(way: Way) {
     let unsupported = json!({"id": "", "error": {"code": "invalid_request", "message": "invalid request: unknown variant `tab.create`, expected one of"}});
     for (reply, reason) in [
         (recorded("error.tab-create-workspace-not-found.ndjson"), Error::WorkspaceGone),
-        (unsupported, Error::HerdrTooOld),
+        (unsupported, Error::HerdrTooOld { needs: Some((0, 7, 2).into()) }),
         (refusal("something_new"), Error::HerdrRefused),
     ] {
         host.herdr.reply_once("tab.create", reply);

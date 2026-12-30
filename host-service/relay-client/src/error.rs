@@ -1,5 +1,7 @@
 use purrdr_protocol::{ErrorCode, ErrorMessage, HerdrReadiness};
 
+use crate::capability::ReleaseVersion;
+
 /// 配對、連線或請求沒有完成的原因。`Display` 是給使用者看的說明與下一步,不含連結、金鑰或權杖;不能確定的原因就說不確定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -98,6 +100,8 @@ pub enum Error {
     ShellGone,
     /// 這項功能不能經中繼使用;什麼都沒送。
     NotThroughRelay,
+    /// 主機沒有設定中繼,或它的主機服務沒有啟用中繼;什麼都沒做。是哪一種看 [`Connection::relay`](crate::Connection::relay)。
+    RelayNotConfigured,
     /// 名稱是空白、太長或含有不能用的字元;什麼都沒做。
     InvalidName,
     /// 不是主機上的完整路徑;什麼都沒做。
@@ -114,7 +118,7 @@ pub enum Error {
     WorkspaceGone,
     /// Tab 已經不在主機上;什麼都沒做。
     TabGone,
-    /// 同一個 repo 的其他 worktree 還開著,herdr 不關這個 Workspace;什麼都沒做。
+    /// 同一個 repo 的其他 worktree 還開著,關掉這個 Workspace 或它的最後一個 Tab 會連它們一起關;什麼都沒做。
     WorktreesOpen,
     /// Pane 已經不在主機上;什麼都沒做。
     PaneGone,
@@ -151,7 +155,10 @@ pub enum Error {
     /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
-    HerdrTooOld,
+    HerdrTooOld {
+        /// 至少要更新到哪一版;主機說不出來時是空的。
+        needs: Option<ReleaseVersion>,
+    },
     /// 這個聊天做不到:沒有這項[能力](crate::Ability),或不在 herdr 的 Pane 裡;什麼都沒做。
     ActionUnsupported,
     /// 這個聊天所在的工具這次不接受,例如正在等別的回答;什麼都沒做。
@@ -317,7 +324,9 @@ impl Error {
     /// 同 [`Error::of_host`],但分得更細。
     pub(crate) fn reason(answer: &ErrorMessage) -> Self {
         match (answer.code, answer.herdr_code.as_deref()) {
-            (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld,
+            (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld {
+                needs: answer.minimum_herdr_version.as_deref().and_then(ReleaseVersion::of),
+            },
             (ErrorCode::DirectoryNotFound, _) => Error::FolderNotFound,
             (ErrorCode::DirectoryNotAllowed | ErrorCode::CwdNotAllowed, _) => Error::FolderNotAllowed,
             (ErrorCode::DirectoryUnreadable, _) => Error::FolderUnreadable,
@@ -343,7 +352,7 @@ impl Error {
                 "workspace_not_found" => Error::WorkspaceGone,
                 "tab_not_found" => Error::TabGone,
                 "pane_not_found" | "agent_pane_not_found" => Error::PaneGone,
-                "workspace_group_close_required" => Error::WorktreesOpen,
+                "workspace_group_close_required" | "confirmation_required" => Error::WorktreesOpen,
                 "unsupported_agent_kind" => Error::AgentUnsupported,
                 "agent_pane_busy" => Error::PaneBusy,
                 "agent_name_taken" => Error::AgentNameTaken,
@@ -469,6 +478,7 @@ impl std::fmt::Display for Error {
             Error::ShellLimit => "This device already has as many shells open on the host as it allows, so no new one was opened; end one of them first.",
             Error::ShellGone => "This shell has ended; open a new one.",
             Error::NotThroughRelay => "This does not work through the relay, so nothing was sent; connect to the host directly over HTTPS or SSH.",
+            Error::RelayNotConfigured => "The relay is not set up on this host, so nothing was done; set it up on the host and try again.",
             Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line; names of files and folders cannot contain slashes.",
             Error::InvalidFolder => "This is not a full path on the host, so nothing was done; enter the whole path, starting from the top folder.",
             Error::FolderNotFound => "The host does not have this folder, so nothing was done; check the path or choose another folder.",
@@ -478,7 +488,7 @@ impl std::fmt::Display for Error {
             Error::WorkspaceGone => "This workspace is no longer on the host, so nothing was done; choose another one.",
             Error::TabGone => "This tab is no longer on the host, so nothing was done.",
             Error::WorktreesOpen => {
-                "Other worktrees of the same repository are still open, so herdr did not close this workspace; close them first, or leave it open."
+                "Other worktrees of the same repository are still open, so nothing was closed; close them first, or leave this workspace open."
             }
             Error::PaneGone => "This pane is no longer on the host, so nothing was done.",
             Error::AgentUnsupported => "herdr on the host cannot start this agent, so nothing was done; choose another one, or update herdr there.",
@@ -505,7 +515,10 @@ impl std::fmt::Display for Error {
             Error::ProjectGone => "This project is no longer in that app on the host, so nothing was created; choose another one.",
             Error::BotGone => "This bot is no longer in that app on the host, so nothing was created; choose again.",
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
-            Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
+            Error::HerdrTooOld { needs: Some(version) } => {
+                return write!(formatter, "herdr on the host is too old for this; update herdr there to {version} or later, then try again.");
+            }
+            Error::HerdrTooOld { needs: None } => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::ActionUnsupported => "This cannot be done from here, so nothing was done; do it in the app on the host.",
             Error::ActionRefused => "The app on the host did not take this, so nothing was done; look there, then try again.",
             Error::SourceUnavailable => "The app this chat runs in is not available on the host right now; open it there, or connect it to Purrdr again, then try again.",

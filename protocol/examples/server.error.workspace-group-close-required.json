@@ -1,0 +1,1 @@
+{"type":"error","request_id":"r2","code":"herdr_error","message":"workspace has linked worktree workspaces; use --group (close_group=true in the API) to close the group","herdr_code":"workspace_group_close_required","open_worktrees":[{"workspace_id":"w3","label":"feature-sketch"}]}

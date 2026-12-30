@@ -1,0 +1,1 @@
+{"type":"error","request_id":"r98","code":"herdr_capability_missing","message":"herdr server does not support agent.prompt","minimum_herdr_version":"0.7.5"}

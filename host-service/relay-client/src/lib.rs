@@ -44,6 +44,7 @@ mod other_sources;
 mod pairing;
 mod previews;
 mod refresh;
+mod relay_credentials;
 mod relay_service;
 mod relay_setup_code;
 mod relay_usage;
@@ -69,7 +70,9 @@ mod tailscale_sign_in;
 mod terminal;
 mod text_files;
 mod this_computer;
+mod todos;
 mod tool_output;
+mod traffic;
 mod transfers;
 mod usage;
 mod workflows;
@@ -83,10 +86,12 @@ use purrdr_relay_wire::pairing_wire::parse_pair_link;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+use crate::traffic::TrafficCounter;
+
 pub use ades::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreate, CannotCreateReason, CreatableKind};
 pub use agent_activation::{ActivationItem, ActivationItemKind, ActivationItemState, ActivationProblem, AgentActivation};
 pub use attachments::Attachment;
-pub use capability::Capability;
+pub use capability::{Capability, HostOs, ReleaseVersion};
 pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
 pub use cloudflare::{CLOUDFLARE_TOKEN_PAGE, Cloudflare, CloudflareAccount, CloudflareAccountId, CloudflareError, CloudflarePermission, CloudflareToken};
@@ -95,7 +100,7 @@ pub use controls::{AgentControls, CurrentModel, ModelChoice, Setting, Switch, Sw
 pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use credentials::{ConnectionMethod, Credentials};
 pub use delegated::{Delegated, DelegatedState, delegated};
-pub use devices::{DeviceTransport, LastConnected, PairedDevice};
+pub use devices::{DeviceId, DeviceTransport, LastConnected, PairedDevice};
 pub use error::Error;
 pub use file_management::{
     AllowedRoot, AllowedRoots, FileCount, FileEntry, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName, SameNameOutcome,
@@ -145,13 +150,15 @@ pub use tailscale_sign_in::{TailscaleSignIn, TailscaleSignIns};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalOpening, TerminalSize};
 pub use text_files::{TEXT_LIMIT, TextFile, TextSave, TextVersion};
 pub use this_computer::{HostInstallation, ThisComputer};
+pub use todos::{Todo, TodoStatus, TodoUpdates, Todos};
 pub use tool_output::OutputPage;
+pub use traffic::{Traffic, TrafficMeter};
 pub use transfers::{
     DIRECT_TRANSFER_LIMIT, RELAY_CONFIRMATION, RELAY_TRANSFER_LIMIT, RelayQuota, RenamedInside, SkipReason, Skipped, TransferProgress, Transferred,
 };
 pub use usage::{ContextUsage, ModelGroup, PlanAccount, PlanUsage, UsageLimit, UsagePeriod};
 pub use workflows::{Workflow, WorkflowAgent, WorkflowAgentState, WorkflowPhase, WorkflowProgress, WorkflowUpdates};
-pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};
+pub use workspaces::{CloseError, OpenWorktree, Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};
 pub use worktrees::{GitProject, WorktreeError};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。
@@ -160,9 +167,11 @@ pub mod test_support {
     pub use crate::cloudflare::{Web, WebAnswer, WebBody, WebFailure, WebRequest};
     pub use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Place, Wire};
     pub use crate::deadline::Deadline;
+    pub use crate::host_setup::{HostTask, TaskOutput};
     pub use crate::https::{HttpsAnswer, HttpsFailure, HttpsRequest};
     pub use crate::ssh::{SshPlace, SshReach};
     pub use crate::tailscale_sign_in::Caller;
+    pub use crate::traffic::TrafficCounter;
     pub use purrdr_relay_wire::device_link::LinkAddress;
 }
 
@@ -179,6 +188,7 @@ impl Unclaimed {
                 connector,
                 credentials,
                 accepts: resume::Accepts::default(),
+                traffic: TrafficCounter::default(),
             }),
             runtime: Handle::current(),
         }
@@ -366,6 +376,7 @@ impl Client {
             connector: self.connector.clone(),
             credentials: credentials.clone(),
             accepts: self.accepts,
+            traffic: TrafficCounter::default(),
         }
     }
 }

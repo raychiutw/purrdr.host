@@ -19,6 +19,7 @@ use crate::handshake::key_from_hex;
 use crate::https_pairing::{Attempt, Direct, Target};
 use crate::resume::{HOST_SILENCE, goodbye};
 use crate::secure_wire::SecureWire;
+use crate::traffic::TrafficCounter;
 
 /// 從開始連線到主機第一次回報狀態的上限。
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -341,6 +342,7 @@ async fn begin(connector: Arc<dyn Connector>, invitation: &RelayInvitation, devi
         relay_url: invitation.relay_url.clone(),
         room: invitation.relay_key_hash.clone(),
         app_key: invitation.pairing_app_key.clone(),
+        traffic: TrafficCounter::default(),
     };
     let mut host = SecureWire::connect(&*connector, target, &invitation.host_fingerprint).await?;
     let mut nonce = [0; 32];

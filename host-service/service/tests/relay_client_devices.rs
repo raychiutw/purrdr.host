@@ -11,6 +11,32 @@ fn named<'a>(devices: &'a [PairedDevice], name: &str) -> Option<&'a PairedDevice
     devices.iter().find(|device| device.name == name)
 }
 
+async fn a_device_keeps_its_id_when_renamed_and_can_be_removed_by_it(way: Way) {
+    let host = RelayHost::start(herdr_with(&[]).await).await;
+    let phone = host.service.pair_device("手機", false);
+    let connection = host.connect(way).await;
+    let id = named(&within(connection.paired_devices()).await.unwrap(), "手機").unwrap().id.clone();
+    for secret in [&phone.device_token, &host.service.device_token] {
+        assert!(!secret.contains(id.as_str()), "編號不是權杖的一部分");
+    }
+
+    host.service.store().rename(&phone.device.device_id, "改了名的手機").unwrap();
+    let devices = within(connection.paired_devices()).await.unwrap();
+    assert_eq!(named(&devices, "改了名的手機").unwrap().id, id);
+
+    let this = devices.iter().find(|device| device.is_this_device).unwrap();
+    assert_eq!(within(connection.remove_device_by_id(&this.id)).await, Err(Error::ThisDevice));
+    let watcher = host.connect_read_only(way).await;
+    assert_eq!(within(watcher.remove_device_by_id(&id)).await, Err(Error::ReadOnly));
+    assert!(within(connection.paired_devices()).await.unwrap().iter().any(|device| device.id == id));
+
+    assert_eq!(within(connection.remove_device_by_id(&id)).await, Ok(()));
+    assert_eq!(within(connection.remove_device_by_id(&id)).await, Ok(()), "已經不在了");
+    host.service.pair_device("改了名的手機", false);
+    let devices = within(connection.paired_devices()).await.unwrap();
+    assert_ne!(named(&devices, "改了名的手機").unwrap().id, id, "重新配對是新的一筆");
+}
+
 async fn paired_devices_are_listed_and_another_one_can_be_removed(way: Way) {
     let host = RelayHost::start(herdr_with(&[]).await).await;
     host.service.pair_device("舊\u{202e}平板", true);
@@ -155,6 +181,7 @@ async fn a_new_device_that_came_while_disconnected_is_shown_after_reconnecting(w
 }
 
 crate::each_way! {
+    a_device_keeps_its_id_when_renamed_and_can_be_removed_by_it
     paired_devices_are_listed_and_another_one_can_be_removed
     a_new_device_is_let_in_only_with_the_code_it_shows
     a_new_device_can_be_denied_and_too_many_wrong_codes_end_it

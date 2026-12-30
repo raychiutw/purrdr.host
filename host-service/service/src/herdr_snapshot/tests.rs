@@ -19,6 +19,7 @@ fn the_recorded_snapshot_is_parsed_into_workspaces_tabs_panes_and_agents() {
         HerdrWorkspace {
             workspace_id: text("w1"),
             label: text("garden-journal"),
+            worktree: None,
         }
     );
     assert_eq!(
@@ -191,4 +192,17 @@ fn only_a_complete_session_is_reported_to_the_app() {
             "缺 {missing:?}"
         );
     }
+}
+
+#[test]
+fn a_recorded_worktree_workspace_says_which_repo_it_belongs_to() {
+    let created = recorded(include_str!("../../../../fixtures/herdr-0.9.5/worktree.create.ndjson"));
+    let snapshot = HerdrSnapshot::parse(&json!({"snapshot": {"workspaces": [created["workspace"]]}}));
+    assert_eq!(
+        snapshot.workspaces[0].worktree,
+        Some(HerdrWorktree {
+            repo_key: text("/home/demo/Projects/garden-journal/.git"),
+            is_linked: Some(true),
+        })
+    );
 }

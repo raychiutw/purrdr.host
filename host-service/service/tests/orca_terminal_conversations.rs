@@ -475,7 +475,7 @@ async fn a_conversation_on_another_computer_has_no_skill_list() {
 }
 
 /// 對話紀錄的位置是 Orca 說的那個檔案。
-async fn context_of_a_terminal(agent: &str, lines: &str) -> Value {
+async fn progress_of_a_terminal(agent: &str, lines: &str) -> Value {
     let orca = orca_with_a_named_terminal().await;
     orca.change_row(ROOT, json!({"agent": agent}));
     let directory = tempfile::tempdir().unwrap();
@@ -490,7 +490,19 @@ async fn context_of_a_terminal(agent: &str, lines: &str) -> Value {
         json!({"id": "1", "role": "user", "blocks": [{"type": "text", "text": "哈囉"}], "timestamp": 1_767_225_600_000_u64}),
     );
     let (_service, mut client) = app(&orca).await;
-    open(&mut client, None).await["progress"]["context"].clone()
+    open(&mut client, None).await["progress"].clone()
+}
+
+async fn context_of_a_terminal(agent: &str, lines: &str) -> Value {
+    progress_of_a_terminal(agent, lines).await["context"].clone()
+}
+
+#[tokio::test]
+async fn a_terminal_lists_the_todos_of_its_transcript_even_without_a_count() {
+    assert_eq!(
+        progress_of_a_terminal("codex", &codex_plan(&json!([{"step": "寫測試", "status": "in_progress"}]))).await,
+        json!({"todos": [{"text": "寫測試", "status": "in_progress"}], "todos_known": true})
+    );
 }
 
 fn codex_count(total: i64, window: i64) -> String {
@@ -539,6 +551,89 @@ async fn an_open_terminal_conversation_follows_the_count_written_after_it_was_op
 
     let page = update(&mut client).await;
     assert_eq!(page["progress"]["context"], json!({"tokens": 9_000, "limit": 272_000}), "{page}");
+}
+
+fn codex_plan(plan: &Value) -> String {
+    let arguments = json!({"plan": plan}).to_string();
+    let line = json!({"type": "response_item", "payload": {"type": "function_call", "name": "update_plan", "arguments": arguments}});
+    format!("{line}\n")
+}
+
+#[tokio::test]
+async fn an_open_terminal_conversation_follows_its_todos_until_they_are_cleared() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.change_row(ROOT, json!({"agent": "codex"}));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.jsonl");
+    let call = json!({"type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "arguments": "{}"}});
+    std::fs::write(&path, format!("{call}\n")).unwrap();
+    orca.change_agent_status(
+        PANE_KEY,
+        json!({"agentType": "codex", "providerSession": {"key": "session_id", "id": format!("provider-{ROOT}"), "transcriptPath": path}}),
+    );
+    orca.write_transcript(
+        ROOT,
+        json!({"id": "1", "role": "user", "blocks": [{"type": "text", "text": "哈囉"}], "timestamp": 1_767_225_600_000_u64}),
+    );
+    let (_service, mut client) = app(&orca).await;
+    assert_eq!(open(&mut client, None).await["progress"], json!({"todos_known": true}), "還沒列");
+
+    let mut transcript = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    for (plan, listed) in [
+        (
+            json!([{"step": "用 ghp_abcdefghijklmnopqrstuvwxyz0123456789 測", "status": "completed"}]),
+            json!([{"text": "用 [REDACTED] 測", "status": "completed"}]),
+        ),
+        (json!([]), json!([])),
+    ] {
+        std::io::Write::write_all(&mut transcript, codex_plan(&plan).as_bytes()).unwrap();
+        assert_eq!(update(&mut client).await["progress"]["todos"], listed);
+    }
+}
+
+fn claude_task(call: &str, name: &str, input: &Value, result: &Value) -> String {
+    let asked = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": name, "input": input}]}});
+    let answered = json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": "好"}]},
+        "toolUseResult": result});
+    format!("{asked}\n{answered}\n")
+}
+
+#[tokio::test]
+async fn claude_tasks_in_a_terminal_go_away_once_they_are_uncertain() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.change_row(ROOT, json!({"agent": "claude"}));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.jsonl");
+    let created = claude_task(
+        "a",
+        "TaskCreate",
+        &json!({"subject": "寫測試"}),
+        &json!({"task": {"id": "1", "subject": "寫測試"}}),
+    );
+    std::fs::write(&path, created).unwrap();
+    orca.change_agent_status(
+        PANE_KEY,
+        json!({"agentType": "claude", "providerSession": {"key": "session_id", "id": format!("provider-{ROOT}"), "transcriptPath": path}}),
+    );
+    orca.write_transcript(
+        ROOT,
+        json!({"id": "1", "role": "user", "blocks": [{"type": "text", "text": "哈囉"}], "timestamp": 1_767_225_600_000_u64}),
+    );
+    let (_service, mut client) = app(&orca).await;
+    assert_eq!(
+        open(&mut client, None).await["progress"],
+        json!({"todos": [{"text": "寫測試", "status": "pending"}]})
+    );
+
+    let changed = claude_task(
+        "b",
+        "TaskUpdate",
+        &json!({"taskId": "8", "status": "completed"}),
+        &json!({"success": true, "taskId": "8", "updatedFields": ["status"], "statusChange": {"from": "pending", "to": "completed"}}),
+    );
+    let mut transcript = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut transcript, changed.as_bytes()).unwrap();
+    assert_eq!(update(&mut client).await["progress"], json!({"todos_known": false}));
 }
 
 /// 開著時讀到 5,000,接著對話紀錄變成 `rewritten`、Orca 回報倒帶:回傳開啟與重來的兩頁。

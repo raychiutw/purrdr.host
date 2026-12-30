@@ -19,6 +19,16 @@ pub(crate) struct HerdrSnapshot {
 pub(crate) struct HerdrWorkspace {
     pub workspace_id: Option<String>,
     pub label: Option<String>,
+    pub worktree: Option<HerdrWorktree>,
+}
+
+/// Workspace 開在 Git 專案時才有。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct HerdrWorktree {
+    /// 同一個 repo 的 checkout 都相同。
+    pub repo_key: Option<String>,
+    /// 假的是主要的 checkout。
+    pub is_linked: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -97,6 +107,10 @@ impl HerdrSnapshot {
             workspaces: list(&snapshot["workspaces"], |workspace| HerdrWorkspace {
                 workspace_id: text(&workspace["workspace_id"]),
                 label: text(&workspace["label"]),
+                worktree: workspace["worktree"].is_object().then(|| HerdrWorktree {
+                    repo_key: text(&workspace["worktree"]["repo_key"]),
+                    is_linked: workspace["worktree"]["is_linked_worktree"].as_bool(),
+                }),
             }),
             tabs: list(&snapshot["tabs"], |tab| HerdrTab {
                 tab_id: text(&tab["tab_id"]),

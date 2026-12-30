@@ -34,6 +34,10 @@ impl Setup {
                 ..ItemReport::new(*item, AgentActivationItemState::Locked)
             },
             SetupItem::AgentIntegration if agent == Kind::Codex => ItemReport::failed(*item, "agent_integration_herdr_not_found", "no herdr".to_owned()),
+            SetupItem::AgentIntegration if agent == Kind::Pi => ItemReport {
+                minimum_herdr_version: Some("0.7.2".to_owned()),
+                ..ItemReport::failed(*item, "agent_integration_herdr_too_old", "unknown command".to_owned())
+            },
             _ => ItemReport::new(*item, AgentActivationItemState::Installed),
         };
         items_for(agent).iter().map(report).collect()
@@ -75,6 +79,19 @@ fn of<'a>(activations: &'a [AgentActivation], kind: &str) -> &'a AgentActivation
 
 fn states(activation: &AgentActivation) -> Vec<(ActivationItemKind, ActivationItemState)> {
     activation.items.iter().map(|item| (item.kind, item.state)).collect()
+}
+
+async fn a_herdr_too_old_for_an_agent_says_which_version_is_needed(way: Way) {
+    let (host, _) = host().await;
+    let connection = host.connect(way).await;
+    let needs = |activations: &[AgentActivation], kind: &str| of(activations, kind).items[0].needs_herdr.map(|version| version.to_string());
+
+    let on = within(connection.enable_agent(&AgentKind::from("pi".to_owned()))).await.unwrap();
+    assert_eq!(of(&on, "pi").items[0].state, ActivationItemState::Failed(ActivationProblem::HerdrTooOld));
+    assert_eq!(needs(&on, "pi").as_deref(), Some("0.7.2"));
+
+    let on = within(connection.enable_agent(&AgentKind::from("codex".to_owned()))).await.unwrap();
+    assert_eq!(needs(&on, "codex"), None, "不是太舊就不說");
 }
 
 async fn each_agent_is_turned_on_and_off_and_what_needs_attention_is_told(way: Way) {
@@ -144,6 +161,7 @@ async fn a_read_only_device_sees_the_activations_but_does_not_change_them(way: W
 }
 
 crate::each_way! {
+    a_herdr_too_old_for_an_agent_says_which_version_is_needed
     each_agent_is_turned_on_and_off_and_what_needs_attention_is_told
     a_read_only_device_sees_the_activations_but_does_not_change_them
 }

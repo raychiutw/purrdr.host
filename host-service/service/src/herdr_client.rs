@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::herdr_socket::HerdrSocket;
+use crate::herdr_state::SNAPSHOT_METHOD;
 
 /// 連線、送出到收到回應的上限(預設)。
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,6 +25,20 @@ pub enum HerdrFailure {
     Herdr { code: String, message: String },
     /// 回應不是預期的格式。
     UnexpectedResponse(String),
+}
+
+/// 主機服務用得了的最舊的 herdr:第一個有 `session.snapshot` 的,沒有它讀不到任何聊天。
+pub(crate) const MINIMUM_HERDR_VERSION: &str = "0.7.2";
+
+/// herdr 至少要哪一個正式版,主機服務送的這個 method 才能用(查自 herdr 各版的原始碼,連同它收的參數);不知道的是空的。
+pub(crate) fn minimum_version(method: &str) -> Option<&'static str> {
+    match method {
+        "agent.prompt" | "agent.start" => Some("0.7.5"),
+        "pane.report_metadata" => Some("0.7.4"),
+        "agent.get" | "events.subscribe" | "pane.process_info" | "pane.read" | "pane.send_keys" | "pane.send_text" | SNAPSHOT_METHOD | "tab.close"
+        | "tab.create" | "tab.rename" | "workspace.close" | "workspace.create" | "workspace.rename" | "worktree.create" => Some(MINIMUM_HERDR_VERSION),
+        _ => None,
+    }
 }
 
 impl HerdrFailure {

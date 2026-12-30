@@ -19,10 +19,12 @@ use crate::agent_kind::AgentKind;
 use crate::agent_setup::{ItemFailure, SetupItem};
 use crate::atomic_file::write_atomically;
 use crate::connection::error;
+use crate::files_api::error_message;
 use crate::herdr_cli::HerdrCli;
+use crate::herdr_client::MINIMUM_HERDR_VERSION;
 use crate::protocol::{
     AgentIntegration as IntegrationView, AgentIntegrationInstallResult, AgentIntegrationRestoreResult, AgentIntegrationRestoreSkipped, AgentIntegrationState,
-    AgentIntegrationStatusResult, ClientMessage, ErrorCode, ServerMessage,
+    AgentIntegrationStatusResult, ClientMessage, ErrorCode, ErrorMessage, ServerMessage,
 };
 
 const FEATURE_DIRECTORY: &str = ".purrdr/agent-integration";
@@ -55,7 +57,7 @@ impl Failure {
         match self {
             Failure::InvalidRequest(message) => ItemFailure::failed(ITEM, "internal_error", *message),
             Failure::HerdrNotFound(message) => ItemFailure::failed(ITEM, "herdr_not_found", message.clone()),
-            Failure::HerdrTooOld(message) => ItemFailure::failed(ITEM, "herdr_too_old", message.clone()),
+            Failure::HerdrTooOld(message) => ItemFailure::failed(ITEM, "herdr_too_old", message.clone()).needing_herdr(MINIMUM_HERDR_VERSION),
             Failure::AgentNotFound(message) => ItemFailure::failed(ITEM, "agent_not_found", message.clone()),
             Failure::Unsupported(message) => ItemFailure::failed(ITEM, "unsupported", message.clone()),
             Failure::PermissionDenied(message) => ItemFailure::failed(ITEM, "permission_denied", message.clone()),
@@ -508,7 +510,10 @@ fn failure_reply(request_id: String, failure: Failure) -> ServerMessage {
     match failure {
         Failure::InvalidRequest(message) => error(request_id, ErrorCode::InvalidMessage, message),
         Failure::HerdrNotFound(message) => error(request_id, ErrorCode::AgentIntegrationHerdrNotFound, &message),
-        Failure::HerdrTooOld(message) => error(request_id, ErrorCode::AgentIntegrationHerdrTooOld, &message),
+        Failure::HerdrTooOld(message) => ServerMessage::ErrorMessage(ErrorMessage {
+            minimum_herdr_version: Some(MINIMUM_HERDR_VERSION.to_owned()),
+            ..error_message(request_id, ErrorCode::AgentIntegrationHerdrTooOld, &message)
+        }),
         Failure::AgentNotFound(message) => error(request_id, ErrorCode::AgentIntegrationAgentNotFound, &message),
         Failure::Unsupported(message) => error(request_id, ErrorCode::AgentIntegrationUnsupported, &message),
         Failure::PermissionDenied(message) => error(request_id, ErrorCode::AgentIntegrationPermissionDenied, &message),
@@ -549,6 +554,9 @@ mod tests {
             ],
             Failure::item_failure,
         );
+        let needed = |failure: Failure| failure.item_failure().into_report(str::to_owned).minimum_herdr_version;
+        assert_eq!(needed(Failure::HerdrTooOld("x".into())).as_deref(), Some("0.7.2"));
+        assert_eq!(needed(Failure::HerdrNotFound("x".into())), None);
     }
 
     #[test]

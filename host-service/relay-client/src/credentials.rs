@@ -11,6 +11,7 @@ use crate::handshake::key_from_hex;
 use crate::https;
 use crate::ssh::{SshPlace, StoredSshPlace};
 use crate::ssh_destination::SshDestination;
+use crate::traffic::TrafficCounter;
 
 /// 怎麼連到主機。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,11 +36,12 @@ pub(crate) struct RelayAccess {
 }
 
 impl RelayAccess {
-    pub(crate) fn target(&self) -> Dial {
+    pub(crate) fn target(&self, traffic: TrafficCounter) -> Dial {
         Dial {
             relay_url: self.relay_url.clone(),
             room: self.room.clone(),
             app_key: self.app_key.clone(),
+            traffic,
         }
     }
 }
@@ -227,7 +229,7 @@ impl Credentials {
 
     /// 只有中繼的憑證有。
     pub fn dial(&self) -> Dial {
-        self.relay().target()
+        self.relay().target(TrafficCounter::default())
     }
 
     /// 只有中繼的憑證有。

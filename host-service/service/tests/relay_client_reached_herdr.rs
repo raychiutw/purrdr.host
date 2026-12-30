@@ -69,7 +69,7 @@ impl Prepared {
 
     /// 每一種改變各做一次的結果。
     async fn change_everything(&self, connection: &Connection) -> Vec<(&'static str, Option<Error>)> {
-        let tab = TabId::from("w1:t1".to_owned());
+        let tab = TabId::from("w1:p1-tab".to_owned());
         let folder = tempfile::tempdir().unwrap();
         vec![
             (
@@ -78,9 +78,12 @@ impl Prepared {
             ),
             ("tab.create", within(connection.create_tab(&existing(), None)).await.err()),
             ("tab.rename", within(connection.rename_tab(&tab, "帳本")).await.err()),
-            ("tab.close", within(connection.close_tab(&tab)).await.err()),
+            ("tab.close", within(connection.close_tab(&tab)).await.err().map(|error| error.reason)),
             ("workspace.rename", within(connection.rename_workspace(&existing(), "帳本")).await.err()),
-            ("workspace.close", within(connection.close_workspace(&existing())).await.err()),
+            (
+                "workspace.close",
+                within(connection.close_workspace(&existing())).await.err().map(|error| error.reason),
+            ),
             (
                 "worktree.create",
                 within(connection.create_worktree(&existing(), "feature")).await.err().map(|error| error.reason),
