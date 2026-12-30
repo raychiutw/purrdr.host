@@ -1807,7 +1807,7 @@ pub struct ConversationMetadata {
     pub approval_policy: Option<String>,
 }
 
-/// 對話的進度(最新值)。context 採主機服務口徑(ADR-0023,同 transcript.update.context,另加 Pi/OMP:contextSnapshot.promptTokens,沒有就 input + cacheRead + cacheWrite,中斷或出錯的輪次不算);Grok 沒有。todos 是最新一份整份清單(Claude 的 TodoWrite 或 Task 工具、Codex 的 update_plan);Task 工具只記改了什麼,主機沒讀到全部時不帶,列表預覽一律不帶。
+/// 對話的進度(最新值)。context 採主機服務口徑(ADR-0023,同 transcript.update.context,另加 Pi/OMP:contextSnapshot.promptTokens,沒有就 input + cacheRead + cacheWrite,中斷或出錯的輪次不算);Grok 沒有。todos 是最新一份整份清單(Claude 的 TodoWrite 或 Task 工具、Codex 的 update_plan);Task 工具只記改了什麼,主機沒讀到全部時不帶,herdr 對話的列表預覽接著上次讀,一律不帶。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]

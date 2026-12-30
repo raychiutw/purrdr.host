@@ -203,7 +203,80 @@ fn a_forked_claude_conversation_starts_its_own_list() {
     let lists = lists_along(&forked);
     assert_eq!(lists[lists.len() - 2..], [None, listed(&[("分支", "pending")])]);
     let again = [created("1", "舊一"), created("2", "舊二"), created("2", "新二"), created("1", "新一")];
-    assert_eq!(last_list(&again), listed(&[("新一", "pending"), ("新二", "pending")]), "一起列的順序顛倒");
+    assert_eq!(last_list(&again), listed(&[("新一", "pending"), ("新二", "pending")]), "接著列的");
+    let from_the_middle = [created("3", "舊三"), created("1", "新一"), created("2", "新二")];
+    assert_eq!(last_list(&from_the_middle), listed(&[("新一", "pending"), ("新二", "pending")]), "只讀到後半段");
+    let after_a_change_out_of_sight = [updated("5", "completed"), created("6", "舊六"), created("1", "新一")];
+    assert_eq!(last_list(&after_a_change_out_of_sight), listed(&[("新一", "pending")]));
+}
+
+#[test]
+fn claude_tasks_asked_for_together_after_a_fork_are_all_kept() {
+    for old in [vec!["1"], vec!["1", "2"], vec!["1", "2", "3"]] {
+        let mut calls: Vec<_> = old.into_iter().map(|id| created(id, "舊")).collect();
+        let ([first, first_done], [second, second_done]) = (created("1", "新一"), created("2", "新二"));
+        calls.extend([[first, second], [second_done, first_done]]);
+        assert_eq!(last_list(&calls), listed(&[("新一", "pending"), ("新二", "pending")]));
+    }
+}
+
+#[test]
+fn a_whole_list_may_arrive_before_the_task_it_already_has() {
+    let [creating, done] = created("2", "二");
+    let tasks = json!([{"id": "1", "subject": "一", "status": "pending"}, {"id": "2", "subject": "二", "status": "pending"}]);
+    let [asked, answered] = task_call("TaskList", json!({}), json!({"tasks": tasks}));
+    let lines = [created("1", "一"), [creating, asked], [answered, done]];
+    assert_eq!(last_list(&lines), listed(&[("一", "pending"), ("二", "pending")]));
+}
+
+/// 互動模式第 `second` 秒的兩行。
+fn typed_at(second: u32, lines: [String; 2]) -> [String; 2] {
+    lines.map(|line| {
+        let mut line: Value = serde_json::from_str(&line).unwrap();
+        line["entrypoint"] = json!("cli");
+        line["timestamp"] = json!(format!("2026-12-30T11:41:{second:02}.000Z"));
+        line.to_string()
+    })
+}
+
+#[test]
+fn a_finished_list_stays_for_the_few_seconds_claude_keeps_it() {
+    let next_after = |waited| {
+        last_list(&[
+            typed_at(0, created("1", "一")),
+            typed_at(1, updated("1", "completed")),
+            typed_at(1 + waited, created("2", "二")),
+        ])
+    };
+    assert_eq!(next_after(4), listed(&[("一", "completed"), ("二", "pending")]));
+    assert_eq!(next_after(6), listed(&[("二", "pending")]));
+}
+
+#[test]
+fn reopening_a_task_claude_already_cleared_does_not_hide_the_next_list() {
+    let reopening = task_call(
+        "TaskUpdate",
+        json!({"taskId": "1", "status": "in_progress"}),
+        json!({"success": false, "taskId": "1", "updatedFields": [], "error": "Task not found"}),
+    );
+    let calls = [
+        typed_at(0, created("1", "一")),
+        typed_at(1, updated("1", "completed")),
+        typed_at(20, reopening),
+        typed_at(21, created("2", "二")),
+    ];
+    assert_eq!(last_list(&calls[..3]), listed(&[]));
+    assert_eq!(last_list(&calls), listed(&[("二", "pending")]));
+}
+
+#[test]
+fn list_previews_leave_out_claude_tasks() {
+    let mut facts = ConversationFacts::default();
+    for line in created("1", "一") {
+        facts.apply(AgentKind::Claude, &line);
+    }
+    assert!(facts.progress().is_some());
+    assert_eq!(facts.preview_progress(), None);
 }
 
 #[test]

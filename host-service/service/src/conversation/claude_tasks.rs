@@ -1,6 +1,6 @@
 //! Claude Code 以 Task 工具列的待辦。紀錄裡只有一次次的建立與更新,要從頭累積;漏看了什麼就不給清單。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
@@ -17,22 +17,28 @@ pub(super) struct ClaudeTasks {
     /// 還沒有結果的呼叫。
     calls: HashMap<String, Call>,
     tasks: BTreeMap<u64, ConversationTodo>,
-    /// 看過建立的編號,刪掉的也算。Claude Code 依序編,刪掉的不再用,所以缺號就是漏看了。
-    created: BTreeSet<u64>,
+    /// 看過建立的編號,刪掉的也算。Claude Code 依序編,刪掉的不再用,所以缺號就是漏看了。值是當時的 `changes`。
+    created: BTreeMap<u64, u64>,
     /// 看過 `TaskList` 的整份清單時,裡面最大的編號;之前漏看的不再重要。
     listed_up_to: Option<u64>,
     /// 有一次改動對不起來。
     lost: bool,
-    /// 改動了幾次,用來看 `TaskList` 等結果時有沒有別的改動。
+    /// 改動了幾次,用來分出呼叫等結果時才發生的改動。
     changes: u64,
     changed_at: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone)]
 enum Call {
-    Create,
+    /// `highest` 是呼叫當時看過的最大編號。
+    Create {
+        highest: u64,
+        changes: u64,
+    },
     Update(Value),
-    List { changes: u64 },
+    List {
+        changes: u64,
+    },
 }
 
 impl ClaudeTasks {
@@ -40,7 +46,10 @@ impl ClaudeTasks {
     pub(super) fn call(&mut self, block: &Map<String, Value>) {
         let Some(id) = string(block, "id") else { return };
         let call = match string(block, "name") {
-            Some("TaskCreate") => Call::Create,
+            Some("TaskCreate") => Call::Create {
+                highest: self.highest(),
+                changes: self.changes,
+            },
             Some("TaskUpdate") => Call::Update(block.get("input").cloned().unwrap_or_default()),
             Some("TaskList") => Call::List { changes: self.changes },
             _ => return,
@@ -62,7 +71,7 @@ impl ClaudeTasks {
             is_about_tasks = true;
             let result = line.get("toolUseResult").unwrap_or(&Value::Null);
             let applied = match call {
-                Call::Create => self.create(result, line),
+                Call::Create { highest, changes } => self.create(result, line, highest, changes),
                 Call::Update(input) => self.update(&input, result, line),
                 Call::List { changes } => self.replace(result, changes),
             };
@@ -73,35 +82,44 @@ impl ClaudeTasks {
 
     /// 整份清單,照編號;漏看了什麼就沒有。
     pub(super) fn todos(&self) -> Option<Vec<ConversationTodo>> {
-        let starts_whole = self.listed_up_to.is_some() || self.created.first() == Some(&1);
+        let starts_whole = self.listed_up_to.is_some() || self.created.contains_key(&1);
         (!self.lost && starts_whole && self.has_no_gap()).then(|| self.tasks.values().cloned().collect())
     }
 
     fn has_no_gap(&self) -> bool {
-        match (self.created.first(), self.created.last()) {
+        match (self.created.keys().next(), self.created.keys().next_back()) {
             (Some(first), Some(last)) => last - first == self.created.len() as u64 - 1,
             _ => true,
         }
     }
 
-    fn create(&mut self, result: &Value, line: &Map<String, Value>) -> Option<()> {
+    fn highest(&self) -> u64 {
+        let seen = [self.created.keys().next_back(), self.tasks.keys().next_back(), self.listed_up_to.as_ref()];
+        seen.into_iter().flatten().copied().max().unwrap_or_default()
+    }
+
+    fn create(&mut self, result: &Value, line: &Map<String, Value>, highest_when_asked: u64, changes_when_asked: u64) -> Option<()> {
         let task = result.get("task")?;
         let id = id_of(task, "id")?;
-        // 編號重來了(fork 之後):原本的都不在了。
-        if self.lost || self.created.contains(&id) || self.listed_up_to.is_some_and(|last| id <= last) {
-            *self = ClaudeTasks {
-                calls: std::mem::take(&mut self.calls),
-                changes: self.changes,
-                ..ClaudeTasks::default()
-            };
+        if id <= highest_when_asked || (id == 1 && self.lost) {
+            self.start_over(changes_when_asked);
         }
         if self.was_cleared(line) {
             self.tasks.clear();
         }
-        self.tasks.insert(id, todo(task, "subject")?);
-        self.created.insert(id);
+        let created = todo(task, "subject")?;
+        self.tasks.entry(id).or_insert(created);
         self.changed(line);
+        self.created.insert(id, self.changes);
         Some(())
+    }
+
+    /// 編號重來了(fork 之後):只有 `changes` 之後建立的還在。
+    fn start_over(&mut self, changes: u64) {
+        self.created.retain(|_, created_at| *created_at > changes);
+        self.tasks.retain(|id, _| self.created.contains_key(id));
+        self.listed_up_to = None;
+        self.lost = false;
     }
 
     fn was_cleared(&self, line: &Map<String, Value>) -> bool {
@@ -115,6 +133,9 @@ impl ClaudeTasks {
         let id = id_of(result, "taskId")?;
         if !result.get("success")?.as_bool()? {
             let is_gone = result.get("error").and_then(Value::as_str) == Some("Task not found");
+            if is_gone && self.was_cleared(line) {
+                self.tasks.clear();
+            }
             return (!is_gone || !self.tasks.contains_key(&id)).then_some(());
         }
         self.changed(line);
@@ -147,12 +168,13 @@ impl ClaudeTasks {
         if self.changes != changes_when_asked {
             return Some(());
         }
-        let last = tasks.keys().last().copied().max(self.created.last().copied()).unwrap_or_default();
-        if self.todos().is_none() || !tasks.keys().all(|id| self.created.contains(id)) {
+        let last_listed = tasks.keys().next_back().copied().unwrap_or_default();
+        let last_created = self.created.keys().next_back().copied().unwrap_or_default();
+        if self.todos().is_none() || !tasks.keys().all(|id| self.created.contains_key(id)) {
             self.created.clear();
         }
         self.tasks = tasks;
-        self.listed_up_to = Some(last);
+        self.listed_up_to = Some(last_listed.max(last_created));
         self.lost = false;
         Some(())
     }
