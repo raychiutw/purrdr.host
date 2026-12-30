@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
@@ -12,7 +13,7 @@ use crate::capability::Capability;
 use crate::chats::{ChatStatus, LastMessage, printable};
 use crate::conversation::{ConversationId, Located, locate};
 use crate::error::Error;
-use crate::host::Host;
+use crate::host::{Host, REQUEST_TIMEOUT};
 
 /// 工作中的聊天隔多久再讀一次;剛停下來的也在這時補讀一次,停下來的當下最後一句可能還沒寫完。
 const REFRESH: Duration = Duration::from_secs(30);
@@ -20,6 +21,8 @@ const REFRESH: Duration = Duration::from_secs(30);
 const LOCATING: usize = 4;
 /// 其他來源的對話連續幾次讀不到之後,等到有變化才再讀。
 const MISSES: u32 = 3;
+/// 等其他來源的上限:主機自己最多等工具 20 秒,才把讀得到的先給,要等得比它久。
+const SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 列表上一個有 Agent 的 Pane,或其他來源的一段聊天。一份 [`Previews`] 只放其中一種:主機不收混在一起的請求。
 pub(crate) struct Talk<'a> {
@@ -208,8 +211,12 @@ impl Previews {
                 if let Some(preview) = preview {
                     known.misses = 0;
                     known.update(&preview);
-                } else if known.is_missed() {
-                    self.later.insert(asked.pane);
+                } else if known.conversation.is_reference() {
+                    known.forget();
+                    known.misses += 1;
+                    if known.misses < MISSES {
+                        self.later.insert(asked.pane);
+                    }
                 }
             }
         }
@@ -217,7 +224,7 @@ impl Previews {
             if let Some(known) = self.still(&asked) {
                 known.failed = Some(error);
                 known.place = None;
-                known.is_missed();
+                known.forget();
                 self.later.insert(asked.pane);
             }
         }
@@ -231,15 +238,12 @@ impl Previews {
 }
 
 impl Known {
-    /// 沒讀到。其他來源的不留著舊的一句,工具可能已經不在了;回要不要再試。
-    fn is_missed(&mut self) -> bool {
-        if !self.conversation.is_reference() {
-            return false;
+    /// 這次讀不到:其他來源的不留著舊的一句,工具可能已經不在了。
+    fn forget(&mut self) {
+        if self.conversation.is_reference() {
+            self.message = None;
+            self.version = None;
         }
-        self.message = None;
-        self.version = None;
-        self.misses += 1;
-        self.misses < MISSES
     }
 
     fn update(&mut self, preview: &ConversationPreview) {
@@ -307,10 +311,13 @@ async fn ask(host: &Host, asked: &[Wanted]) -> Result<Vec<ConversationPreview>, 
             known_version: wanted.version.clone(),
         })
         .collect();
-    match host
-        .request(|request_id| ClientMessage::ConversationPreviews(ConversationPreviews { request_id, entries }))
-        .await?
-    {
+    let limit = if asked.iter().any(|wanted| wanted.conversation.is_reference()) {
+        SOURCE_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    };
+    let read = |request_id| ClientMessage::ConversationPreviews(ConversationPreviews { request_id, entries });
+    match host.ask(limit, &Arc::default(), read).await? {
         ServerMessage::ConversationPreviewsResult(result) => Ok(result.previews),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::ConnectionFailed),

@@ -3848,15 +3848,6 @@ mod tests {
             });
             self.previews(&asked, &answers.collect::<Vec<_>>()).await;
         }
-
-        async fn is_not_asked_for(&mut self, long: Duration) {
-            let started = Instant::now();
-            while started.elapsed() < long {
-                let quiet = timeout(Duration::from_secs(20), self.request()).await;
-                assert!(quiet.is_err(), "{quiet:?}");
-                self.channel.send(Frame::Ping).await;
-            }
-        }
     }
 
     async fn next_others(updates: &mut crate::OtherChatUpdates) -> Vec<Option<String>> {
@@ -3864,11 +3855,11 @@ mod tests {
         listed.chats.into_iter().map(|chat| chat.last_message.map(|message| message.text)).collect()
     }
 
-    fn said(version: &str, text: &str) -> Option<Value> {
+    fn tells(version: &str, text: &str) -> Option<Value> {
         Some(preview(&Value::Null, version, text))
     }
 
-    fn same(version: &str) -> Option<Value> {
+    fn still(version: &str) -> Option<Value> {
         Some(unchanged(&Value::Null, version))
     }
 
@@ -3882,18 +3873,18 @@ mod tests {
             .shows_others(&[("a", "idle", Some("r1")), ("b", "idle", Some("r2")), ("c", "idle", None)])
             .await;
         assert_eq!(next_others(&mut updates).await, [None, None, None], "列表先給");
-        host.is_asked_for(&[("r1", None), ("r2", None)], &[said("v1", "一"), said("v2", "二")]).await;
+        host.is_asked_for(&[("r1", None), ("r2", None)], &[tells("v1", "一"), tells("v2", "二")]).await;
         assert_eq!(next_others(&mut updates).await, [Some("一".to_owned()), Some("二".to_owned()), None]);
-        host.is_not_asked_for(Duration::from_secs(300)).await;
+        host.is_not_asked_for(300).await;
 
         host.says_sources_changed(&stream).await;
         host.lists_others("available", &[("a", "done", Some("r1")), ("b", "idle", Some("r2")), ("c", "idle", None)])
             .await;
         assert_eq!(next_others(&mut updates).await, [Some("一".to_owned()), Some("二".to_owned()), None]);
-        host.is_asked_for(&[("r1", Some("v1"))], &[said("v3", "三")]).await;
+        host.is_asked_for(&[("r1", Some("v1"))], &[tells("v3", "三")]).await;
         assert_eq!(next_others(&mut updates).await[0].as_deref(), Some("三"));
-        host.is_asked_for(&[("r1", Some("v3"))], &[same("v3")]).await;
-        host.is_not_asked_for(Duration::from_secs(300)).await;
+        host.is_asked_for(&[("r1", Some("v3"))], &[still("v3")]).await;
+        host.is_not_asked_for(300).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -3903,7 +3894,7 @@ mod tests {
         let chats = [("a", "idle", Some("r1")), ("b", "idle", Some("r2"))];
         let stream = host.shows_others(&chats).await;
         next_others(&mut updates).await;
-        host.is_asked_for(&[("r1", None), ("r2", None)], &[said("v1", "一"), said("v2", "二")]).await;
+        host.is_asked_for(&[("r1", None), ("r2", None)], &[tells("v1", "一"), tells("v2", "二")]).await;
         next_others(&mut updates).await;
 
         let changed = Instant::now();
@@ -3911,11 +3902,69 @@ mod tests {
             host.says_sources_changed(&stream).await;
             host.lists_others("available", &chats).await;
         }
-        host.is_asked_for(&[("r1", Some("v1")), ("r2", Some("v2"))], &[same("v1"), said("v3", "三")])
+        host.is_asked_for(&[("r1", Some("v1")), ("r2", Some("v2"))], &[still("v1"), tells("v3", "三")])
             .await;
         assert_eq!(changed.elapsed().as_secs(), 30, "合成一次,不馬上每個都讀");
         assert_eq!(next_others(&mut updates).await, some(&["一", "三"]));
-        host.is_not_asked_for(Duration::from_secs(300)).await;
+        host.is_not_asked_for(300).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_other_chat_that_hides_behind_another_change_is_not_missed() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let stream = host.shows_others(&[("a", "idle", Some("r1")), ("b", "idle", Some("r2"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None), ("r2", None)], &[tells("v1", "一"), tells("v2", "二")]).await;
+        next_others(&mut updates).await;
+
+        for _ in 0..2 {
+            host.says_sources_changed(&stream).await;
+        }
+        host.lists_others("available", &[("a", "idle", Some("r1")), ("b", "done", Some("r2"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r2", Some("v2"))], &[still("v2")]).await;
+        host.is_asked_for(&[("r1", Some("v1")), ("r2", Some("v2"))], &[tells("v3", "三"), still("v2")])
+            .await;
+        assert_eq!(next_others(&mut updates).await, some(&["三", "二"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_other_chat_whose_title_changed_is_read_again() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        let stream = host.shows_others(&[("a", "idle", Some("r1"))]).await;
+        next_others(&mut updates).await;
+        host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
+        next_others(&mut updates).await;
+
+        host.says_sources_changed(&stream).await;
+        let asked = host.request().await;
+        host.reply(json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [],
+                          "agents": [{"pane_id": "a", "workspace_id": "", "tab_id": "", "status": "idle", "source": "later-tool", "capabilities": [],
+                                      "conversation": "r1", "title": "新標題"}],
+                          "agent_sources": [{"id": "later-tool", "name": "Later", "state": "available"}]}))
+            .await;
+        next_others(&mut updates).await;
+        let changed = Instant::now();
+        host.is_asked_for(&[("r1", Some("v1"))], &[tells("v2", "二")]).await;
+        assert_eq!(changed.elapsed().as_secs(), 0);
+        assert_eq!(next_others(&mut updates).await, some(&["二"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_other_chat_that_hangs_does_not_take_the_last_messages_of_the_rest() {
+        let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
+        let mut updates = connection.watch_other_chats();
+        host.shows_others(&[("a", "idle", Some("r1")), ("b", "idle", Some("r2"))]).await;
+        next_others(&mut updates).await;
+        let asked = host.request().await;
+        sleep(Duration::from_secs(25)).await;
+        let answer = preview(&asked["entries"][1]["key"], "v2", "二");
+        host.previews(&asked, &[answer]).await;
+        assert_eq!(next_others(&mut updates).await, [None, Some("二".to_owned())]);
+        host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
+        assert_eq!(next_others(&mut updates).await, some(&["一", "二"]));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3924,7 +3973,7 @@ mod tests {
         let mut updates = connection.watch_other_chats();
         let stream = host.shows_others(&[("a", "idle", Some("r1"))]).await;
         next_others(&mut updates).await;
-        host.is_asked_for(&[("r1", None)], &[said("v1", "一")]).await;
+        host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
         assert_eq!(next_others(&mut updates).await, some(&["一"]));
 
         host.says_sources_changed(&stream).await;
@@ -3935,17 +3984,17 @@ mod tests {
         for _ in 0..2 {
             host.is_asked_for(&[("r1", None)], &[None]).await;
         }
-        host.is_not_asked_for(Duration::from_secs(300)).await;
+        host.is_not_asked_for(300).await;
 
         host.says_sources_changed(&stream).await;
         host.lists_others("available", &[("a", "idle", Some("r1"))]).await;
         next_others(&mut updates).await;
-        host.is_asked_for(&[("r1", None)], &[said("v1", "一")]).await;
+        host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
         assert_eq!(next_others(&mut updates).await, some(&["一"]));
         host.says_sources_changed(&stream).await;
         host.lists_others("not_running", &[("a", "unknown", None)]).await;
         assert_eq!(next_others(&mut updates).await, [None], "來源不在了,馬上就沒有");
-        host.is_not_asked_for(Duration::from_secs(300)).await;
+        host.is_not_asked_for(300).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -3955,7 +4004,7 @@ mod tests {
         let refresher = updates.refresher();
         host.shows_others(&[("a", "working", Some("r1"))]).await;
         assert_eq!(next_others(&mut updates).await, [None]);
-        host.is_not_asked_for(Duration::from_secs(300)).await;
+        host.is_not_asked_for(300).await;
         let (refreshed, ()) = tokio::join!(refresher.refresh(), host.lists_others("available", &[("a", "working", Some("r1"))]));
         assert_eq!(refreshed, Ok(()));
     }
