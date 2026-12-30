@@ -158,7 +158,7 @@ pub use transfers::{
 };
 pub use usage::{ContextUsage, ModelGroup, PlanAccount, PlanUsage, UsageLimit, UsagePeriod};
 pub use workflows::{Workflow, WorkflowAgent, WorkflowAgentState, WorkflowPhase, WorkflowProgress, WorkflowUpdates};
-pub use workspaces::{OpenWorktree, Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceCloseError, WorkspaceId, WorkspaceUpdates};
+pub use workspaces::{CloseError, OpenWorktree, Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};
 pub use worktrees::{GitProject, WorktreeError};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。

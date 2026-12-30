@@ -191,10 +191,10 @@ pub(crate) async fn rename(host: &Host, workspace: &WorkspaceId, name: &str) -> 
     }
 }
 
-/// Workspace 沒有關掉的原因。
+/// 沒有關掉的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct WorkspaceCloseError {
+pub struct CloseError {
     pub reason: Error,
     /// 要先關掉的 worktree,照主機的順序,至少一個。只有 [`Error::WorktreesOpen`] 可能有;沒有是主機沒說是哪幾個,主機較舊時也是。
     pub open_worktrees: Option<Vec<OpenWorktree>>,
@@ -219,21 +219,21 @@ impl From<purrdr_protocol::Workspace> for OpenWorktree {
     }
 }
 
-impl From<Error> for WorkspaceCloseError {
+impl From<Error> for CloseError {
     fn from(reason: Error) -> Self {
-        WorkspaceCloseError { reason, open_worktrees: None }
+        CloseError { reason, open_worktrees: None }
     }
 }
 
-impl std::fmt::Display for WorkspaceCloseError {
+impl std::fmt::Display for CloseError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.reason.fmt(formatter)
     }
 }
 
-impl std::error::Error for WorkspaceCloseError {}
+impl std::error::Error for CloseError {}
 
-pub(crate) async fn close(host: &Host, workspace: &WorkspaceId) -> Result<(), WorkspaceCloseError> {
+pub(crate) async fn close(host: &Host, workspace: &WorkspaceId) -> Result<(), CloseError> {
     let workspace_id = workspace.0.clone();
     let close = |request_id| ClientMessage::WorkspaceClose(WorkspaceClose { request_id, workspace_id });
     match host
@@ -242,7 +242,7 @@ pub(crate) async fn close(host: &Host, workspace: &WorkspaceId) -> Result<(), Wo
     {
         Ok(ServerMessage::WorkspaceCloseResult(_)) => Ok(()),
         Ok(_) => Err(Error::OutcomeUnknown.into()),
-        Err((reason, answer)) => Err(WorkspaceCloseError {
+        Err((reason, answer)) => Err(CloseError {
             reason,
             open_worktrees: answer
                 .filter(|_| reason == Error::WorktreesOpen)
