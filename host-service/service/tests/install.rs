@@ -6,6 +6,7 @@ use install_support::{FQDN, FakeSystem, LAUNCH_AGENT_LABEL, RUN_VALUE, SYSTEMD_U
 use sha2::Digest;
 use std::time::SystemTime;
 
+#[cfg(unix)]
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::install::settings::{Source, Sourced};
