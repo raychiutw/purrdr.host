@@ -63,6 +63,14 @@ pub(crate) enum Change {
     Closed { approval_id: String, outcome: DeviceApprovalStatus },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Watched {
+    /// 上次執行留下的,從裝置檔列出來;這次執行還沒通知過。
+    LeftOver,
+    /// 這次執行通知過。
+    Announced,
+}
+
 /// 全主機共用:廣播待核准的變化、記錄哪些核准裝置在線訂閱中、送推播。
 #[derive(Clone)]
 pub(crate) struct ApprovalHub {
@@ -71,9 +79,9 @@ pub(crate) struct ApprovalHub {
     changes: broadcast::Sender<Change>,
     /// 裝置 ID → 它在線訂閱中的連線數。
     online: Arc<Mutex<HashMap<String, usize>>>,
-    /// 經 HTTPS 配對、已通知過核准裝置、還沒結束的請求:主機終端機(另一個行程)也能核准,掃描時對照裝置檔才知道。
-    watched: Arc<Mutex<HashSet<String>>>,
-    /// 主機服務啟動的時間;列出上次執行留下的中繼裝置之後是 `None`。
+    /// 已通知過核准裝置、還沒結束的請求(經 HTTPS 配對的,以及上次執行留下的):主機終端機(另一個行程)也能核准,掃描時對照裝置檔才知道。
+    watched: Arc<Mutex<HashMap<String, Watched>>>,
+    /// 主機服務啟動的時間;列出上次執行留下的裝置之後是 `None`。
     leftovers_from: Arc<Mutex<Option<Instant>>>,
     /// 上次執行留下、沒有送達紀錄的中繼裝置與收回的期限。
     unconfirmed: Arc<Mutex<HashMap<String, Instant>>>,
@@ -194,7 +202,12 @@ impl ApprovalHub {
             };
             (device.device_id, started + grace)
         });
+        let announced = self.devices.announced_approvals()?;
         self.unconfirmed.lock().unwrap_or_else(PoisonError::into_inner).extend(leftovers);
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        for device in announced {
+            watched.entry(device.approval_id().to_owned()).or_insert(Watched::LeftOver);
+        }
         *leftovers_from = None;
         Ok(())
     }
@@ -279,14 +292,14 @@ impl ApprovalHub {
         self.online.lock().unwrap_or_else(PoisonError::into_inner).contains_key(device_id)
     }
 
-    /// 經 HTTPS 配對的待核准裝置:同 [`Self::opened`],並記住它,結果在別的行程決定時才知道要關閉卡片。已經通知過的不再通知。
+    /// 經 HTTPS 配對的待核准裝置:同 [`Self::opened`],並記住它,結果在別的行程決定時才知道要關閉卡片。這次執行已經通知過的不再通知;上次執行留下的會再通知一次。
     pub async fn opened_over_https(&self, device: &Device) {
-        let first = self
+        let known = self
             .watched
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(device.approval_id().to_owned());
-        if first {
+            .insert(device.approval_id().to_owned(), Watched::Announced);
+        if known != Some(Watched::Announced) {
             self.opened(device).await;
         }
     }
@@ -371,7 +384,7 @@ impl ApprovalHub {
 
     /// 通知過的請求若已在別的行程(主機終端機、`purrdr revoke`)有了結果,通知核准裝置關閉卡片。
     async fn close_answered_on_the_host(&self) {
-        let watched: Vec<String> = self.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned().collect();
+        let watched: Vec<String> = self.watched.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
         if watched.is_empty() {
             return;
         }
@@ -680,6 +693,73 @@ mod tests {
         fn audit(&self) -> String {
             std::fs::read_to_string(self.directory.path().join("logs/audit.log")).unwrap_or_default()
         }
+    }
+
+    fn announced(host: &Host) -> IssuedDevice {
+        let code = host.devices.create_pairing_code(false, SystemTime::now()).unwrap().code;
+        let issued = host.devices.redeem_pairing_code_for_approval(&code, "新的 iPad", SystemTime::now(), None);
+        issued.unwrap()
+    }
+
+    fn closed(changes: &mut broadcast::Receiver<Change>) -> Vec<(String, DeviceApprovalStatus)> {
+        std::iter::from_fn(|| changes.try_recv().ok())
+            .map(|change| match change {
+                Change::Closed { approval_id, outcome } => (approval_id, outcome),
+                Change::Opened(opened) => panic!("不該再通知一次:{opened:?}"),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_request_from_before_a_restart_is_closed_once_whatever_ends_it() {
+        let host = Host::new();
+        let [approved, denied, expired, left] = std::array::from_fn(|_| announced(&host));
+        let hub = host.start().await;
+        let mut changes = hub.subscribe_changes();
+        hub.sweep(SystemTime::now()).await;
+        assert!(closed(&mut changes).is_empty(), "還在等的不動");
+
+        let verification_code = approved.device.verification_code.clone().unwrap();
+        let approve = ApprovalDecision::Approve { verification_code };
+        host.devices.answer_approval(&approved.device.device_id, &approve, SystemTime::now()).unwrap();
+        host.devices
+            .answer_approval(&denied.device.device_id, &ApprovalDecision::Deny, SystemTime::now())
+            .unwrap();
+        assert!(hub.cancel_own_pending(left.device_token.clone(), SystemTime::now()).await.unwrap());
+        hub.sweep(SystemTime::now()).await;
+        hub.sweep(SystemTime::now() + Duration::from_secs(11 * 60)).await;
+        hub.sweep(SystemTime::now() + Duration::from_secs(11 * 60)).await;
+
+        let mut seen = closed(&mut changes);
+        seen.sort_by_key(|(approval_id, _)| approval_id.clone());
+        let mut expected = [
+            (approved, DeviceApprovalStatus::Approved),
+            (denied, DeviceApprovalStatus::Denied),
+            (expired, DeviceApprovalStatus::Expired),
+            (left, DeviceApprovalStatus::Denied),
+        ]
+        .map(|(issued, outcome)| (issued.device.approval_id().to_owned(), outcome));
+        expected.sort_by_key(|(approval_id, _)| approval_id.clone());
+        assert_eq!(seen, expected);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_device_file_at_startup_does_not_silence_a_new_request() {
+        let host = Host::new();
+        let devices_file = host.directory.path().join("devices.json");
+        set_mode(&devices_file, 0o000);
+        let hub = host.start().await;
+        set_mode(&devices_file, 0o600);
+        let mut changes = hub.subscribe_changes();
+        let issued = announced(&host);
+        hub.sweep(SystemTime::now()).await;
+
+        hub.opened_over_https(&issued.device).await;
+        hub.opened_over_https(&issued.device).await;
+
+        assert!(matches!(changes.try_recv(), Ok(Change::Opened(_))));
+        assert!(changes.try_recv().is_err(), "只通知一次");
     }
 
     const ALMOST_ALL_OF_THE_GRACE: Duration = Duration::from_secs(10 * 60 - 1);

@@ -772,6 +772,13 @@ impl DeviceStore {
             .collect())
     }
 
+    /// 還沒有結果、已經通知過核准的人的待核准裝置。
+    pub fn announced_approvals(&self) -> io::Result<Vec<Device>> {
+        let state = self.read()?;
+        let announced = state.devices.iter().filter(|stored| stored.can_be_approved() && !stored.awaits_announcement());
+        Ok(announced.map(StoredDevice::device).collect())
+    }
+
     /// 把過期的待核准裝置標成作廢(權杖立即失效);回傳這次才作廢的。順便清掉結束超過 24 小時的拒絕／作廢紀錄。
     ///
     /// 沒有東西要作廢或清掉時不取排他鎖、不寫檔(定時掃描與每次輪詢都會呼叫，不能每次都重寫並 fsync 裝置檔)。

@@ -7,10 +7,11 @@ use std::time::SystemTime;
 use purrdr_host_service::device_store::{Approval, DeviceStore, NewPairingCode, PairingFailure, TokenRejection};
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
+use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
 use support::frozen_protocol::Frozen;
 use support::https_app::HttpsApp;
-use support::{FakeHerdr, TestClient, TestHostService, http_request, recorded, start_service};
+use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, http_request, recorded, start_file_service, start_service};
 
 use crate::pair_terminal_approval::Screen;
 use crate::relay_pairing_flow::Approver;
@@ -192,6 +193,67 @@ async fn approving_in_the_terminal_closes_the_request_on_paired_devices() {
 
     assert_eq!(status["status"], "approved");
     assert_eq!(body["approval"]["approval_id"], approver.closed().await);
+    screen.close().0.unwrap();
+}
+
+/// 有一台已配對裝置、`state` 重新啟動後還在的主機。
+async fn host_at(herdr: &FakeHerdr, state: &std::path::Path) -> TestHostService {
+    let options = FileServiceOptions {
+        transcripts: TranscriptEnvironment::default(),
+        temporary_directory: None,
+        state_directory: Some(state.to_owned()),
+    };
+    start_file_service(herdr.socket.clone(), options).await
+}
+
+#[tokio::test]
+async fn an_answer_in_the_terminal_after_a_restart_closes_the_request_on_paired_devices() {
+    for approves in [true, false] {
+        let state = tempfile::tempdir().unwrap();
+        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        let service = host_at(&herdr, state.path()).await;
+        let screen = Screen::start(COMMAND, state.path());
+        let app = HttpsApp::open(&link(&screen), DEVICE_NONCE);
+        let (_, body) = pair(&service, app.request("Ray 的 iPad")).await;
+        let token = body["device_token"].as_str().unwrap();
+        let (reveal, code) = app.answer(&body["approval"]).unwrap();
+        http_request(&service, "POST", "/v1/pair/reveal", Some(token), Some(reveal)).await;
+        screen.wait_for("wants to pair");
+
+        drop(service);
+        let service = host_at(&herdr, state.path()).await;
+        let mut approver = Approver::connect(&service).await;
+        if approves {
+            screen.type_line(&code);
+            screen.wait_for("Approved \"Ray 的 iPad\"");
+            assert_eq!(hello(&service, token).await["type"], "welcome");
+            screen.close().0.unwrap();
+        } else {
+            screen.close().0.unwrap();
+        }
+        let (_, status) = http_request(&service, "GET", "/v1/pair/status", Some(token), None).await;
+
+        assert_eq!(status["status"], if approves { "approved" } else { "denied" });
+        assert_eq!(body["approval"]["approval_id"], approver.closed().await);
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_reveals_after_a_restart_is_announced() {
+    let state = tempfile::tempdir().unwrap();
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let service = host_at(&herdr, state.path()).await;
+    let screen = Screen::start(COMMAND, state.path());
+    let app = HttpsApp::open(&link(&screen), DEVICE_NONCE);
+    let (_, body) = pair(&service, app.request("Ray 的 iPad")).await;
+    let (reveal, _) = app.answer(&body["approval"]).unwrap();
+
+    drop(service);
+    let service = host_at(&herdr, state.path()).await;
+    let mut approver = Approver::connect(&service).await;
+    http_request(&service, "POST", "/v1/pair/reveal", body["device_token"].as_str(), Some(reveal)).await;
+
+    assert_eq!(body["approval"]["approval_id"], approver.opened().await);
     screen.close().0.unwrap();
 }
 
