@@ -320,6 +320,7 @@ async fn workspace_close_with_open_worktrees_keeps_herdr_error_code() {
 
     assert_eq!(reply["code"], "herdr_error");
     assert_eq!(reply["herdr_code"], "workspace_group_close_required");
+    assert_eq!(reply.get("open_worktrees"), None, "herdr 沒有說是哪幾個");
 }
 
 #[tokio::test]

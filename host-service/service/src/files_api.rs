@@ -51,6 +51,7 @@ pub(crate) fn error_message(request_id: Option<String>, code: ErrorCode, message
     ErrorMessage {
         herdr_state: None,
         may_have_reached_herdr: None,
+        open_worktrees: None,
         code_attempts_exceeded: None,
         request_id,
         code,

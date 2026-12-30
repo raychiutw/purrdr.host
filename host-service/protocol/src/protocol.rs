@@ -2734,7 +2734,7 @@ pub struct TabCloseResult {
     pub request_id: String,
 }
 
-/// 關閉 workspace(herdr workspace.close):裡面的 tab、pane 與程序都會停止。不連同 worktree 群組一起關，同 repo 的 worktree workspace 還開著時以 herdr_error 回報(herdr_code workspace_group_close_required)。
+/// 關閉 workspace(herdr workspace.close):裡面的 tab、pane 與程序都會停止。不連同 worktree 群組一起關，同 repo 的 worktree workspace 還開著時以 herdr_error 回報(herdr_code workspace_group_close_required),擋住的在 open_worktrees。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceClose {
     pub request_id: String,
@@ -6544,6 +6544,9 @@ pub struct ErrorMessage {
     /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼拒絕了這個改變(herdr_code),或與 herdr 無關的錯誤。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub may_have_reached_herdr: Option<bool>,
+    /// herdr_code 是 workspace_group_close_required 時,同一個 repo 還開著而擋住關閉的 worktree:各自的 Workspace 與它的名稱,至少一個。省略是主機說不準有哪些,或主機較舊。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_worktrees: Option<Vec<Workspace>>,
     /// code 是 device_approval_closed 時,true 是這次的驗證碼不對而且錯滿 5 次,這筆因此作廢。省略是別的原因已經結束,或主機較舊而沒有說。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_attempts_exceeded: Option<bool>,

@@ -80,7 +80,10 @@ impl Prepared {
             ("tab.rename", within(connection.rename_tab(&tab, "帳本")).await.err()),
             ("tab.close", within(connection.close_tab(&tab)).await.err()),
             ("workspace.rename", within(connection.rename_workspace(&existing(), "帳本")).await.err()),
-            ("workspace.close", within(connection.close_workspace(&existing())).await.err()),
+            (
+                "workspace.close",
+                within(connection.close_workspace(&existing())).await.err().map(|error| error.reason),
+            ),
             (
                 "worktree.create",
                 within(connection.create_worktree(&existing(), "feature")).await.err().map(|error| error.reason),

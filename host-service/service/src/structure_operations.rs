@@ -9,20 +9,24 @@ use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
 use crate::connection::{change_error, error};
 use crate::herdr_client::HerdrClient;
+use crate::herdr_snapshot::{HerdrSnapshot, HerdrWorkspace};
+use crate::herdr_state::HerdrState;
 use crate::host_policy;
 use crate::http::blocking;
 use crate::launch_options;
 use crate::pane_terminal;
 use crate::protocol::{
     AgentStart, AgentStartResult, ClaudePermissionMode, ErrorCode, ResumableAgentKind, ServerMessage, TabClose, TabCloseResult, TabCreate, TabCreateResult,
-    TabRename, TabRenameResult, WorkspaceClose, WorkspaceCloseResult, WorkspaceCreate, WorkspaceCreateResult, WorkspaceRename, WorkspaceRenameResult,
-    WorktreeCreate, WorktreeCreateResult,
+    TabRename, TabRenameResult, Workspace, WorkspaceClose, WorkspaceCloseResult, WorkspaceCreate, WorkspaceCreateResult, WorkspaceRename,
+    WorkspaceRenameResult, WorktreeCreate, WorktreeCreateResult,
 };
 use crate::session_history;
 use crate::transcript::TranscriptEnvironment;
 
 /// 建立 workspace 或 worktree 時 herdr 可能要等 shell 與 git;比 app 的 60 秒期限短，app 放棄前先收到結果或錯誤。
 const CREATION_WAIT: Duration = Duration::from_secs(50);
+/// 關閉被擋下後最多再花這麼久查是哪幾個 worktree,查不到也要回覆。
+const OPEN_WORKTREES_WAIT: Duration = Duration::from_secs(5);
 
 /// workspace 名稱的長度上限(字元)。
 const MAX_LABEL_LENGTH: usize = 200;
@@ -134,16 +138,49 @@ pub async fn tab_close(herdr: &HerdrClient, request: TabClose) -> ServerMessage 
 }
 
 /// 關閉 workspace(不連同 worktree 群組)。
-pub async fn workspace_close(herdr: &HerdrClient, request: WorkspaceClose) -> ServerMessage {
+pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose) -> ServerMessage {
     if !is_valid_id(&request.workspace_id) {
         return invalid(request.request_id, "invalid workspace_id");
     }
-    match herdr.request("workspace.close", json!({"workspace_id": request.workspace_id})).await {
+    match herdr.client().request("workspace.close", json!({"workspace_id": request.workspace_id})).await {
         Ok(_) => ServerMessage::WorkspaceCloseResult(WorkspaceCloseResult {
             request_id: request.request_id,
         }),
-        Err(failure) => change_error(request.request_id, "workspace.close", failure),
+        Err(failure) => {
+            let mut reply = change_error(request.request_id, "workspace.close", failure);
+            if let ServerMessage::ErrorMessage(error) = &mut reply
+                && error.herdr_code.as_deref() == Some("workspace_group_close_required")
+            {
+                let snapshot = tokio::time::timeout(OPEN_WORKTREES_WAIT, herdr.snapshot()).await;
+                error.open_worktrees = snapshot
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|snapshot| open_worktrees(&snapshot, &request.workspace_id));
+            }
+            reply
+        }
     }
+}
+
+/// 擋住關閉 `closing` 的 worktree,判斷和 herdr 相同:`closing` 是主要的 checkout,同一個 repo 的其他 Workspace 都是 worktree。
+/// 被擋下之後列表又變了、欄位不全,都是不知道。
+fn open_worktrees(snapshot: &HerdrSnapshot, closing: &str) -> Option<Vec<Workspace>> {
+    let is_closing = |workspace: &&HerdrWorkspace| workspace.workspace_id.as_deref() == Some(closing);
+    let main = snapshot.workspaces.iter().find(is_closing)?.worktree.as_ref()?;
+    let repo = main.repo_key.as_deref().filter(|_| main.is_linked == Some(false))?;
+    let others = snapshot.workspaces.iter().filter(|workspace| !is_closing(workspace));
+    let open = others
+        .filter_map(|workspace| workspace.worktree.as_ref().map(|worktree| (workspace, worktree)))
+        .filter(|(_, worktree)| worktree.repo_key.as_deref().is_none_or(|key| key == repo))
+        .map(|(workspace, worktree)| {
+            let is_known = worktree.repo_key.is_some() && worktree.is_linked == Some(true);
+            is_known.then_some(Workspace {
+                workspace_id: workspace.workspace_id.clone()?,
+                label: workspace.label.clone()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!open.is_empty()).then_some(open)
 }
 
 /// 以 workspace 的 repo 建立 worktree 並開成新的 workspace。

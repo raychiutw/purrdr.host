@@ -77,16 +77,63 @@ async fn a_workspace_that_was_not_changed_says_why(way: Way) {
     host.herdr.reply_once("workspace.rename", recorded("error.workspace-rename-not-found.ndjson"));
     assert_eq!(within(connection.rename_workspace(&workspace("w9"), "帳本")).await, Err(Error::WorkspaceGone));
     host.herdr.reply_once("workspace.close", recorded("error.workspace-close-not-found.ndjson"));
-    assert_eq!(within(connection.close_workspace(&workspace("w9"))).await, Err(Error::WorkspaceGone));
-    host.herdr
-        .reply_once("workspace.close", recorded("error.workspace-close-group-required.ndjson"));
-    assert_eq!(within(connection.close_workspace(&workspace("w1"))).await, Err(Error::WorktreesOpen));
+    assert_eq!(within(connection.close_workspace(&workspace("w9"))).await, Err(Error::WorkspaceGone.into()));
 
     let before = changes(&host.herdr);
     let watcher = host.connect_read_only(way).await;
     assert_eq!(within(watcher.rename_workspace(&workspace("w1"), "帳本")).await, Err(Error::ReadOnly));
-    assert_eq!(within(watcher.close_workspace(&workspace("w1"))).await, Err(Error::ReadOnly));
+    assert_eq!(within(watcher.close_workspace(&workspace("w1"))).await, Err(Error::ReadOnly.into()));
     assert_eq!(changes(&host.herdr), before);
+}
+
+/// 每個 Workspace 的 repo 與是不是 worktree;沒有的不在 Git 專案裡。
+fn checkouts(workspaces: &[(&str, Option<(&str, bool)>)]) -> Value {
+    let mut listed = snapshot(&workspaces.iter().map(|(id, _)| (*id, &[][..])).collect::<Vec<_>>());
+    for (index, (_, checkout)) in workspaces.iter().enumerate() {
+        if let Some((repo, is_linked)) = checkout {
+            listed["result"]["snapshot"]["workspaces"][index]["worktree"] =
+                json!({"repo_key": repo, "repo_name": "ledger", "repo_root": "/demo", "checkout_path": "/demo", "is_linked_worktree": is_linked});
+        }
+    }
+    listed
+}
+
+async fn closing_a_workspace_says_which_worktrees_are_still_open(way: Way) {
+    let host = RelayHost::start(herdr_with_workspaces().await).await;
+    let connection = host.connect(way).await;
+    let refused = recorded("error.workspace-close-group-required.ndjson");
+    host.herdr.set_reply("workspace.close", refused);
+    let closing = async |listed: Value| {
+        host.herdr.set_reply("session.snapshot", listed);
+        let error = within(connection.close_workspace(&workspace("w1"))).await.unwrap_err();
+        assert_eq!(error.reason, Error::WorktreesOpen);
+        let open = error.open_worktrees?;
+        Some(open.into_iter().map(|open| (open.workspace.as_str().to_owned(), open.name)).collect::<Vec<_>>())
+    };
+    let named = |id: &str| (id.to_owned(), format!("{id} name"));
+
+    let (main, linked, elsewhere) = (Some(("a", false)), Some(("a", true)), Some(("b", true)));
+    let listed = checkouts(&[("w1", main), ("w2", linked), ("w3", None), ("w4", elsewhere), ("w5", linked)]);
+    assert_eq!(closing(listed.clone()).await, Some(vec![named("w2"), named("w5")]));
+
+    let mut without_name = listed.clone();
+    without_name["result"]["snapshot"]["workspaces"][1]["label"] = Value::Null;
+    let mut without_repo = listed.clone();
+    without_repo["result"]["snapshot"]["workspaces"][3]["worktree"]["repo_key"] = Value::Null;
+    for (unknown, why) in [
+        (checkouts(&[("w1", None), ("w2", None)]), "herdr 沒有說"),
+        (checkouts(&[("w1", main), ("w3", None)]), "已經都關掉了"),
+        (checkouts(&[("w2", linked)]), "這個 Workspace 已經不在"),
+        (
+            checkouts(&[("w1", main), ("w2", linked), ("w3", main)]),
+            "另一個主要的 checkout 也開著,herdr 不該擋",
+        ),
+        (without_name, "少了名稱"),
+        (without_repo, "不知道是不是同一個 repo"),
+        (json!({"id": "", "error": {"code": "internal", "message": "x"}}), "讀不到"),
+    ] {
+        assert_eq!(closing(unknown).await, None, "{why}");
+    }
 }
 
 async fn a_workspace_change_whose_outcome_is_unknown_is_not_repeated(way: Way) {
@@ -103,7 +150,7 @@ async fn a_workspace_change_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     host.herdr.wait_until(|herdr| herdr.count("workspace.close") == 1).await;
     let host = host.restart().await;
 
-    assert_eq!(within(closing).await.unwrap(), Err(Error::OutcomeUnknown));
+    assert_eq!(within(closing).await.unwrap(), Err(Error::OutcomeUnknown.into()));
     assert_eq!(within(connection.workspaces()).await.unwrap().len(), 2, "可以重新讀取列表");
     assert_eq!(changes(&host.herdr), (1, 1));
 }
@@ -182,5 +229,6 @@ crate::each_way! {
     a_workspace_is_renamed_and_closed
     what_closing_a_workspace_ends_is_known_beforehand
     a_workspace_that_was_not_changed_says_why
+    closing_a_workspace_says_which_worktrees_are_still_open
     a_workspace_change_whose_outcome_is_unknown_is_not_repeated
 }

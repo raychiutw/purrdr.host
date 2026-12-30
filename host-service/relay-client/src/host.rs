@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use purrdr_protocol::{ClientMessage, ErrorCode, ServerMessage};
+use purrdr_protocol::{ClientMessage, ErrorCode, ErrorMessage, ServerMessage};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -178,14 +178,14 @@ impl Host {
         self.try_change(capability, limit, rejected, message).await.map_err(|(reason, _)| reason)
     }
 
-    /// 同 [`Host::change`],失敗時連同主機的說明。
+    /// 同 [`Host::change`],失敗時連同主機的回答。
     pub(crate) async fn try_change(
         &self,
         capability: Capability,
         limit: Duration,
         rejected: Error,
         message: impl FnOnce(String) -> ClientMessage,
-    ) -> Result<ServerMessage, (Error, Option<String>)> {
+    ) -> Result<ServerMessage, (Error, Option<Box<ErrorMessage>>)> {
         let unsent = |reason| (reason, None);
         self.may_write().map_err(unsent)?;
         self.require(capability).map_err(unsent)?;
@@ -197,7 +197,7 @@ impl Host {
                     _ if Error::leaves_doubt(error) => Error::OutcomeUnknown,
                     _ => Error::reason(error),
                 });
-                Err((reason, Some(error.message)))
+                Err((reason, Some(Box::new(error))))
             }
             reply => Ok(reply),
         }

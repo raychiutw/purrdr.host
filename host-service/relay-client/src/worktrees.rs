@@ -64,7 +64,7 @@ pub(crate) async fn create(host: &Host, workspace: &WorkspaceId, branch: &str) -
         Ok(_) => Err(Error::OutcomeUnknown.into()),
         Err((Error::WorktreeRefused, said)) => Err(WorktreeError {
             reason: Error::WorktreeRefused,
-            detail: said.map(|said| readable(&said)).filter(|said| !said.is_empty()),
+            detail: said.map(|said| readable(&said.message)).filter(|said| !said.is_empty()),
         }),
         Err((reason, _)) => Err(reason.into()),
     }

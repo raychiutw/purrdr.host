@@ -59,7 +59,7 @@ use crate::traffic::{Traffic, TrafficMeter};
 use crate::transfers::{self, RelayQuota, TransferProgress, Transferred};
 use crate::usage::{self, ContextUsage, PlanUsage};
 use crate::workflows::WorkflowUpdates;
-use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
+use crate::workspaces::{self, PaneId, Workspace, WorkspaceCloseError, WorkspaceId, WorkspaceUpdates};
 use crate::worktrees::{self, GitProject, WorktreeError};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
@@ -345,9 +345,9 @@ impl Connection {
     }
 
     /// 關閉整個 Workspace,裡面的 Tab、Pane、Agent 與程式都會停止。關之前以 [`Connection::workspaces`] 確認會停掉什麼。
-    /// 同一個 repo 的其他 worktree 還開著是 [`Error::WorktreesOpen`],已經不在了是 [`Error::WorkspaceGone`]。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,確認裡面還是原來那些才再關,編號可能已經給了別的 Workspace。
+    /// 同一個 repo 的其他 worktree 還開著是 [`Error::WorktreesOpen`],主機說得出是哪幾個時在 [`WorkspaceCloseError::open_worktrees`];已經不在了是 [`Error::WorkspaceGone`]。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,確認裡面還是原來那些才再關,編號可能已經給了別的 Workspace。
     /// 比 [`Capability::Workspaces`] 早有的主機關得掉但列不出內容,要先看那一項才問得到會停掉什麼。
-    pub async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), Error> {
+    pub async fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), WorkspaceCloseError> {
         workspaces::close(&self.host, workspace).await
     }
 
@@ -1779,7 +1779,7 @@ mod tests {
         let workspace = WorkspaceId::from("w".to_owned());
         let (_relay, connection, mut host) = connected_to("0.6.0").await;
         assert_eq!(connection.rename_workspace(&workspace, "帳本").await, Err(Error::HostTooOld));
-        assert_eq!(connection.close_workspace(&workspace).await, Err(Error::HostTooOld));
+        assert_eq!(connection.close_workspace(&workspace).await, Err(Error::HostTooOld.into()));
         nothing_was_sent(&connection, &mut host).await;
 
         let (_relay, connection, mut host) = connected_to("0.6.1").await;
@@ -3128,7 +3128,13 @@ mod tests {
                 ("tab.rename", connection.rename_tab(&tab, "帳本").map(Result::err).boxed()),
                 ("tab.close", connection.close_tab(&tab).map(Result::err).boxed()),
                 ("workspace.rename", connection.rename_workspace(&workspace, "帳本").map(Result::err).boxed()),
-                ("workspace.close", connection.close_workspace(&workspace).map(Result::err).boxed()),
+                (
+                    "workspace.close",
+                    connection
+                        .close_workspace(&workspace)
+                        .map(|closed| closed.err().map(|error| error.reason))
+                        .boxed(),
+                ),
                 (
                     "worktree.create",
                     connection

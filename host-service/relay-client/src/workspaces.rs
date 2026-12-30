@@ -191,12 +191,65 @@ pub(crate) async fn rename(host: &Host, workspace: &WorkspaceId, name: &str) -> 
     }
 }
 
-pub(crate) async fn close(host: &Host, workspace: &WorkspaceId) -> Result<(), Error> {
+/// Workspace 沒有關掉的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WorkspaceCloseError {
+    pub reason: Error,
+    /// 要先關掉的 worktree,照主機的順序,至少一個。只有 [`Error::WorktreesOpen`] 可能有;沒有是主機沒說是哪幾個,主機較舊時也是。
+    pub open_worktrees: Option<Vec<OpenWorktree>>,
+}
+
+/// 還開著的 worktree。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OpenWorktree {
+    /// 它開在哪個 Workspace,和 [`Workspace::id`] 相同。
+    pub workspace: WorkspaceId,
+    /// 那個 Workspace 的名稱,和 [`Workspace::name`] 相同。
+    pub name: String,
+}
+
+impl From<purrdr_protocol::Workspace> for OpenWorktree {
+    fn from(open: purrdr_protocol::Workspace) -> Self {
+        OpenWorktree {
+            workspace: WorkspaceId(open.workspace_id),
+            name: printable(&open.label),
+        }
+    }
+}
+
+impl From<Error> for WorkspaceCloseError {
+    fn from(reason: Error) -> Self {
+        WorkspaceCloseError { reason, open_worktrees: None }
+    }
+}
+
+impl std::fmt::Display for WorkspaceCloseError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.reason.fmt(formatter)
+    }
+}
+
+impl std::error::Error for WorkspaceCloseError {}
+
+pub(crate) async fn close(host: &Host, workspace: &WorkspaceId) -> Result<(), WorkspaceCloseError> {
     let workspace_id = workspace.0.clone();
     let close = |request_id| ClientMessage::WorkspaceClose(WorkspaceClose { request_id, workspace_id });
-    match host.change(Capability::ChangeWorkspaces, REQUEST_TIMEOUT, Error::WorkspaceGone, close).await? {
-        ServerMessage::WorkspaceCloseResult(_) => Ok(()),
-        _ => Err(Error::OutcomeUnknown),
+    match host
+        .try_change(Capability::ChangeWorkspaces, REQUEST_TIMEOUT, Error::WorkspaceGone, close)
+        .await
+    {
+        Ok(ServerMessage::WorkspaceCloseResult(_)) => Ok(()),
+        Ok(_) => Err(Error::OutcomeUnknown.into()),
+        Err((reason, answer)) => Err(WorkspaceCloseError {
+            reason,
+            open_worktrees: answer
+                .filter(|_| reason == Error::WorktreesOpen)
+                .and_then(|answer| answer.open_worktrees)
+                .filter(|open| !open.is_empty())
+                .map(|open| open.into_iter().map(OpenWorktree::from).collect()),
+        }),
     }
 }
 

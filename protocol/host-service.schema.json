@@ -2128,7 +2128,7 @@
       "required": ["type", "request_id"]
     },
     "WorkspaceClose": {
-      "description": "關閉 workspace(herdr workspace.close):裡面的 tab、pane 與程序都會停止。不連同 worktree 群組一起關，同 repo 的 worktree workspace 還開著時以 herdr_error 回報(herdr_code workspace_group_close_required)。",
+      "description": "關閉 workspace(herdr workspace.close):裡面的 tab、pane 與程序都會停止。不連同 worktree 群組一起關，同 repo 的 worktree workspace 還開著時以 herdr_error 回報(herdr_code workspace_group_close_required),擋住的在 open_worktrees。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -5681,6 +5681,11 @@
         "minimum_herdr_version": { "type": "string", "description": "code 是 herdr_capability_missing 或 agent_integration_herdr_too_old 時,至少需要的 herdr 版本(正式版,例如 0.7.5)。省略是主機說不出來,或主機較舊。" },
         "herdr_state": { "$ref": "#/$defs/HerdrReadiness", "description": "code 是 herdr_unavailable 或 may_have_reached_herdr 是 false,且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。" },
         "may_have_reached_herdr": { "type": "boolean", "description": "會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼拒絕了這個改變(herdr_code),或與 herdr 無關的錯誤。" },
+        "open_worktrees": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Workspace" },
+          "description": "herdr_code 是 workspace_group_close_required 時,同一個 repo 還開著而擋住關閉的 worktree:各自的 Workspace 與它的名稱,至少一個。省略是主機說不準有哪些,或主機較舊。"
+        },
         "code_attempts_exceeded": { "type": "boolean", "description": "code 是 device_approval_closed 時,true 是這次的驗證碼不對而且錯滿 5 次,這筆因此作廢。省略是別的原因已經結束,或主機較舊而沒有說。" },
         "supported_protocol_versions": {
           "type": "array",
