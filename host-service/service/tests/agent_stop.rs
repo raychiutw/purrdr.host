@@ -143,6 +143,7 @@ async fn a_pane_without_an_agent_is_an_error() {
     let reply = fixture.send(message).await;
 
     assert_eq!(reply["code"], "herdr_error", "{reply}");
+    assert_eq!(reply["may_have_reached_herdr"], false, "什麼都還沒送出:{reply}");
 }
 
 #[tokio::test]

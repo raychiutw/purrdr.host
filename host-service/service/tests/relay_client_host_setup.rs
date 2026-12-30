@@ -27,6 +27,7 @@ done
 echo "$url" >> "$D/urls"
 file=$D/release/${url##*/}
 [ -f "$file" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+if [ -f "$D/curl_warning" ]; then cat "$D/curl_warning" >&2; fi
 if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
 "#;
 
@@ -323,6 +324,54 @@ async fn the_environment_of_the_host_does_not_change_what_is_installed() {
             .all(|url| url.starts_with("https://github.com/raychiutw/purrdr.host/releases/latest/download/")),
         "{urls}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_curl_warns_about_is_not_run_as_part_of_the_installer() {
+    let machine = Machine::new();
+    let host = machine.host().await;
+    machine.ssh.write("curl_warning", "Warning: ignoring a line of ~/.curlrc (unknown option)\n");
+
+    let (installed, _) = machine.install(&host).await;
+
+    assert!(matches!(installed, Ok(HostInstall::Installed { .. })), "{installed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_installs_that_start_together_only_install_once() {
+    let machine = Machine::new();
+    let host = machine.host().await;
+    machine.ssh.write("slow", "");
+    // 兩邊都在對方留下記號之前看過。
+    machine.ssh.script(
+        "bin/find",
+        "found=$(/usr/bin/find \"$@\")\nsleep 1\nif [ -n \"$found\" ]; then echo \"$found\"; fi\n",
+    );
+
+    let ((first, _), (second, _)) = tokio::join!(machine.install(&host), machine.install(&host));
+
+    for installed in [first, second] {
+        assert!(
+            matches!(installed, Ok(HostInstall::Installed { .. } | HostInstall::AlreadyInstalled(_))),
+            "{installed:?}"
+        );
+    }
+    assert_eq!(machine.installs(), 1);
+    assert!(!machine.ssh.path("home/.purrdr-installing").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_left_by_an_install_that_is_gone_does_not_block_the_next() {
+    let machine = Machine::new();
+    let host = machine.host().await;
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
+    machine.ssh.write("home/.purrdr-installing", &format!("{}\n", gone.id()));
+
+    let (installed, _) = machine.install(&host).await;
+
+    assert!(matches!(installed, Ok(HostInstall::Installed { .. })), "{installed:?}");
+    assert!(!machine.ssh.path("home/.purrdr-installing").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

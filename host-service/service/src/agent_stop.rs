@@ -416,7 +416,7 @@ async fn subject(state: &HerdrState, pane_id: &str) -> Result<Subject, StopFailu
 
 fn failed(request_id: String, failure: StopFailure) -> ServerMessage {
     match failure {
-        StopFailure::NoAgent => error(Some(request_id), ErrorCode::HerdrError, "pane has no agent"),
+        StopFailure::NoAgent => telling_reach(error(Some(request_id), ErrorCode::HerdrError, "pane has no agent"), Reach::Never),
         StopFailure::Herdr { method, failure, reach } => telling_reach(herdr_error(request_id, method, failure), reach),
     }
 }

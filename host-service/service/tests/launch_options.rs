@@ -312,6 +312,27 @@ async fn the_organizations_claude_settings_come_before_the_users() {
 }
 
 #[tokio::test]
+async fn claude_does_not_offer_auto_when_the_settings_turn_it_off() {
+    for settings in [
+        json!({"permissions": {"disableAutoMode": "disable", "defaultMode": "auto"}}),
+        json!({"disableAutoMode": "disable", "permissions": {"defaultMode": "auto"}}),
+    ] {
+        let home = claude_home(&settings);
+        let herdr = herdr().await;
+        let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+        let reply = client.request(options("claude")).await;
+
+        assert_eq!(
+            reply["permission_modes"],
+            json!(["manual", "acceptEdits", "plan", "bypassPermissions"]),
+            "{settings}"
+        );
+        assert!(reply.get("default_permission_mode").is_none(), "{reply}");
+    }
+}
+
+#[tokio::test]
 async fn permission_modes_do_not_need_the_model_catalog_and_other_agents_have_none() {
     let home = TempDir::new().unwrap();
     let herdr = herdr().await;

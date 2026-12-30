@@ -23,10 +23,11 @@ pub(crate) const NOT_FOUND: i32 = 127;
 /// 舊的主機服務不認得這個子命令。
 const USAGE: i32 = 2;
 
-/// 安裝進行中的記號,裡面是那個 shell 的識別碼;做完就刪除,斷線時留下的過期後不算。
-const INSTALL_MARK: &str = "$HOME/.purrdr-installing";
-const IS_INSTALLING: &str =
-    r#"[ -n "$(find "$HOME/.purrdr-installing/pid" -mmin -15 2>/dev/null)" ] && kill -0 "$(cat "$HOME/.purrdr-installing/pid")" 2>/dev/null"#;
+/// `$m` 是安裝進行中的記號,內容是那個 shell 的識別碼;做完就刪除,斷線時留下的過期後不算。
+const INSTALL_MARK: &str = r#"m="$HOME/.purrdr-installing""#;
+const IS_INSTALLING: &str = r#"[ -n "$(find "$m" -mmin -15 2>/dev/null)" ] && kill -0 "$(cat "$m" 2>/dev/null)" 2>/dev/null"#;
+const PROGRAM: &str = "$HOME/.purrdr/host-service/bin/purrdr-host-service";
+const IS_INSTALLED: &str = r#"[ -f "$HOME/.purrdr/host-service/install.json" ] && [ -x "$HOME/.purrdr/host-service/bin/purrdr-host-service" ]"#;
 /// 指令看到別的安裝還在進行時印的一行。
 pub(crate) const INSTALLING: &str = "purrdr: installing";
 
@@ -98,25 +99,33 @@ exit $LASTEXITCODE"#
 
     /// 執行一項固定的指令,錯誤訊息也印到標準輸出;Windows 只看得到有沒有裝。安裝腳本整份下載完才執行,來源與版本不受主機的環境變數影響。
     pub(crate) fn task(self, task: &HostTask) -> Option<String> {
-        const PROGRAM: &str = "$HOME/.purrdr/host-service/bin/purrdr-host-service";
         Some(match (self, task) {
             (RemoteSystem::Unix, HostTask::Version) => format!(
-                r#"sh -c '{IS_INSTALLING} && echo "{INSTALLING}"; [ -f "$HOME/.purrdr/host-service/install.json" ] && [ -x "{PROGRAM}" ] || exit {NOT_FOUND}; exec "{PROGRAM}" --version 2>&1'"#
+                r#"sh -c '{INSTALL_MARK}; {IS_INSTALLING} && echo "{INSTALLING}"; {IS_INSTALLED} || exit {NOT_FOUND}; exec "{PROGRAM}" --version 2>&1'"#
             ),
             (RemoteSystem::Unix, HostTask::Uninstall) => format!(r#"sh -c '[ -x "{PROGRAM}" ] || exit {NOT_FOUND}; exec "{PROGRAM}" uninstall 2>&1'"#),
             (RemoteSystem::Unix, HostTask::Install(release)) => {
+                let claim = claim_install();
                 let version = release
                     .exact()
                     .map(|version| format!("PURRDR_HOST_SERVICE_VERSION={version} "))
                     .unwrap_or_default();
                 format!(
-                    r#"sh -c 'if {IS_INSTALLING}; then echo "{INSTALLING}"; exit 1; fi; rm -rf "{INSTALL_MARK}"; mkdir "{INSTALL_MARK}" || exit 1; echo $$ > "{INSTALL_MARK}/pid"; trap "rm -rf ~/.purrdr-installing" EXIT; unset PURRDR_HOST_SERVICE_VERSION PURRDR_HOST_SERVICE_DOWNLOAD_URL; script=$(curl -fsSL --proto =https --connect-timeout 20 {RELEASES}/latest/download/install.sh 2>&1) || {{ echo "download failed: $script"; exit 1; }}; printf "%s\n" "$script" | {version}sh -s -- --yes --json 2>&1'"#
+                    r#"sh -c '{claim}; unset PURRDR_HOST_SERVICE_VERSION PURRDR_HOST_SERVICE_DOWNLOAD_URL; script=$(curl -fsSL --proto =https --connect-timeout 20 {RELEASES}/latest/download/install.sh 2>"$m.log") || {{ echo "download failed: $(cat "$m.log")"; exit 1; }}; printf "%s\n" "$script" | {version}sh -s -- --yes --json 2>&1'"#
                 )
             }
             (RemoteSystem::Windows, HostTask::Version) => RemoteSystem::installed_on_windows("& $h '--version'"),
             (RemoteSystem::Windows, HostTask::Install(_) | HostTask::Uninstall) => return None,
         })
     }
+}
+
+/// 在 `sh` 裡取得安裝的記號;別的安裝在進行或剛做完就印 [`INSTALLING`] 並結束。
+/// 看有沒有記號與留下自己的這一小段一次只有一個能做;做到一半被中止而留下的鎖過一分鐘就收掉。
+fn claim_install() -> String {
+    format!(
+        r#"{INSTALL_MARK}; n=0; until mkdir "$m.lock" 2>/dev/null; do find "$m.lock" -prune -mmin +1 -exec rmdir {{}} \; 2>/dev/null; n=$((n+1)); if [ $n -gt 5 ]; then if [ -d "$m.lock" ]; then echo "{INSTALLING}"; else echo "cannot create $m.lock"; fi; exit 1; fi; sleep 1; done; if {{ {IS_INSTALLING}; }} || {{ {IS_INSTALLED}; }}; then rmdir "$m.lock"; echo "{INSTALLING}"; exit 1; fi; trap "rm -f \"$m\" \"$m.log\"" EXIT; echo $$ > "$m"; rmdir "$m.lock""#
+    )
 }
 
 /// 只有英數字與 `+/=.-`,cmd、PowerShell 與 Git Bash 都原樣執行。

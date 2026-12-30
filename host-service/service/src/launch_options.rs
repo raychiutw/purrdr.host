@@ -18,7 +18,8 @@ use crate::transcript::{self, TranscriptEnvironment};
 const MAXIMUM_VALUE_LENGTH: usize = 64;
 
 /// `agent.start` 的 `permission_mode` 收得到的值。
-const CLAUDE_PERMISSION_MODES: [&str; 5] = ["manual", "acceptEdits", "plan", "auto", BYPASS_PERMISSIONS];
+const AUTO: &str = "auto";
+const CLAUDE_PERMISSION_MODES: [&str; 5] = ["manual", "acceptEdits", "plan", AUTO, BYPASS_PERMISSIONS];
 
 /// 值可以直接放在命令列、不必加引號:英數字、`.`、`_`、`-`,不能以 `-` 開頭。
 pub(crate) fn is_plain_value(value: &str) -> bool {
@@ -132,20 +133,21 @@ pub(crate) fn permission_modes(launcher: Launcher, environment: &TranscriptEnvir
         .into_iter()
         .flatten()
         .filter_map(|path| read_json(&path))
-        .map(|settings| settings["permissions"].clone())
         .collect();
-    let turned_off = layers.iter().any(|permissions| permissions["disableBypassPermissionsMode"] == "disable");
+    let turned_off = layers
+        .iter()
+        .any(|settings| settings["permissions"]["disableBypassPermissionsMode"] == "disable");
     let offers_bypass = !turned_off && host_policy::allows_bypass_permissions(state_directory);
-    let configured = layers.iter().find_map(|permissions| permissions["defaultMode"].as_str());
+    let turned_off_auto = layers
+        .iter()
+        .any(|settings| settings["disableAutoMode"] == "disable" || settings["permissions"]["disableAutoMode"] == "disable");
+    let is_offered = |mode: &str| (offers_bypass || mode != BYPASS_PERMISSIONS) && !(turned_off_auto && mode == AUTO);
+    let configured = layers.iter().find_map(|settings| settings["permissions"]["defaultMode"].as_str());
     let default = configured.map(|mode| if mode == "default" { "manual" } else { mode });
     Some(PermissionModes {
-        offered: CLAUDE_PERMISSION_MODES
-            .into_iter()
-            .filter(|mode| offers_bypass || *mode != BYPASS_PERMISSIONS)
-            .map(str::to_owned)
-            .collect(),
+        offered: CLAUDE_PERMISSION_MODES.into_iter().filter(|mode| is_offered(mode)).map(str::to_owned).collect(),
         default: default
-            .filter(|mode| CLAUDE_PERMISSION_MODES.contains(mode) && !(turned_off && *mode == BYPASS_PERMISSIONS))
+            .filter(|mode| CLAUDE_PERMISSION_MODES.contains(mode) && !(turned_off && *mode == BYPASS_PERMISSIONS) && !(turned_off_auto && *mode == AUTO))
             .map(str::to_owned),
     })
 }

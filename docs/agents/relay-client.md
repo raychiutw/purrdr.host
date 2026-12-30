@@ -18,7 +18,7 @@
 - SSH 在 `ssh.rs`(加入、確認金鑰、連線)、`ssh_command.rs`(選項、遠端指令、失敗原因)、`ssh_host_key.rs` 與 `ssh_destination.rs`。它執行系統的 `ssh`,之後和這台電腦走同一段 `host_program.rs`。改選項之前先讀 ADR-0045,並以 `ssh -G -F <暫存設定檔>` 確認組合有效;新版才有的選項會讓舊的 `ssh` 直接失敗。
 - 沒確認過的主機金鑰一律停在登入之前;連線只用 `StrictHostKeyChecking=yes`。金鑰變了沒有略過的選項,也不自動改用另一份紀錄。
 - 以 SSH 安裝與移除主機服務在 `host_setup.rs`。安裝只執行正式 Release 的一行安裝腳本(`install.sh`),下載、核對雜湊值與失敗時的還原都由它和主機服務做;腳本整份下載完才執行,並清掉主機上會改變來源或版本的環境變數。要裝哪一版是 `HostServiceRelease`,只收合格的版本號,因為它會寫進遠端指令。安裝與移除都拿著 `SshHost`,所以一定登入過、核對過主機金鑰,呼叫端也看得到會改變什麼。
-- 安裝與移除沒有連線可以重送:做之前先看有沒有裝,途中斷線就再登入看實際狀態,最多等 90 秒,看不出來是 `OutcomeUnknown`,從不自動執行第二次。安裝期間主機上有 `~/.purrdr-installing`(裡面是那個 shell 的識別碼),看到它還在進行就只等結果;超過 15 分鐘或那個 shell 不在了就不算。有沒有裝看 `install.json` 與 `--version`,不用 `version`:它會先連 GitHub,主機連不出去時要等到逾時。
+- 安裝與移除沒有連線可以重送:做之前先看有沒有裝,途中斷線就再登入看實際狀態,最多等 90 秒,看不出來是 `OutcomeUnknown`,從不自動執行第二次。安裝期間主機上有 `~/.purrdr-installing`(內容是那個 shell 的識別碼,留下它的那一小段以 `~/.purrdr-installing.lock` 輪流做,同時開始的只有一個會安裝),看到它還在進行就只等結果;超過 15 分鐘或那個 shell 不在了就不算。有沒有裝看 `install.json` 與 `--version`,不用 `version`:它會先連 GitHub,主機連不出去時要等到逾時。
 - 失敗的原因:`install --json` 的失敗種類對應到 `Error`;還沒執行到主機服務時只有 `install.sh` 的英文訊息,由 `why_not_installed` 比對其中幾句,改那個腳本的訊息時要一起看。主機的說明放在 `HostSetupError::detail`。
 - Windows 主機只看得到有沒有裝,不能安裝與移除:Win32-OpenSSH 把遠端指令放在工作物件裡,指令結束就停掉裡面的程式,裝好後啟動的主機服務與延後刪除資料夾的指令都會被停掉。
 - 測試的 `ssh` 是 `service/tests/support/fake_ssh.rs`:照選項核對主機金鑰,再在本機執行遠端指令。測試不執行真的 `ssh`。
