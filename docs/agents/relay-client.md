@@ -16,7 +16,7 @@
 - 直接連線沒有接回:斷線後是新的 session,照「主機不記得」處理。主機每 15 秒的 WebSocket ping 算聽到主機,45 秒沒聽到就重連。
 - 加入與連線這台電腦,是執行主機服務的 `ssh-pair` 與 `bridge`(`host_program.rs`)。它收一個 `Launch`:要執行的 `Command`、等回答的上限,經 `ssh` 時還有那一次的暫存資料夾與紀錄(`Attempt`),用來說明失敗原因,以及要登入 Tailscale 時問誰(`Asking`)。權杖與裝置名稱只經標準輸入,不進參數;放掉連線後程式沒有自己結束就停掉它。偵測用不需要權杖的路徑,才不會在稽核留下被拒絕的連線。
 - SSH 在 `ssh.rs`(加入、確認金鑰、連線)、`ssh_command.rs`(選項、遠端指令、失敗原因)、`ssh_host_key.rs` 與 `ssh_destination.rs`。它執行系統的 `ssh`,之後和這台電腦走同一段 `host_program.rs`。改選項之前先讀 ADR-0045,並以 `ssh -G -F <暫存設定檔>` 確認組合有效;新版才有的選項會讓舊的 `ssh` 直接失敗。
-- Tailscale SSH 要使用者先在瀏覽器登入時,登入頁只出現在 `ssh` 印到標準錯誤輸出的橫幅裡;`tailscale_sign_in.rs` 讀它,交給 `SshSettings::with_tailscale_sign_ins` 的接收端。只認 `https://login.tailscale.com/a/…`,網址不寫進記錄、錯誤訊息或 `Debug`。橫幅與遠端程式的標準錯誤輸出同一條:`bridge` 連上之後只讀掉不看,其他的指令一直看到結束。沒有對真的 Tailscale 驗證過。
+- Tailscale SSH 要使用者先在瀏覽器登入時,登入頁只出現在 `ssh` 印到標準錯誤輸出的橫幅裡;`tailscale_sign_in.rs` 讀它,交給 `SshSettings::with_tailscale_sign_ins` 的接收端。使用端不可以自動打開登入頁,要先顯示是哪一台主機要求的,使用者按下才打開(ADR-0045)。只認 `https://login.tailscale.com/a/…`,網址不寫進記錄、錯誤訊息或 `Debug`。橫幅與遠端程式的標準錯誤輸出同一條:`bridge` 連上之後只讀掉不看,其他的指令一直看到結束。沒有對真的 Tailscale 驗證過。
 - 會等到使用者登入的時限都用 `deadline.rs` 的 `Deadline`,不用 `timeout`:等登入時放寬成 10 分鐘,登入完重新算原本的時限,放棄就馬上結束。外層的時限(連線、重連、移除裝置)要把同一個 `Deadline` 傳進 `Connector::open`,否則外層會先到。沒有要登入時和一般的時限一樣。
 - 沒確認過的主機金鑰一律停在登入之前;連線只用 `StrictHostKeyChecking=yes`。金鑰變了沒有略過的選項,也不自動改用另一份紀錄。
 - 以 SSH 安裝與移除主機服務在 `host_setup.rs`。安裝只執行正式 Release 的一行安裝腳本(`install.sh`),下載、核對雜湊值與失敗時的還原都由它和主機服務做;腳本整份下載完才執行,並清掉主機上會改變來源或版本的環境變數。要裝哪一版是 `HostServiceRelease`,只收合格的版本號,因為它會寫進遠端指令。安裝與移除都拿著 `SshHost`,所以一定登入過、核對過主機金鑰,呼叫端也看得到會改變什麼。

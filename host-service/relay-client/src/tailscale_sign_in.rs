@@ -35,6 +35,10 @@ impl TailscaleSignIns {
 }
 
 /// 主機的 Tailscale SSH 要使用者在瀏覽器登入才讓這次 SSH 繼續。登入完成後自動繼續,不必重新呼叫。期限是 10 分鐘,同一次連線又要求登入時不延長,而且最多三次。
+///
+/// 不要自動打開登入頁:先顯示是哪一台主機要求的([`destination`](Self::destination)),使用者按下才打開。任何使用者已信任的 SSH 主機都能要求登入,
+/// 被入侵的主機可能藉此騙使用者把別人的裝置加進自己的 tailnet。
+///
 /// 放掉它就取消那次操作,以 [`Error::TailscaleSignInRequired`] 結束,所以登入完成之前要留著。
 pub struct TailscaleSignIn {
     destination: SshDestination,
@@ -50,12 +54,12 @@ impl std::fmt::Debug for TailscaleSignIn {
 }
 
 impl TailscaleSignIn {
-    /// 使用者要連的主機。
+    /// 要求登入的那次操作要連的主機;打開登入頁之前一定要讓使用者看到。
     pub fn destination(&self) -> &SshDestination {
         &self.destination
     }
 
-    /// 給使用者打開的登入頁,一定在 `https://login.tailscale.com`。不要寫進記錄。
+    /// 登入頁,一定在 `https://login.tailscale.com`。使用者按下才打開,不要寫進記錄。
     pub fn url(&self) -> &str {
         &self.url
     }
