@@ -78,6 +78,7 @@ impl Previews {
     pub(crate) fn start_over(&mut self) {
         for known in self.known.values_mut() {
             known.place = None;
+            known.misses = 0;
             if known.message.as_ref().is_some_and(|message| message.may_contain_secret.is_none()) {
                 known.version = None;
             }
@@ -88,9 +89,10 @@ impl Previews {
 
     /// 有事件提到的聊天:帶著已知的版本再核對一次。當下可能還沒寫完,之後再補讀一次。
     pub(crate) fn check(&mut self, pane: Option<&str>) {
-        let Some(pane) = pane.filter(|pane| self.known.contains_key(*pane)) else {
+        let Some((pane, known)) = pane.and_then(|pane| Some((pane, self.known.get_mut(pane)?))) else {
             return;
         };
+        known.misses = 0;
         self.due.insert(pane.to_owned());
         self.later.insert(pane.to_owned());
         self.schedule();
@@ -98,10 +100,13 @@ impl Previews {
 
     /// 每一個都再核對一次。
     pub(crate) fn check_all(&mut self) {
+        for known in self.known.values_mut() {
+            known.misses = 0;
+        }
         self.due = self.known.keys().cloned().collect();
     }
 
-    /// 有變化但看不出是哪一個:到下一次定時再讀時都核對一次,不馬上每個都讀。
+    /// 有變化但不確定只有哪幾個:到下一次定時再讀時都核對一次,不馬上每個都讀。
     pub(crate) fn check_all_later(&mut self) {
         self.later = self.known.keys().cloned().collect();
         self.schedule();

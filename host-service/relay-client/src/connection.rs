@@ -3883,7 +3883,7 @@ mod tests {
         assert_eq!(next_others(&mut updates).await, [Some("一".to_owned()), Some("二".to_owned()), None]);
         host.is_asked_for(&[("r1", Some("v1"))], &[tells("v3", "三")]).await;
         assert_eq!(next_others(&mut updates).await[0].as_deref(), Some("三"));
-        host.is_asked_for(&[("r1", Some("v3"))], &[still("v3")]).await;
+        host.is_asked_for(&[("r1", Some("v3")), ("r2", Some("v2"))], &[still("v3"), still("v2")]).await;
         host.is_not_asked_for(300).await;
     }
 
@@ -3918,9 +3918,7 @@ mod tests {
         host.is_asked_for(&[("r1", None), ("r2", None)], &[tells("v1", "一"), tells("v2", "二")]).await;
         next_others(&mut updates).await;
 
-        for _ in 0..2 {
-            host.says_sources_changed(&stream).await;
-        }
+        host.says_sources_changed(&stream).await;
         host.lists_others("available", &[("a", "idle", Some("r1")), ("b", "done", Some("r2"))]).await;
         next_others(&mut updates).await;
         host.is_asked_for(&[("r2", Some("v2"))], &[still("v2")]).await;
@@ -3971,6 +3969,7 @@ mod tests {
     async fn an_old_last_message_of_an_other_chat_is_not_shown_when_it_cannot_be_read_now() {
         let (_relay, connection, mut host) = connected_with("0.40.0", WITH_OTHERS).await;
         let mut updates = connection.watch_other_chats();
+        let refresher = updates.refresher();
         let stream = host.shows_others(&[("a", "idle", Some("r1"))]).await;
         next_others(&mut updates).await;
         host.is_asked_for(&[("r1", None)], &[tells("v1", "一")]).await;
@@ -3981,6 +3980,16 @@ mod tests {
         next_others(&mut updates).await;
         host.is_asked_for(&[("r1", Some("v1"))], &[None]).await;
         assert_eq!(next_others(&mut updates).await, [None]);
+        for _ in 0..2 {
+            host.is_asked_for(&[("r1", None)], &[None]).await;
+        }
+        host.is_not_asked_for(300).await;
+
+        let (refreshed, ()) = tokio::join!(refresher.refresh(), async {
+            host.lists_others("available", &[("a", "done", Some("r1"))]).await;
+            host.is_asked_for(&[("r1", None)], &[None]).await;
+        });
+        assert_eq!(refreshed, Ok(()));
         for _ in 0..2 {
             host.is_asked_for(&[("r1", None)], &[None]).await;
         }

@@ -251,8 +251,8 @@ impl Watch {
         }
     }
 
-    /// 讀一次列表,核對變了的聊天;回列表和上一次一不一樣。
-    async fn read(&mut self, host: &Host, outlet: &mut Outlet<OtherChats>) -> Result<bool, Error> {
+    /// 讀一次列表,核對變了的聊天。
+    async fn read(&mut self, host: &Host, outlet: &mut Outlet<OtherChats>) -> Result<(), Error> {
         let listed = list(host).await?;
         let talks: Vec<Talk<'_>> = listed
             .chats
@@ -264,7 +264,6 @@ impl Watch {
             })
             .collect();
         self.previews.notice(&talks);
-        let has_changed = self.listed.as_ref() != Some(&listed);
         if let Some(before) = &self.listed {
             for chat in listed.chats.iter().filter(|chat| !before.chats.contains(chat)) {
                 self.previews.check(Some(&chat.id.0));
@@ -272,7 +271,7 @@ impl Watch {
         }
         self.listed = Some(listed);
         self.show(outlet).await;
-        Ok(has_changed)
+        Ok(())
     }
 
     /// 有變才給使用者。
@@ -301,14 +300,12 @@ impl Watch {
             tokio::select! {
                 first = events.next() => {
                     let Some(first) = first else { return Ok(()) };
-                    let changes: Vec<ServerMessage> = std::iter::once(first).chain(std::iter::from_fn(|| events.ready())).collect();
-                    if changes.iter().any(|change| matches!(change, ServerMessage::EventsEnded(_))) {
+                    let mut changes = std::iter::once(first).chain(std::iter::from_fn(|| events.ready()));
+                    if changes.any(|change| matches!(change, ServerMessage::EventsEnded(_))) {
                         return Ok(());
                     }
-                    let has_changed = self.read(host, outlet).await?;
-                    if !has_changed || changes.len() > 1 {
-                        self.previews.check_all_later();
-                    }
+                    self.read(host, outlet).await?;
+                    self.previews.check_all_later();
                 }
                 () = self.refreshes.requested() => {
                     self.previews.check_all();
