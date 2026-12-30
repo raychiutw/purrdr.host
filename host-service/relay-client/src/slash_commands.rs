@@ -80,8 +80,8 @@ impl SlashCommand {
     }
 }
 
-impl From<SlashListResult> for SlashCommands {
-    fn from(listed: SlashListResult) -> Self {
+impl SlashCommands {
+    fn of(listed: SlashListResult) -> Self {
         SlashCommands {
             commands: listed.commands.into_iter().filter_map(SlashCommand::of).collect(),
             disabled_plugins: listed.disabled_plugins.iter().map(|name| printable(name)).collect(),
@@ -120,12 +120,12 @@ pub(crate) async fn of_chat(host: &Host, chat: &Chat) -> Result<Option<SlashComm
     if listed.agent.as_deref() != Some(expected) {
         return Err(Error::ChatChanged);
     }
-    Ok(Some(listed.into()))
+    Ok(Some(SlashCommands::of(listed)))
 }
 
 pub(crate) async fn of_other_chat(host: &Host, chat: &OtherChat) -> Result<Option<SlashCommands>, Error> {
     match ask(host, &chat.id, Capability::OtherSlashCommands).await {
-        Ok(listed) => Ok(Some(listed.into())),
+        Ok(listed) => Ok(Some(SlashCommands::of(listed))),
         Err(Error::ActionUnsupported) => Ok(None),
         Err(error) => Err(error),
     }
@@ -152,7 +152,7 @@ mod tests {
         ]});
         let listed: SlashListResult = serde_json::from_value(listed).unwrap();
 
-        let commands = SlashCommands::from(listed).commands;
+        let commands = SlashCommands::of(listed).commands;
 
         let kept: Vec<_> = commands
             .iter()

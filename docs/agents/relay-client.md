@@ -48,7 +48,7 @@
 - 模型與推理強度的選項在 `launch_options.rs`,只列主機給的。`AgentLaunch::with_options` 換了內容就換識別碼;主機沒有這項功能時不送,不會悄悄用預設值啟動。
 - 權限模式也在 `launch_options.rs`,由 `Connection::permission_modes` 讀,和模型清單分開:主機拿不到模型清單時仍給得出來;`None` 是這種 Agent 沒有這項設定(目前只有 Claude Code 有)。主機關掉的模式不在清單裡;`default` 是使用者在主機上的設定,可能是裝置不能指定的,使用端要照樣顯示。`AgentLaunch::with_permission_mode` 換了內容就換識別碼。`agent.start` 從 0.6.1 就收權限模式,但那些主機說不出有哪些、預設是什麼,所以看 `launch_permission_modes` 這項功能,沒有就不送。
 - 終端機以 Pane 開啟(`open_pane_terminal`),不必有 Agent;只有終端機的 Tab 就是建立之後不啟動 Agent。以聊天開啟的 `open_terminal` 是同一條路。
-- 登入 Shell 在 `shells.rs`,由主機持有,使用端拿到的是同一種 `Terminal`。放掉 `Terminal` 是離開(`shell.detach`),`Connection::close_shell` 才是結束;斷線、收得太慢(主機或連線套件的緩衝滿了,例如輸出很多而使用端來不及畫)與在同一條連線再接一次,原來的都以 `Interrupted` 結束,Shell 還在,由使用端決定要不要 `attach_shell`,先收到重播。推送只帶 `shell_id`,`connection.rs` 記著每個 Shell 現在屬於哪個訂閱。主機不說輸出是哪個大小,事件裡的是最近一次要求的。捲動由使用端的終端機自己做。經中繼時四項操作都在這裡就回 `NotThroughRelay`:主機本身不擋。
+- 登入 Shell 在 `shells.rs`,由主機持有,使用端拿到的是同一種 `Terminal`。放掉 `Terminal` 是離開(`shell.detach`),`Connection::close_shell` 才是結束;斷線、收得太慢(主機或中繼 client 的緩衝滿了,例如輸出很多而使用端來不及畫)與在同一條連線再接一次,原來的都以 `Interrupted` 結束,Shell 還在,由使用端決定要不要 `attach_shell`,先收到重播。推送只帶 `shell_id`,`connection.rs` 記著每個 Shell 現在屬於哪個訂閱。主機不說輸出是哪個大小,事件裡的是最近一次要求的。捲動由使用端的終端機自己做。經中繼時四項操作都在這裡就回 `NotThroughRelay`:主機本身不擋。
 - Claude Code 自己畫的狀態列在 `status_bar.rs`,由主機判讀,這裡不讀畫面文字。只要有一點不確定(包括主機以錯誤回答)就是 `None`,使用端照原樣顯示。讀到的是那一刻的畫面:`StatusBar::rows_in` 比對列數,不同就不給;主機不說欄數,所以改了大小或畫面有新內容之後要重新讀取。主機以 `whole_screen` 說明列數是整個畫面的;舊主機只讀最後 40 列也沒有這一欄,它回 40 列時可能截掉了,所以是 `None`。`bottom_rows` 比功能旗標 `pane_screen_agents_status` 晚出現,所以 `Capability::StatusBar` 看版本(0.29.1)。
 - 版面在 `layouts.rs`:每個 Pane 的位置、分割方向與比例照 herdr 給的,起點換成 Tab 的左上角;有一處看不懂就整個不給。`Connection::watch_workspaces` 訂 herdr 的 Workspace、Tab、Pane 與 `layout.updated` 事件,收到就重讀整份列表。herdr 不認得其中一個事件會拒絕整個訂閱,那時只在重試時重讀。
 - 一個 Tab 有好幾個 Agent 時,聊天列表只有第一個;`Workspace::chat` 把任一 Pane 的 Agent 變成可以讀對話、送訊息與停止的 `Chat`。
@@ -122,7 +122,7 @@
 - 部署中繼服務(ADR-0046)不需要連到主機:`Cloudflare`(`cloudflare.rs`)送請求與分辨失敗的原因,`relay_service.rs` 決定步驟。對外只有 `Web` 一個接點,正式的是 `https.rs`,測試換成假的 Cloudflare。權杖只放在送給 `api.cloudflare.com` 的請求;失敗用自己的 `CloudflareError`,不用 `Error`。
 - `deploy_relay` 與 `delete_relay` 重來是安全的,因為每次都從帳號的實際狀態開始;改步驟時要保持這一點,並在 `starting_over_after_being_cut_off_does_not_create_anything_twice` 加上新的中斷點。
 - 中繼服務本體在 `relay-client/relay-service/`,只用 `scripts/sync-relay-service.sh` 更新,不手改;CI 以 `--check` 重新建置比對。
-- 設定碼(`relay_setup_code.rs`)的格式在 `relay-wire` 的 `setup_code.rs`,主機服務用同一份解析。它含主機中繼金鑰,套件不存也不印;使用端貼到主機的標準輸入,不放進指令。
+- 設定碼(`relay_setup_code.rs`)的編碼與檢查碼在 `relay-wire` 的 `setup_code.rs`,主機服務共用;解析只有主機要做,在 `service/src/relay/setup_code.rs`。它含主機中繼金鑰,套件不存也不印;使用端貼到主機的標準輸入,不放進指令。
 - 主機使用中繼的情形與用量用 `Connection::relay`。額度是整個 Cloudflare 帳號共用的,同一個中繼服務的主機要由使用端加起來;`Credentials::relay_address` 只有經中繼連線的才有,其他連線方式的主機看不出用哪一個。
 
 經中繼配對的裝置在憑證送出之前離開(取消、斷線、中繼斷線)時,即使剛被核准也會被主機撤銷,稽核記 `revoked`、`by: undelivered`(`service/src/relay/pairing_service.rs`)。主機服務重新啟動時,上次留下還沒核准的立刻收回;已核准的分不出憑證送出了沒有,從啟動起給 10 分鐘,期間連上過就留著,到期才撤銷(`ApprovalHub::withdraw_interrupted`)。「送出」是交給中繼連線;app 沒有回覆確認,之後才遺失的主機不會知道。

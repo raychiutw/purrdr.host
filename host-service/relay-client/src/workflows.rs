@@ -77,12 +77,12 @@ fn duration(milliseconds: Option<i64>) -> Option<Duration> {
     count(milliseconds).map(Duration::from_millis)
 }
 
-impl From<WorkflowRun> for Workflow {
-    fn from(run: WorkflowRun) -> Self {
+impl Workflow {
+    fn of(run: WorkflowRun) -> Self {
         let phases = run.phases.into_iter().map(|phase| WorkflowPhase {
             title: phase.title,
             detail: phase.detail,
-            agents: phase.agents.into_iter().map(WorkflowAgent::from).collect(),
+            agents: phase.agents.into_iter().map(WorkflowAgent::of).collect(),
         });
         Workflow {
             name: run.name,
@@ -96,8 +96,8 @@ impl From<WorkflowRun> for Workflow {
     }
 }
 
-impl From<purrdr_protocol::WorkflowAgent> for WorkflowAgent {
-    fn from(agent: purrdr_protocol::WorkflowAgent) -> Self {
+impl WorkflowAgent {
+    fn of(agent: purrdr_protocol::WorkflowAgent) -> Self {
         WorkflowAgent {
             label: agent.label,
             model: agent.model,
@@ -166,7 +166,7 @@ impl Follow for Reader {
             is_just_located = false;
             known = Some(read.checksum);
             match (read.run, read.content) {
-                (Some(run), _) => outlet.publish(WorkflowProgress::Known(run.into())).await,
+                (Some(run), _) => outlet.publish(WorkflowProgress::Known(Workflow::of(run))).await,
                 (None, Some(raw)) => outlet.publish(WorkflowProgress::Raw(raw)).await,
                 (None, None) => {}
             }

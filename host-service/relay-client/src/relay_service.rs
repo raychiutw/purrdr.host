@@ -55,7 +55,7 @@ pub struct RelayDeploy {
     /// 上次部署到這個帳號的版本;問不到實際的版本時才用它。只在也指定了 `account` 時使用,否則不知道是哪個帳號的。
     pub known_version: Option<String>,
     /// 不是使用者要求的,例如背景的自動更新:沒有東西可以更新時不建立新的,回 [`CloudflareError::NotDeployed`];
-    /// 不知道部署的是哪一版時不蓋掉它,回 [`CloudflareError::VersionUnknown`]。
+    /// 問不到部署的是哪一版時也不重新公開它。
     pub is_automatic: bool,
 }
 
@@ -155,7 +155,7 @@ fn json(content: String) -> Option<WebBody> {
 }
 
 impl Cloudflare {
-    /// 部署中繼服務,已經有的就更新;只會往新的版本更新。中斷或結果不明之後可以直接重來:先看實際狀態,不會多建立一個。
+    /// 部署中繼服務,已經有的就更新;只會往新的版本更新,不知道部署的是哪一版時不蓋掉它,回 [`CloudflareError::VersionUnknown`]。中斷或結果不明之後可以直接重來:先看實際狀態,不會多建立一個。
     pub async fn deploy_relay(&self, how: &RelayDeploy, mut progress: impl FnMut(RelayDeployStep)) -> Result<RelayDeployed, CloudflareError> {
         progress(RelayDeployStep::CheckingToken);
         let token = self.check_token().await?;
@@ -183,10 +183,16 @@ impl Cloudflare {
             None => self.create_subdomain(&account).await?,
         });
         let running = if is_deployed { self.running_version(&host).await } else { None };
-        let is_published = running.is_some();
-        let known = running.or_else(|| how.known_version.clone().filter(|_| is_deployed && how.account.is_some()));
-        if is_deployed && known.is_none() && how.is_automatic {
-            return Err(CloudflareError::VersionUnknown);
+        let mut is_published = running.is_some();
+        let mut known = running.or_else(|| how.known_version.clone().filter(|_| is_deployed && how.account.is_some()));
+        if is_deployed && known.is_none() {
+            if how.is_automatic {
+                return Err(CloudflareError::VersionUnknown);
+            }
+            progress(RelayDeployStep::Publishing);
+            self.publish(&account).await?;
+            is_published = true;
+            known = Some(self.running_version(&host).await.ok_or(CloudflareError::VersionUnknown)?);
         }
         let change = known.as_deref().map_or(RelayServiceChange::Deployed, |known| compared(known, &BUNDLED.version));
 
@@ -196,8 +202,7 @@ impl Cloudflare {
         }
         if change == RelayServiceChange::Deployed || !is_published {
             progress(RelayDeployStep::Publishing);
-            let public = json(r#"{"enabled":true,"previews_enabled":false}"#.to_owned());
-            self.change("POST", &format!("{}/subdomain", script_path(&account)), public).await?;
+            self.publish(&account).await?;
         }
         Ok(RelayDeployed::Done(RelayDeployment {
             account,
@@ -288,6 +293,11 @@ impl Cloudflare {
         let running: Running = serde_json::from_slice(&answer.body).ok().filter(|_| answer.status == 200)?;
         let is_version = (1..=64).contains(&running.version.len()) && running.version.bytes().all(|byte| byte.is_ascii_graphic());
         is_version.then_some(running.version)
+    }
+
+    async fn publish(&self, account: &CloudflareAccountId) -> Result<(), CloudflareError> {
+        let public = json(r#"{"enabled":true,"previews_enabled":false}"#.to_owned());
+        self.change("POST", &format!("{}/subdomain", script_path(account)), public).await
     }
 
     async fn upload(&self, account: &CloudflareAccountId, is_first: bool) -> Result<(), CloudflareError> {

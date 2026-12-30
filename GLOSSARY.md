@@ -167,7 +167,7 @@ _Avoid_: 快速安裝／進階安裝、預設安裝
 _Avoid_: API 版本、協定版本(那是 hello 的 `protocol_version` 欄位)
 
 **功能契約**(Feature contract):
-新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。早於這個做法、沒有功能名稱的訊息,連線套件看 `welcome.host_service_version` 判斷。
+新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。早於這個做法、沒有功能名稱的訊息,中繼 client 看 `welcome.host_service_version` 判斷。
 _Avoid_: 能力協商、feature flag
 
 **主機檔案管理**(Host file management):
@@ -248,6 +248,18 @@ _Avoid_: 通知、提醒、備註
 **Agent 來源**(Agent source):
 主機服務取得 Agent 對話的工具:herdr、Orca 等。使用者啟用的來源合成一份 Agent 清單,各來源的狀態(可用、沒有啟動、需要重新連接、版本不支援)分開回報(ADR-0042)。檔案與 Git 變更的資料夾、忙碌檢查、session 清單、通知看的是所有來源,不以 herdr 為前提(#543)。
 _Avoid_: Provider、Backend、整合
+
+**專案**(Project):
+Orca 裡的一個 repo;新增對話時先選它。只列在這台主機上的。Orca 自己也把幾個 repo 的集合叫 project,建立 Bot 時才用到,這裡不叫專案。
+_Avoid_: Workspace(herdr 的)、資料夾
+
+**工作區**(Project workspace):
+專案底下一個可以開對話的資料夾,通常是 repo 本身或它的一個 worktree。可以在新增對話時一起建立。
+_Avoid_: Workspace(herdr 的一組 Tab)、分支
+
+**專案對話**(Project chat):
+在 Orca 某個專案的工作區裡開的對話,打開時是聊天畫面或命令列。與 Bot 的對話、Bot 群組不同。
+_Avoid_: Bot、終端機
 
 **對話參照**(Conversation reference):
 主機發給一條連線、代表其他 Agent 來源一段對話的不透明值。只在那條連線有效,重連後要從清單重新取得;對話換掉或不在清單上就失效(ADR-0042)。

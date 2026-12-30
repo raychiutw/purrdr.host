@@ -93,7 +93,7 @@ pub enum CloudflareError {
     NoAccount,
     /// 帳號裡沒有中繼服務,或它已經沒有位址;自動更新不重新建立。
     NotDeployed,
-    /// 不知道已經部署的是哪一版,自動更新不蓋掉它;使用者自己要更新時照常部署。
+    /// 不知道已經部署的是哪一版,所以沒有蓋掉它。剛公開的位址要幾分鐘才生效,可以晚點再試;一直問不到時,使用者可以刪除之後重新部署。
     VersionUnknown,
     /// 連不上 Cloudflare,什麼都沒改。
     Unreachable,
@@ -120,7 +120,9 @@ impl std::fmt::Display for CloudflareError {
                 formatter.write_str("the Cloudflare API token cannot see any account; it needs the permission Account Settings: Read and at least one account")
             }
             CloudflareError::NotDeployed => formatter.write_str("there is no relay service to update"),
-            CloudflareError::VersionUnknown => formatter.write_str("the version of the deployed relay service is unknown"),
+            CloudflareError::VersionUnknown => {
+                formatter.write_str("the version of the deployed relay service is unknown, so it was not replaced; wait a few minutes and try again")
+            }
             CloudflareError::Unreachable => formatter.write_str("could not reach Cloudflare"),
             CloudflareError::OutcomeUnknown => formatter.write_str("Cloudflare did not confirm the change; it is safe to try again"),
             CloudflareError::Refused { status, message, .. } => write!(formatter, "Cloudflare refused ({status}): {message}"),

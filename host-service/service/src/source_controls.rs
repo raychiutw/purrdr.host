@@ -1,4 +1,4 @@
-//! 其他對話來源的 `agent.controls` 與 `agent.controls.switch`(#523)。
+//! 其他 Agent 來源的 `agent.controls` 與 `agent.controls.switch`(#523)。
 //!
 //! 來源自己管設定時照它回報的,由它切換;終端機裡的 Agent 由主機讀畫面、送鍵,規則與 herdr 的 Pane 同一套。
 

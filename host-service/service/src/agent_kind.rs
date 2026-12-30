@@ -180,7 +180,7 @@ impl AgentKind {
         }
     }
 
-    /// 其他對話來源回報的名稱;herdr 叫 `agy` 的,別人用全名。
+    /// 其他 Agent 來源回報的名稱;herdr 叫 `agy` 的,別人用全名。
     pub fn from_source(agent: &str) -> Option<AgentKind> {
         match agent {
             "antigravity" => Some(AgentKind::Antigravity),

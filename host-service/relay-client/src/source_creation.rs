@@ -161,11 +161,17 @@ pub enum ChatPlace {
 }
 
 /// 在一個專案開的新對話。同一個在 24 小時內可以放心再送,不會建立兩份,拿到的是第一次的結果;說明原因的錯誤排除之後用新的一個。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NewSourceChat {
     source: SourceId,
     chat: AgentSourceNewChat,
     key: String,
+}
+
+impl std::fmt::Debug for NewSourceChat {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("NewSourceChat").field("source", &self.source).finish_non_exhaustive()
+    }
 }
 
 impl NewSourceChat {
@@ -503,5 +509,19 @@ fn reason(reason: Option<AgentSourceCreateReason>) -> Error {
         Some(AgentSourceCreateReason::FolderNotFound) => Error::FolderNotFound,
         Some(AgentSourceCreateReason::SetupChoiceRequired) => Error::SetupChoiceRequired,
         Some(AgentSourceCreateReason::Refused | AgentSourceCreateReason::Unrecognized) | None => Error::ActionRefused,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_message_is_not_printed() {
+        let (source, project) = (SourceId::from("orca".to_owned()), ProjectId("p1".to_owned()));
+        let place = ChatPlace::NewWorkspace("fix-login".to_owned());
+        let chat = NewSourceChat::new(&source, &project, place, &AgentKind::from("claude".to_owned()), ChatOpening::Chat).unwrap();
+        let printed = format!("{:?}", chat.with_first_message("password is hunter2").unwrap());
+        assert!(printed.contains("orca") && !printed.contains("hunter2"), "{printed}");
     }
 }

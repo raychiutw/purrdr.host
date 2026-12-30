@@ -272,8 +272,18 @@ async fn a_version_that_cannot_be_asked_is_not_replaced_behind_the_users_back() 
     };
     assert_eq!(done(fake.deploy(&remembered).await).change, RelayServiceChange::NewerDeployed);
 
-    let by_the_user = RelayDeploy::default();
-    assert_eq!(done(fake.deploy(&by_the_user).await).change, RelayServiceChange::Deployed);
+    assert_eq!(fake.deploy(&RelayDeploy::default()).await, Err(CloudflareError::VersionUnknown));
+    assert_eq!(fake.state().relay.as_ref().unwrap().0, "99.0.0", "使用者自己要更新也不用舊的蓋掉它");
+}
+
+#[tokio::test]
+async fn a_relay_that_was_no_longer_public_is_published_before_its_version_is_compared() {
+    for (deployed, expected) in [("1.4.0", RelayServiceChange::Deployed), ("99.0.0", RelayServiceChange::NewerDeployed)] {
+        let fake = FakeCloudflare::with_relay(deployed);
+        fake.state().relay.as_mut().unwrap().1 = false;
+        assert_eq!(done(fake.deploy(&RelayDeploy::default()).await).change, expected, "{deployed}");
+        assert!(fake.state().relay.as_ref().unwrap().1);
+    }
 }
 
 #[test]

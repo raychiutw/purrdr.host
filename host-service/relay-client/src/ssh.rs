@@ -160,11 +160,11 @@ impl SshPlace {
         &self.destination
     }
 
-    /// 主機服務的資料夾,照那個系統的寫法。
     pub(crate) fn can_be_set_up(&self) -> bool {
         self.system == RemoteSystem::Unix
     }
 
+    /// 主機服務的資料夾,照那個系統的寫法。
     pub(crate) fn service_folder(&self) -> &'static str {
         match self.system {
             RemoteSystem::Unix => "~/.purrdr/host-service",

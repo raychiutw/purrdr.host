@@ -512,7 +512,7 @@ impl std::fmt::Display for Error {
             }
             Error::FileAccessDenied => "The host is not allowed to do this, or there are protected files inside; look at the folder again, and check its permissions on the host.",
             Error::TransferTooLarge => "This file is larger than Purrdr transfers: 200 MB when connected directly, 50 MB through the relay; copy it another way.",
-            Error::RelayQuotaUnconfirmed => "This is larger than 10 MB and would go through the relay, which has a monthly allowance; confirm to go on.",
+            Error::RelayQuotaUnconfirmed => "This is larger than 10 MB and would go through the relay, which has a daily allowance; confirm to go on.",
             Error::LocalFile => "The file or folder on this computer could not be read or written; check that it is there, its permissions and the free space.",
             Error::NotCounted => "The host did not finish counting what is inside; nothing was deleted.",
             Error::HostNotManaged => "The host service on this host was not installed normally, so it has to be updated on the host.",

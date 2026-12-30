@@ -69,7 +69,7 @@ pub(crate) enum PaneTurn<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Retry<'a> {
     Runs,
-    /// 同 `Runs`,但開始之後斷線也做完:停在半途會把打開的畫面留在使用者的終端機上。
+    /// 同 `Runs`,但開始之後斷線也做完:停在半途會把打開的畫面留在使用者的終端機上。還在排隊就斷線或被撤銷的不執行。
     RunsToTheEnd,
     /// 帶 idempotency_key 的請求(agent.prompt、agent.start)的 request_id 與識別碼。
     Once {
@@ -125,7 +125,7 @@ impl<'a> MessageTraits<'a> {
 
             M::PaneSendKeys(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
             M::PaneSendText(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
-            M::AgentControlsSwitch(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
+            M::AgentControlsSwitch(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), RunsToTheEnd)),
             M::AgentStop(request) => {
                 let retry = if request.target == AgentStopTarget::Agent { RunsToTheEnd } else { Runs };
                 (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), retry))

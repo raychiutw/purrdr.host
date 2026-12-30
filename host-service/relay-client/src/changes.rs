@@ -145,8 +145,8 @@ fn hunks(diff: &str) -> Option<Vec<DiffHunk>> {
     Some(hunks)
 }
 
-impl From<GitFileDiff> for FileDiff {
-    fn from(file: GitFileDiff) -> Self {
+impl FileDiff {
+    fn of(file: GitFileDiff) -> Self {
         let content = match (file.diff, file.omitted) {
             _ if file.renamed_from.is_some() => DiffContent::Hunks(Vec::new()),
             (Some(diff), _) => hunks(&diff).map_or(DiffContent::Unreadable, DiffContent::Hunks),
@@ -212,7 +212,7 @@ async fn ask_diff(host: &Host, chat: &Chat, path: Option<&str>) -> Result<GitDif
 
 pub(crate) async fn diffs(host: &Host, chat: &Chat) -> Result<Diffs, Error> {
     let result = ask_diff(host, chat, None).await?;
-    let files = result.files.into_iter().map(FileDiff::from).collect();
+    let files = result.files.into_iter().map(FileDiff::of).collect();
     let files = once_per_rename(files, |file| (&file.path, &file.change));
     Ok(Diffs {
         truncated: result.truncated && files.iter().any(|file| file.content == DiffContent::TooLarge),
@@ -222,7 +222,7 @@ pub(crate) async fn diffs(host: &Host, chat: &Chat) -> Result<Diffs, Error> {
 
 pub(crate) async fn diff(host: &Host, chat: &Chat, path: &str) -> Result<Option<FileDiff>, Error> {
     let result = ask_diff(host, chat, Some(path)).await?;
-    Ok(result.files.into_iter().find(|file| file.path == path).map(FileDiff::from))
+    Ok(result.files.into_iter().find(|file| file.path == path).map(FileDiff::of))
 }
 
 #[cfg(test)]
