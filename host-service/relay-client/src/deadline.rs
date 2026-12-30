@@ -8,8 +8,10 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::error::Error;
 
-/// 等使用者登入的上限。
+/// 等使用者登入的上限,從第一次要求登入算起;再要求幾次都不延長。
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// 一次操作最多請使用者登入幾次:經跳板機時每一台都可能要。
+const SIGN_IN_LIMIT: u8 = 3;
 
 /// 複製出來的是同一個期限。
 #[derive(Clone)]
@@ -25,6 +27,9 @@ struct Due {
     at: Instant,
     /// 到了的話,原因是什麼。
     reason: Error,
+    sign_ins: u8,
+    /// 等登入最晚等到這裡;還沒要求過登入時是空的。
+    sign_in_by: Option<Instant>,
 }
 
 impl Deadline {
@@ -32,6 +37,8 @@ impl Deadline {
         let due = Due {
             at: Instant::now() + span,
             reason: Error::ConnectionFailed,
+            sign_ins: 0,
+            sign_in_by: None,
         };
         Deadline {
             span,
@@ -48,31 +55,30 @@ impl Deadline {
         }
     }
 
-    pub(crate) fn is_attended(&self) -> bool {
-        self.is_attended
+    /// 可不可以請使用者登入:有人在等,而且還沒請過太多次。
+    pub(crate) fn may_ask_to_sign_in(&self) -> bool {
+        self.is_attended && self.due.borrow().sign_ins < SIGN_IN_LIMIT
     }
 
-    /// 等使用者登入;已經在等就不再延長。
+    /// 請使用者登入了一次,等他登入。
     pub(crate) fn waits_for_sign_in(&self) {
         self.due.send_modify(|due| {
-            if due.reason != Error::TailscaleSignInTimedOut {
-                *due = Due {
-                    at: Instant::now() + SIGN_IN_TIMEOUT,
-                    reason: Error::TailscaleSignInTimedOut,
-                };
-            }
+            due.sign_ins += 1;
+            due.at = *due.sign_in_by.get_or_insert_with(|| Instant::now() + SIGN_IN_TIMEOUT);
+            due.reason = Error::TailscaleSignInTimedOut;
         });
     }
 
     pub(crate) fn starts_over(&self) {
-        self.due.send_replace(Due {
-            at: Instant::now() + self.span,
-            reason: Error::ConnectionFailed,
-        });
+        self.is_due_at(Instant::now() + self.span, Error::ConnectionFailed);
     }
 
     pub(crate) fn ends(&self, reason: Error) {
-        self.due.send_replace(Due { at: Instant::now(), reason });
+        self.is_due_at(Instant::now(), reason);
+    }
+
+    fn is_due_at(&self, at: Instant, reason: Error) {
+        self.due.send_modify(|due| (due.at, due.reason) = (at, reason));
     }
 
     /// 期限到了就放掉 `work`,回那時的原因;單純逾時是 [`Error::ConnectionFailed`]。
@@ -126,5 +132,26 @@ mod tests {
         };
         assert_eq!(deadline.limit(signed_in).await, Err(Error::ConnectionFailed));
         assert_eq!(began.elapsed().as_secs(), 330);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn asking_for_a_sign_in_again_and_again_does_not_wait_longer_and_ends() {
+        let deadline = Deadline::after(SPAN);
+        let began = Instant::now();
+        let asked_again = async {
+            deadline.waits_for_sign_in();
+            tokio::time::sleep(Duration::from_secs(590)).await;
+            deadline.starts_over();
+            deadline.waits_for_sign_in();
+            pending::<()>().await;
+        };
+        assert_eq!(deadline.limit(asked_again).await, Err(Error::TailscaleSignInTimedOut));
+        assert_eq!(began.elapsed().as_secs(), 600);
+
+        assert!(deadline.may_ask_to_sign_in());
+        deadline.waits_for_sign_in();
+        deadline.starts_over();
+        assert!(!deadline.may_ask_to_sign_in());
+        assert!(!Deadline::unattended(SPAN).may_ask_to_sign_in());
     }
 }

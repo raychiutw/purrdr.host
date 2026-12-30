@@ -34,7 +34,7 @@ impl TailscaleSignIns {
     }
 }
 
-/// 主機的 Tailscale SSH 要使用者在瀏覽器登入才讓這次 SSH 繼續。登入完成後自動繼續,不必重新呼叫;期限是 10 分鐘。
+/// 主機的 Tailscale SSH 要使用者在瀏覽器登入才讓這次 SSH 繼續。登入完成後自動繼續,不必重新呼叫;期限是 10 分鐘;同一次連線又要求登入時不延長,而且最多三次。
 /// 放掉它就取消那次操作,以 [`Error::TailscaleSignInRequired`] 結束,所以登入完成之前要留著。
 pub struct TailscaleSignIn {
     destination: SshDestination,
@@ -215,7 +215,7 @@ impl Listener {
             url: url.to_owned(),
             waiting,
         };
-        let prompts = self.asking.prompts.as_ref().filter(|_| self.deadline.is_attended());
+        let prompts = self.asking.prompts.as_ref().filter(|_| self.deadline.may_ask_to_sign_in());
         if prompts.is_some_and(|prompts| prompts.0.send(sign_in).is_ok()) {
             self.deadline.waits_for_sign_in();
             self.waiting = Some(Waiting { url: url.to_owned(), over });
@@ -365,6 +365,26 @@ mod tests {
             assert_eq!(began.elapsed().as_secs(), seconds);
             listening.abort();
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_keeps_asking_for_a_sign_in_is_given_up() {
+        let (mut ssh, errors) = tokio::io::duplex(4096);
+        let (prompts, mut sign_ins) = prompts();
+        let (_logged_in, not_yet) = oneshot::channel();
+        let deadline = Deadline::after(SPAN);
+        let listening = tokio::spawn(listen(asking(Some(prompts)), deadline.clone(), errors, not_yet));
+        for round in 0..10 {
+            ssh.write_all(format!("{URL}{round}\n# {SIGNED_IN}\n").as_bytes()).await.unwrap();
+        }
+        assert_eq!(deadline.limit(std::future::pending::<()>()).await, Err(Error::TailscaleSignInRequired));
+        drop(ssh);
+        listening.await.unwrap();
+        let mut asked = 0;
+        while sign_ins.0.recv().await.is_some() {
+            asked += 1;
+        }
+        assert_eq!(asked, 3);
     }
 
     #[tokio::test(start_paused = true)]
