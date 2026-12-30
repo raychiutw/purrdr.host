@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use purrdr_protocol::{Agent, AgentCapability, AgentSourceState, AgentsListResult, ErrorCode, ServerMessage};
 
 use crate::capability::Capability;
-use crate::chats::{self, ChatId, ChatStatus, printable, shown};
+use crate::chats::{self, ChatId, ChatStatus, LastMessage, printable, shown};
 use crate::conversation::ConversationId;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet};
 use crate::new_chat::AgentKind;
+use crate::previews::{Previews, Talk};
 use crate::refresh::{Refresher, Refreshes, refreshing};
 
 /// herdr 以外的來源與它們的聊天,都依主機回報的順序。
@@ -87,6 +88,9 @@ pub struct OtherChat {
     /// 用來開啟對話;沒有 [`Ability::Read`] 時是空的。只在這條連線有效,重新連線後以新的列表為準,不要存起來。
     /// 同一條連線上也可能變:換了一段對話,或來源中斷後恢復。值變了就用新的重新開啟。
     pub conversation: Option<ConversationId>,
+    /// 對話的最後一句,和 herdr 的 [`Chat::last_message`](crate::Chat::last_message) 相同。只有 [`OtherChatUpdates`] 會給,而且比列表晚到。
+    /// 來源不能用、對話不能讀、主機太舊或這次讀不到時是空的,不留舊的。
+    pub last_message: Option<LastMessage>,
     pub(crate) session: Option<String>,
     is_source_available: bool,
 }
@@ -197,6 +201,7 @@ fn other_chat(agent: Agent, sources: &[ChatSource]) -> Option<OtherChat> {
         group: shown(agent.group_name),
         folder: agent.cwd.filter(|folder| !folder.is_empty() && printable(folder) == *folder),
         conversation: agent.conversation.map(ConversationId::of_reference),
+        last_message: None,
         session: agent.session.map(|session| session.value),
         is_source_available: state.is_none_or(|state| state == SourceState::Available),
     })
@@ -212,43 +217,86 @@ impl OtherChatUpdates {
     pub(crate) fn start(host: Host) -> Self {
         let (refresher, refreshes) = refreshing();
         OtherChatUpdates {
-            updates: Feed::start(host, Watch { shown: None, refreshes }),
+            updates: Feed::start(host, Watch::new(refreshes)),
             refresher,
         }
     }
 
-    /// 下一次的完整列表:先是現在的,之後每次有變才再給。錯誤表示暫時讀不到、仍在重試;`None` 是連線不在了。可以取消。
+    /// 下一次的完整列表:先是現在的,之後每次有變才再給;最後一句晚一點才補上。錯誤表示暫時讀不到、仍在重試;`None` 是連線不在了。可以取消。
     pub async fn next(&mut self) -> Option<Result<OtherChats, Error>> {
         self.updates.next().await
     }
 
-    /// 要求立刻重讀。
+    /// 要求立刻重讀列表與每一個最後一句。
     pub fn refresher(&self) -> Refresher {
         self.refresher.clone()
     }
 }
 
 struct Watch {
+    /// 最近一次的列表,不含最後一句。
+    listed: Option<OtherChats>,
     shown: Option<OtherChats>,
+    previews: Previews,
     refreshes: Refreshes,
 }
 
 impl Watch {
+    fn new(refreshes: Refreshes) -> Self {
+        Watch {
+            listed: None,
+            shown: None,
+            previews: Previews::default(),
+            refreshes,
+        }
+    }
+
+    /// 讀一次列表,核對變了的聊天。
     async fn read(&mut self, host: &Host, outlet: &mut Outlet<OtherChats>) -> Result<(), Error> {
         let listed = list(host).await?;
+        let talks: Vec<Talk<'_>> = listed
+            .chats
+            .iter()
+            .map(|chat| Talk {
+                pane: &chat.id.0,
+                status: chat.status,
+                conversation: chat.conversation.as_ref(),
+            })
+            .collect();
+        self.previews.notice(&talks);
+        if let Some(before) = &self.listed {
+            for chat in listed.chats.iter().filter(|chat| !before.chats.contains(chat)) {
+                self.previews.check(Some(&chat.id.0));
+            }
+        }
+        self.listed = Some(listed);
+        self.show(outlet).await;
+        Ok(())
+    }
+
+    /// 有變才給使用者。
+    async fn show(&mut self, outlet: &mut Outlet<OtherChats>) {
+        let Some(mut listed) = self.listed.clone() else { return };
+        for chat in &mut listed.chats {
+            chat.last_message = self.previews.message(&chat.id.0);
+        }
         if self.shown.as_ref() != Some(&listed) || outlet.is_in_trouble() {
             self.shown = Some(listed.clone());
             outlet.publish(listed).await;
         }
-        self.refreshes.finish(Ok(()));
-        Ok(())
     }
 
     async fn keep_watching(&mut self, host: &Host, outlet: &mut Outlet<OtherChats>) -> Result<(), Error> {
         host.require(Capability::OtherSources)?;
+        self.previews.start_over();
         let mut events = chats::subscribe(host, &["agent_sources.changed"], &BTreeSet::new()).await?;
+        self.read(host, outlet).await?;
         loop {
-            self.read(host, outlet).await?;
+            if self.refreshes.is_waiting()
+                && let Some(read) = self.previews.settled(host)
+            {
+                self.refreshes.finish(read);
+            }
             tokio::select! {
                 first = events.next() => {
                     let Some(first) = first else { return Ok(()) };
@@ -256,8 +304,14 @@ impl Watch {
                     if changes.any(|change| matches!(change, ServerMessage::EventsEnded(_))) {
                         return Ok(());
                     }
+                    self.read(host, outlet).await?;
+                    self.previews.check_all_later();
                 }
-                () = self.refreshes.requested() => {}
+                () = self.refreshes.requested() => {
+                    self.previews.check_all();
+                    self.read(host, outlet).await?;
+                }
+                () = self.previews.progress(host) => self.show(outlet).await,
             }
         }
     }

@@ -14,7 +14,7 @@ pub struct Refresher(mpsc::UnboundedSender<Waiter>);
 
 impl Refresher {
     /// 重讀一次,等到讀完或失敗。變了的內容照樣從 `next` 出來,而且比這裡早;沒變就只有這裡回來。
-    /// 正在重讀時再要求不會多讀一次,等的是同一次。失敗時原來的內容仍然有效,更新也繼續。可以取消。
+    /// 正在重讀時再要求不會多讀一次,等的是同一次。失敗時原來的內容仍然有效,更新也繼續;只有其他來源的聊天讀不到的最後一句會清掉。可以取消。
     pub async fn refresh(&self) -> Result<(), Error> {
         let (done, read) = oneshot::channel();
         self.0.send(done).map_err(|_| Error::ConnectionFailed)?;

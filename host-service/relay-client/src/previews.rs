@@ -1,7 +1,8 @@
-//! 聊天列表與 Workspace 列表上每個對話的最後一句。與列表分開讀,讀得慢或讀不到都不影響列表。
+//! 聊天列表、其他來源的聊天列表與 Workspace 列表上每個對話的最後一句。與列表分開讀,讀得慢或讀不到都不影響列表。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
@@ -10,23 +11,27 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::capability::Capability;
 use crate::chats::{ChatStatus, LastMessage, printable};
-use crate::conversation::{ConversationId, locate_path};
+use crate::conversation::{ConversationId, Located, locate};
 use crate::error::Error;
-use crate::host::Host;
+use crate::host::{Host, REQUEST_TIMEOUT};
 
 /// 工作中的聊天隔多久再讀一次;剛停下來的也在這時補讀一次,停下來的當下最後一句可能還沒寫完。
 const REFRESH: Duration = Duration::from_secs(30);
 /// 同時請主機定位幾個對話。
 const LOCATING: usize = 4;
+/// 其他來源的對話連續幾次讀不到之後,等到有變化才再讀。
+const MISSES: u32 = 3;
+/// 等其他來源的上限:主機自己最多等工具 20 秒,才把讀得到的先給,要等得比它久。
+const SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 列表上一個有 Agent 的 Pane。
+/// 列表上一個有 Agent 的 Pane,或其他來源的一段聊天。一份 [`Previews`] 只放其中一種:主機不收混在一起的請求。
 pub(crate) struct Talk<'a> {
     pub(crate) pane: &'a str,
     pub(crate) status: ChatStatus,
     pub(crate) conversation: Option<&'a ConversationId>,
 }
 
-/// 每筆聊天(以 Pane 分)最後一句的現況。
+/// 每筆聊天(以 Pane 或其他來源的識別分)最後一句的現況。
 #[derive(Default)]
 pub(crate) struct Previews {
     known: BTreeMap<String, Known>,
@@ -41,19 +46,21 @@ pub(crate) struct Previews {
 struct Known {
     conversation: ConversationId,
     status: ChatStatus,
-    /// 主機上的對話紀錄;只在主機還記得這條連線時有效。
-    path: Option<String>,
+    /// 主機上的對話;只在主機還記得這條連線時有效。
+    place: Option<Located>,
     /// 上次讀到哪裡;主機產生的,原樣帶回。
     version: Option<String>,
     message: Option<LastMessage>,
     /// 上一次讀取時主機沒有回答的原因。
     failed: Option<Error>,
+    /// 連續幾次沒讀到。
+    misses: u32,
 }
 
 struct Wanted {
     pane: String,
     conversation: ConversationId,
-    path: Option<String>,
+    place: Option<Located>,
     version: Option<String>,
 }
 
@@ -70,7 +77,8 @@ impl Previews {
     /// 主機可能剛更新過,之前沒有判斷機密的不帶版本,整句重讀才拿得到判斷。
     pub(crate) fn start_over(&mut self) {
         for known in self.known.values_mut() {
-            known.path = None;
+            known.place = None;
+            known.misses = 0;
             if known.message.as_ref().is_some_and(|message| message.may_contain_secret.is_none()) {
                 known.version = None;
             }
@@ -81,9 +89,10 @@ impl Previews {
 
     /// 有事件提到的聊天:帶著已知的版本再核對一次。當下可能還沒寫完,之後再補讀一次。
     pub(crate) fn check(&mut self, pane: Option<&str>) {
-        let Some(pane) = pane.filter(|pane| self.known.contains_key(*pane)) else {
+        let Some((pane, known)) = pane.and_then(|pane| Some((pane, self.known.get_mut(pane)?))) else {
             return;
         };
+        known.misses = 0;
         self.due.insert(pane.to_owned());
         self.later.insert(pane.to_owned());
         self.schedule();
@@ -91,7 +100,16 @@ impl Previews {
 
     /// 每一個都再核對一次。
     pub(crate) fn check_all(&mut self) {
+        for known in self.known.values_mut() {
+            known.misses = 0;
+        }
         self.due = self.known.keys().cloned().collect();
+    }
+
+    /// 有變化但不確定只有哪幾個:到下一次定時再讀時都核對一次,不馬上每個都讀。
+    pub(crate) fn check_all_later(&mut self) {
+        self.later = self.known.keys().cloned().collect();
+        self.schedule();
     }
 
     /// 該讀的都讀完了的結果;還沒讀完是 `None`。
@@ -118,10 +136,11 @@ impl Previews {
             self.known.entry(pane.to_owned()).or_insert_with(|| Known {
                 conversation: conversation.clone(),
                 status: talk.status,
-                path: None,
+                place: None,
                 version: None,
                 message: None,
                 failed: None,
+                misses: 0,
             });
             self.due.insert(pane.to_owned());
             if before.is_some() || talk.status == ChatStatus::Working {
@@ -180,7 +199,7 @@ impl Previews {
                 let known = self.known.get(&pane)?;
                 Some(Wanted {
                     conversation: known.conversation.clone(),
-                    path: known.path.clone(),
+                    place: known.place.clone(),
                     version: known.version.clone(),
                     pane,
                 })
@@ -193,16 +212,24 @@ impl Previews {
             if let Some(known) = self.still(&asked) {
                 known.failed = None;
                 // 讀不到時檔案可能換了地方。
-                known.path = preview.as_ref().and(asked.path);
+                known.place = preview.as_ref().and(asked.place);
                 if let Some(preview) = preview {
+                    known.misses = 0;
                     known.update(&preview);
+                } else if known.conversation.is_reference() {
+                    known.forget();
+                    known.misses += 1;
+                    if known.misses < MISSES {
+                        self.later.insert(asked.pane);
+                    }
                 }
             }
         }
         for (asked, error) in reading.unanswered {
             if let Some(known) = self.still(&asked) {
                 known.failed = Some(error);
-                known.path = None;
+                known.place = None;
+                known.forget();
                 self.later.insert(asked.pane);
             }
         }
@@ -216,6 +243,14 @@ impl Previews {
 }
 
 impl Known {
+    /// 這次讀不到:其他來源的不留著舊的一句,工具可能已經不在了。
+    fn forget(&mut self) {
+        if self.conversation.is_reference() {
+            self.message = None;
+            self.version = None;
+        }
+    }
+
     fn update(&mut self, preview: &ConversationPreview) {
         self.version = Some(preview.version.clone());
         let message = match (&preview.text, preview.change) {
@@ -234,25 +269,25 @@ impl Known {
 }
 
 async fn read(host: Host, wanted: Vec<Wanted>) -> Reading {
-    let located: Vec<(Wanted, Result<String, Error>)> = stream::iter(wanted)
+    let located: Vec<(Wanted, Result<Located, Error>)> = stream::iter(wanted)
         .map(|wanted| {
             let host = &host;
             async move {
-                let path = match &wanted.path {
-                    Some(path) => Ok(path.clone()),
-                    None => locate_path(host, &wanted.conversation).await,
+                let place = match &wanted.place {
+                    Some(place) => Ok(place.clone()),
+                    None => locate(host, &wanted.conversation).await,
                 };
-                (wanted, path)
+                (wanted, place)
             }
         })
         .buffer_unordered(LOCATING)
         .collect()
         .await;
     let (mut asked, mut answered, mut unanswered) = (Vec::new(), Vec::new(), Vec::new());
-    for (mut wanted, path) in located {
-        match path {
-            Ok(path) => {
-                wanted.path = Some(path);
+    for (mut wanted, place) in located {
+        match place {
+            Ok(place) => {
+                wanted.place = Some(place);
                 asked.push(wanted);
             }
             Err(Error::ConversationUnavailable) => answered.push((wanted, None)),
@@ -276,15 +311,18 @@ async fn ask(host: &Host, asked: &[Wanted]) -> Result<Vec<ConversationPreview>, 
         .iter()
         .map(|wanted| TranscriptPreviewEntry {
             key: wanted.pane.clone(),
-            path: wanted.path.clone(),
-            conversation: None,
+            path: wanted.place.as_ref().and_then(Located::path),
+            conversation: wanted.place.as_ref().and_then(Located::reference),
             known_version: wanted.version.clone(),
         })
         .collect();
-    match host
-        .request(|request_id| ClientMessage::ConversationPreviews(ConversationPreviews { request_id, entries }))
-        .await?
-    {
+    let limit = if asked.iter().any(|wanted| wanted.conversation.is_reference()) {
+        SOURCE_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    };
+    let read = |request_id| ClientMessage::ConversationPreviews(ConversationPreviews { request_id, entries });
+    match host.ask(limit, &Arc::default(), read).await? {
         ServerMessage::ConversationPreviewsResult(result) => Ok(result.previews),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::ConnectionFailed),

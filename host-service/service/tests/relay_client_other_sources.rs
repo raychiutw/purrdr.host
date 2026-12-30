@@ -8,8 +8,8 @@ use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::agent_source::{SourceSession, Unavailable};
 use purrdr_host_service::protocol::{AgentCapability, AgentStatus};
 use purrdr_relay_client::{
-    Ability, AgentMessage, AgentMessageDirection, ChatStatus, Connection, Conversation, ConversationChange, Error, Message, OtherChatUpdates, OtherChats, Part,
-    Role, SourceState,
+    Ability, AgentMessage, AgentMessageDirection, ChatStatus, Connection, Conversation, ConversationChange, Error, HostOs, LastMessage, Message,
+    OtherChatUpdates, OtherChats, Part, Role, SourceState,
 };
 use serde_json::{Value, json};
 use support::memory_source::{MemorySource, session};
@@ -269,6 +269,77 @@ async fn a_conversation_from_before_reconnecting_is_opened_again_from_the_list(w
     }
 }
 
+fn last_message<'a>(listed: &'a OtherChats, id: &str) -> Option<&'a LastMessage> {
+    listed.chats.iter().find(|chat| chat.name.as_deref() == Some(id))?.last_message.as_ref()
+}
+
+fn last_text<'a>(listed: &'a OtherChats, id: &str) -> Option<&'a str> {
+    last_message(listed, id).map(|message| message.text.as_str())
+}
+
+async fn an_other_chat_has_its_last_message_like_one_in_herdr(way: Way) {
+    let seeds = seeds();
+    seeds.say("conversation-chat-1", "user", "**整理**一下");
+    seeds.say("conversation-chat-2", "assistant", "token: hunter2hunter2");
+    let host = host_with(&[&seeds]).await;
+    let connection = host.connect_including_other_sources(way).await;
+    let mut updates = connection.watch_other_chats();
+
+    let listed = updated(&mut updates, |listed| {
+        listed.chats.iter().filter(|chat| chat.last_message.is_some()).count() == 2
+    })
+    .await;
+    let message = LastMessage {
+        text: "整理一下".to_owned(),
+        sent_at: Some("2026-12-23T01:00:01.000Z".to_owned()),
+        from_user: true,
+        may_contain_secret: Some(false),
+    };
+    assert_eq!(last_message(&listed, "對話 chat-1"), Some(&message));
+    let secret = last_message(&listed, "對話 chat-2").unwrap();
+    assert_eq!((secret.from_user, secret.may_contain_secret), (false, Some(true)));
+    assert!(!format!("{listed:?}{}", host.log()).contains("hunter2"));
+
+    seeds.say("conversation-chat-2", "assistant", "做完了");
+    seeds.change(SourceSession {
+        status: AgentStatus::Done,
+        ..session("chat-2")
+    });
+    updated(&mut updates, |listed| last_text(listed, "對話 chat-2") == Some("做完了")).await;
+
+    seeds.say("conversation-chat-1", "user", "再一次");
+    assert_eq!(within(updates.refresher().refresh()).await, Ok(()));
+    updated(&mut updates, |listed| last_text(listed, "對話 chat-1") == Some("再一次")).await;
+}
+
+async fn a_source_that_went_away_leaves_no_last_message_until_it_is_back(way: Way) {
+    let seeds = seeds();
+    seeds.say("conversation-chat-2", "user", "之前");
+    let host = host_with(&[&seeds]).await;
+    let connection = host.connect_including_other_sources(way).await;
+    let mut updates = connection.watch_other_chats();
+    updated(&mut updates, |listed| last_text(listed, "對話 chat-2") == Some("之前")).await;
+
+    seeds.unavailable(Unavailable::NotRunning);
+    let away = updated(&mut updates, |listed| listed.sources[0].state == SourceState::NotRunning).await;
+    assert!(away.chats.iter().all(|chat| chat.last_message.is_none()));
+
+    seeds.say("conversation-chat-2", "user", "之後");
+    seeds.available(vec![session("chat-2")]);
+    let back = updated(&mut updates, |listed| last_message(listed, "對話 chat-2").is_some()).await;
+    assert_eq!(last_text(&back, "對話 chat-2"), Some("之後"));
+}
+
+async fn the_operating_system_of_the_host_is_told(way: Way) {
+    let host = host_with(&[]).await;
+    let expected = match std::env::consts::OS {
+        "macos" => HostOs::MacOs,
+        "windows" => HostOs::Windows,
+        _ => HostOs::Linux,
+    };
+    assert_eq!(host.connect(way).await.host_os(), Some(expected));
+}
+
 fn agent_messages(direction: &str, items: Value) -> Value {
     json!({"type": "agentMessages", "direction": direction, "items": items})
 }
@@ -410,6 +481,9 @@ async fn agent_messages_are_plain_notes_unless_asked_for(way: Way) {
 }
 
 crate::each_way! {
+    an_other_chat_has_its_last_message_like_one_in_herdr
+    a_source_that_went_away_leaves_no_last_message_until_it_is_back
+    the_operating_system_of_the_host_is_told
     what_agents_tell_each_other_is_not_what_the_user_says
     agent_messages_are_plain_notes_unless_asked_for
     other_chats_are_listed_only_when_asked_for
