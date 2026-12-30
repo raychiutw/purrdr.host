@@ -241,7 +241,7 @@ fn typed_at(second: u32, lines: [String; 2]) -> [String; 2] {
 
 #[test]
 fn a_finished_list_stays_for_the_few_seconds_claude_keeps_it() {
-    let next_after = |waited| {
+    let next_after = |waited: u32| {
         last_list(&[
             typed_at(0, created("1", "一")),
             typed_at(1, updated("1", "completed")),
