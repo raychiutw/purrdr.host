@@ -3473,6 +3473,24 @@ mod tests {
                 .await;
         }
 
+        /// 直到下一次要訂閱為止列表都是 `chats`、最後一句都讀不到,然後以有 Pane 不在了拒絕訂閱。
+        async fn says_a_pane_is_gone(&mut self, chats: &[(&str, &str, &str)]) {
+            loop {
+                let asked = self.request().await;
+                let failed = json!({"type": "error", "request_id": asked["request_id"], "code": "internal_error", "message": "x"});
+                match asked["type"].as_str().unwrap() {
+                    "agents.list" => self.reply(listed(&asked, chats)).await,
+                    "events.subscribe" => {
+                        let mut refusal = failed;
+                        refusal["code"] = json!("herdr_error");
+                        refusal["herdr_code"] = json!("pane_not_found");
+                        return self.reply(refusal).await;
+                    }
+                    _ => self.reply(failed).await,
+                }
+            }
+        }
+
         async fn lists(&mut self, chats: &[(&str, &str, &str)]) {
             let asked = self.request().await;
             self.reply(listed(&asked, chats)).await;
@@ -3516,21 +3534,131 @@ mod tests {
         let mut waits = Vec::new();
         for _ in 0..4 {
             let started = Instant::now();
-            let mut asked = host.request().await;
-            while asked["type"] != "events.subscribe" {
-                if asked["type"] == "agents.list" {
-                    host.reply(listed(&asked, &[("a", "idle", "s1")])).await;
-                } else {
-                    host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "internal_error", "message": "x"}))
-                        .await;
-                }
-                asked = host.request().await;
-            }
+            host.says_a_pane_is_gone(&[("a", "idle", "s1")]).await;
             waits.push(started.elapsed().as_secs());
-            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "herdr_error", "herdr_code": "pane_not_found", "message": "x"}))
-                .await;
         }
         assert!(waits.windows(2).skip(1).all(|pair| pair[0] < pair[1]), "越隔越久:{waits:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refreshing_while_the_subscription_is_refused_does_not_make_the_wait_longer() {
+        let (_relay, connection, mut host) = connected().await;
+        let updates = connection.watch_chats();
+        let chats = [("a", "idle", "s1")];
+        for _ in 0..3 {
+            host.says_a_pane_is_gone(&chats).await;
+        }
+        let refused = Instant::now();
+        for _ in 0..5 {
+            let refresher = updates.refresher();
+            let refreshed = tokio::spawn(async move { refresher.refresh().await });
+            host.says_a_pane_is_gone(&chats).await;
+            let asked = host.request().await;
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "internal_error", "message": "x"}))
+                .await;
+            soon(refreshed).await.unwrap().unwrap_err();
+            assert!(refused.elapsed() < Duration::from_secs(1), "要求了就馬上重讀");
+        }
+        host.says_a_pane_is_gone(&chats).await;
+        assert_eq!(refused.elapsed().as_secs(), 2, "照原本排的時間再試");
+        let refused = Instant::now();
+        host.says_a_pane_is_gone(&chats).await;
+        assert_eq!(refused.elapsed().as_secs(), 4);
+    }
+
+    /// 一個 Workspace,每個聊天各一個 Tab 與 Pane。
+    fn workspace(asked: &Value, chats: &[(&str, &str, &str)]) -> Value {
+        let mut answer = listed(asked, chats);
+        let tab = |pane: &str| json!({"tab_id": format!("{pane}-tab"), "workspace_id": "w", "label": pane});
+        let pane = |pane: &str| {
+            json!({"pane_id": pane, "terminal_id": format!("{pane}-terminal"), "workspace_id": "w", "tab_id": format!("{pane}-tab"),
+                   "focused": false, "agent": "claude", "agent_status": "idle"})
+        };
+        answer["workspaces"] = json!([{"workspace_id": "w", "label": "w"}]);
+        answer["tabs"] = chats.iter().map(|chat| tab(chat.0)).collect();
+        answer["panes"] = chats.iter().map(|chat| pane(chat.0)).collect();
+        answer
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspaces_go_on_when_a_pane_closed_before_the_subscription() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let asked = host.request().await;
+        host.reply(workspace(&asked, &[("a", "idle", "s1"), ("b", "idle", "s2")])).await;
+        assert_eq!(soon(updates.next()).await.unwrap().unwrap()[0].tabs.len(), 2);
+
+        let mut waits = Vec::new();
+        for _ in 0..5 {
+            host.refuses_to_subscribe("herdr_error", Some("pane_not_found")).await;
+            let refused = Instant::now();
+            let asked = host.request().await;
+            waits.push(refused.elapsed().as_secs());
+            host.reply(workspace(&asked, &[("a", "idle", "s1")])).await;
+        }
+        assert_eq!(waits, [0, 1, 2, 4, 8], "第一次馬上重讀,之後越隔越久");
+        assert_eq!(
+            soon(updates.next()).await.unwrap().map(|listed| listed[0].tabs.len()),
+            Ok(1),
+            "不說 herdr 沒有回應"
+        );
+
+        let subscribing = host.request().await;
+        let stream = subscribing["stream_id"].clone();
+        host.reply(json!({"type": "events.subscribe.result", "request_id": subscribing["request_id"], "stream_id": stream}))
+            .await;
+        for chats in [&[("a", "idle", "s1")][..], &[("a", "idle", "s1"), ("c", "idle", "s3")]] {
+            let asked = host.request().await;
+            host.reply(workspace(&asked, chats)).await;
+            host.pushes(&stream, "pane.agent_detected", "c").await;
+        }
+        assert_eq!(soon(updates.next()).await.unwrap().map(|listed| listed[0].tabs.len()), Ok(2));
+        while host.request().await["type"] != "events.subscribe" {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspaces_are_read_again_every_thirty_seconds_from_a_herdr_without_events() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let chats = [("a", "idle", "s1")];
+        let asked = host.request().await;
+        host.reply(workspace(&asked, &chats)).await;
+        soon(updates.next()).await.unwrap().unwrap();
+        for _ in 0..2 {
+            host.refuses_to_subscribe("herdr_capability_missing", None).await;
+            let refused = Instant::now();
+            let asked = host.request().await;
+            assert_eq!(refused.elapsed().as_secs(), 30);
+            host.reply(workspace(&asked, &chats)).await;
+        }
+        assert!(timeout(Duration::from_millis(1), updates.next()).await.is_err(), "沒變就不給,也沒有錯誤");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lists_waiting_to_be_read_again_end_with_the_connection() {
+        let chats = [("a", "idle", "s1")];
+        let (_relay, connection, mut host) = connected().await;
+        let mut workspaces = connection.watch_workspaces();
+        let asked = host.request().await;
+        host.reply(workspace(&asked, &chats)).await;
+        soon(workspaces.next()).await.unwrap().unwrap();
+        host.refuses_to_subscribe("herdr_capability_missing", None).await;
+        sleep(Duration::from_millis(1)).await;
+        let left = Instant::now();
+        drop(connection);
+        while workspaces.next().await.is_some() {}
+        assert!(left.elapsed() < Duration::from_secs(5), "{:?}", left.elapsed());
+
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_chats();
+        for _ in 0..5 {
+            host.says_a_pane_is_gone(&chats).await;
+        }
+        sleep(Duration::from_millis(1)).await;
+        let left = Instant::now();
+        drop(connection);
+        while updates.next().await.is_some() {}
+        assert!(left.elapsed() < Duration::from_secs(5), "{:?}", left.elapsed());
     }
 
     #[tokio::test(start_paused = true)]

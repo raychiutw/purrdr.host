@@ -6,7 +6,7 @@ use std::time::Duration;
 use purrdr_protocol::{
     AgentStatus, AgentsList, AgentsListResult, ClientMessage, ErrorCode, ErrorMessage, EventSubscription, EventsSubscribe, EventsUnsubscribe, ServerMessage,
 };
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 
 use crate::agent_names;
 use crate::conversation::ConversationId;
@@ -195,7 +195,25 @@ const EVENTS: [&str; 7] = [
 ];
 
 /// herdr 不支援事件時隔多久重讀一次。
-const POLL: Duration = Duration::from_secs(30);
+pub(crate) const POLL: Duration = Duration::from_secs(30);
+
+/// 訂閱時一直有 Pane 不在了,隔多久再重讀列表、重新訂閱:第一次馬上,之後越隔越久。
+#[derive(Default)]
+pub(crate) struct Refusals {
+    count: u32,
+    due: Option<Instant>,
+}
+
+impl Refusals {
+    /// 又被拒了,回要等到什麼時候;不必等是空的。還沒等到就因為別的原因重讀的,照原本排的時間,間隔不拉長。
+    pub(crate) fn again(&mut self) -> Option<Instant> {
+        if self.due.is_none_or(|due| due <= Instant::now()) {
+            self.due = self.count.checked_sub(1).map(|waited| Instant::now() + backoff(waited));
+            self.count += 1;
+        }
+        self.due
+    }
+}
 
 struct Watch {
     chats: Vec<Chat>,
@@ -252,7 +270,7 @@ impl Watch {
                 match &mut until {
                     Until::Event(events) => events.next().await,
                     Until::Time(at) => {
-                        sleep_until(*at).await;
+                        host.until(*at).await;
                         None
                     }
                 }
@@ -287,11 +305,11 @@ impl Watch {
     async fn keep_watching(&mut self, host: &Host, outlet: &mut Outlet<Vec<Chat>>) -> Result<(), Error> {
         self.previews.start_over();
         let mut watched = self.read(host, outlet).await?;
-        let mut refusals = 0;
+        let mut refusals = Refusals::default();
         loop {
             match subscribe(host, &EVENTS, &watched).await {
                 Ok(mut events) => {
-                    refusals = 0;
+                    refusals = Refusals::default();
                     // 訂閱成立之前的變化要再讀一次才看得到;跑完一輪又回到原來狀態的,只有最後一句看得出來。
                     self.previews.check_all();
                     let mut panes = self.read(host, outlet).await?;
@@ -305,10 +323,9 @@ impl Watch {
                     continue;
                 }
                 Err(Refusal::PaneGone) => {
-                    if refusals > 0 {
-                        self.wait(host, outlet, Until::Time(Instant::now() + backoff(refusals - 1))).await;
+                    if let Some(due) = refusals.again() {
+                        self.wait(host, outlet, Until::Time(due)).await;
                     }
-                    refusals += 1;
                 }
                 Err(Refusal::NoEvents) => {
                     self.wait(host, outlet, Until::Time(Instant::now() + POLL)).await;

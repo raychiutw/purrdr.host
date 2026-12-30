@@ -7,7 +7,7 @@ use std::time::Duration;
 use purrdr_protocol::{ClientMessage, ErrorCode, ServerMessage};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::capability::{Capability, Greeting};
 use crate::error::Error;
@@ -127,6 +127,14 @@ impl Host {
     /// 唯讀裝置就回錯誤,什麼都不用送。
     pub(crate) fn may_write(&self) -> Result<(), Error> {
         if self.greeting.is_read_only() { Err(Error::ReadOnly) } else { Ok(()) }
+    }
+
+    /// 等到 `due`;連線先不在了就不等了。
+    pub(crate) async fn until(&self, due: Instant) {
+        tokio::select! {
+            () = sleep_until(due) => {}
+            () = self.leaving.closed() => {}
+        }
     }
 
     /// 連線放掉了,或再也連不上。
