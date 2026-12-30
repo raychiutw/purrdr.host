@@ -27,7 +27,7 @@ use crate::transcript::TranscriptEnvironment;
 /// 建立 workspace 或 worktree 時 herdr 可能要等 shell 與 git;比 app 的 60 秒期限短，app 放棄前先收到結果或錯誤。
 const CREATION_WAIT: Duration = Duration::from_secs(50);
 /// 關閉被擋下後最多再花這麼久查是哪幾個 worktree,查不到也要回覆。
-const OPEN_WORKTREES_WAIT: Duration = Duration::from_secs(5);
+const OPEN_WORKTREES_WAIT: Duration = Duration::from_secs(3);
 /// 送出關閉前確認的期限。連同關閉與上面那一段,要在 app 放棄(20 秒)之前回覆。
 const CLOSE_CHECK_WAIT: Duration = Duration::from_secs(4);
 const GROUP_CLOSE_REQUIRED: &str = "workspace_group_close_required";
@@ -149,7 +149,7 @@ pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose)
     let check = check_nothing_else_closes(herdr, &request.request_id, &request.workspace_id);
     match tokio::time::timeout(CLOSE_CHECK_WAIT, check).await {
         Ok(Ok(())) => {}
-        Ok(Err(reply)) => return reply,
+        Ok(Err(reply)) => return *reply,
         Err(_) => {
             let reply = error(
                 Some(request.request_id),
@@ -180,22 +180,21 @@ pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose)
 }
 
 /// 這版 herdr 關閉主要的 checkout 時自己會擋;較舊的會把同一個 repo 的 Workspace 一起關掉並回成功(查自 herdr 0.8.2 的原始碼)。
-/// 不是正式版的說不準。
+/// 0.9.0 正式版之前的測試版說不準。
 fn refuses_to_close_groups(version: Option<&str>) -> bool {
-    let release = version.filter(|version| version.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.'));
-    release.and_then(parse_version).is_some_and(|version| version >= (0, 9, 0))
+    version == Some("0.9.0") || version.and_then(parse_version).is_some_and(|version| version > (0, 9, 0))
 }
 
 /// 確認關閉 `closing` 不會連帶關掉別的 Workspace;不能關時回傳要給 app 的錯誤,什麼都還沒送。
-async fn check_nothing_else_closes(herdr: &HerdrState, request_id: &str, closing: &str) -> Result<(), ServerMessage> {
-    let failed = |method: &str, failure| telling_reach(herdr_error(request_id.to_owned(), method, failure), Reach::Never);
-    let unclear = |message: &str| telling_reach(error(Some(request_id.to_owned()), ErrorCode::HerdrError, message), Reach::Never);
+async fn check_nothing_else_closes(herdr: &HerdrState, request_id: &str, closing: &str) -> Result<(), Box<ServerMessage>> {
+    let failed = |method: &str, failure| Box::new(telling_reach(herdr_error(request_id.to_owned(), method, failure), Reach::Never));
+    let unclear = |message: &str| Box::new(telling_reach(error(Some(request_id.to_owned()), ErrorCode::HerdrError, message), Reach::Never));
     let refused = |code: &str, message: &str| {
         let failure = HerdrFailure::Herdr {
             code: code.to_owned(),
             message: message.to_owned(),
         };
-        herdr_error(request_id.to_owned(), "workspace.close", failure)
+        Box::new(herdr_error(request_id.to_owned(), "workspace.close", failure))
     };
     let pong = herdr.client().request("ping", json!({})).await.map_err(|failure| failed("ping", failure))?;
     if refuses_to_close_groups(pong["version"].as_str()) {
@@ -214,8 +213,8 @@ async fn check_nothing_else_closes(herdr: &HerdrState, request_id: &str, closing
         return Ok(());
     }
     let mut reply = refused(GROUP_CLOSE_REQUIRED, "this herdr would also close the other workspaces of the repository");
-    if let ServerMessage::ErrorMessage(error) = &mut reply {
-        error.open_worktrees = named(&beside);
+    if let ServerMessage::ErrorMessage(error) = &mut *reply {
+        error.open_worktrees = open_worktrees(&snapshot, closing);
     }
     Err(reply)
 }

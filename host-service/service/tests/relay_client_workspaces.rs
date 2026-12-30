@@ -152,7 +152,7 @@ async fn a_herdr_that_would_close_the_worktrees_too_is_not_asked_to(way: Way) {
     let host = RelayHost::start(herdr_with_workspaces().await).await;
     let connection = host.connect(way).await;
     let (main, linked, elsewhere) = (Some(("a", false)), Some(("a", true)), Some(("b", true)));
-    let listed = checkouts(&[("w1", main), ("w2", linked), ("w3", None), ("w4", elsewhere), ("w5", main)]);
+    let listed = checkouts(&[("w1", main), ("w2", linked), ("w3", None), ("w4", elsewhere), ("w5", linked)]);
     host.herdr.set_reply("session.snapshot", listed.clone());
 
     for version in ["0.7.2", "0.8.2", "0.9.0-preview.1", "unknown"] {
@@ -160,10 +160,20 @@ async fn a_herdr_that_would_close_the_worktrees_too_is_not_asked_to(way: Way) {
         let error = within(connection.close_workspace(&workspace("w1"))).await.unwrap_err();
         assert_eq!(error.reason, Error::WorktreesOpen, "{version}");
         let open: Vec<_> = error.open_worktrees.unwrap().into_iter().map(|open| open.name).collect();
-        assert_eq!(open, ["w2 name", "w5 name"], "這幾版連另一個主要的 checkout 也會關");
+        assert_eq!(open, ["w2 name", "w5 name"]);
     }
     host.herdr.set_reply("ping", herdr_version("0.8.2"));
     assert_eq!(within(connection.close_workspace(&workspace("w9"))).await, Err(Error::WorkspaceGone.into()));
+
+    host.herdr
+        .set_reply("session.snapshot", checkouts(&[("w1", main), ("w2", linked), ("w3", main)]));
+    let error = within(connection.close_workspace(&workspace("w1"))).await.unwrap_err();
+    let expected = (Error::WorktreesOpen, None);
+    assert_eq!(
+        (error.reason, error.open_worktrees),
+        expected,
+        "另一個主要的 checkout 也會被關,但它不是 worktree"
+    );
 
     let mut without_repo = listed.clone();
     without_repo["result"]["snapshot"]["workspaces"][1]["worktree"]["repo_key"] = Value::Null;
@@ -180,11 +190,11 @@ async fn a_herdr_that_would_close_the_worktrees_too_is_not_asked_to(way: Way) {
     for alone in ["w2", "w3"] {
         assert_eq!(within(connection.close_workspace(&workspace(alone))).await, Ok(()), "只關它自己");
     }
-    for version in ["0.9.0", "0.10.1", "1.0.0"] {
+    for version in ["0.9.0", "0.9.5-preview.2", "0.10.1", "1.0.0"] {
         host.herdr.set_reply("ping", herdr_version(version));
         assert_eq!(within(connection.close_workspace(&workspace("w1"))).await, Ok(()), "{version} 自己會擋");
     }
-    assert_eq!(host.herdr.count("workspace.close"), 5);
+    assert_eq!(host.herdr.count("workspace.close"), 6);
 }
 
 async fn a_workspace_change_whose_outcome_is_unknown_is_not_repeated(way: Way) {
