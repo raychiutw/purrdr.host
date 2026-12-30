@@ -258,7 +258,11 @@ impl RelayHost {
     async fn pair(&self, flags: &[&str]) -> Credentials {
         let link = self.link("https://studio.example.ts.net", flags).await;
         within(self.connection.wait_until_app_key_is_listed(&pairing_app_key_of_link(&link), true)).await;
-        self.approved(self.client.pair_over_relay(&link, "Laptop").unwrap()).await
+        let mut gone = self.connection.pairings_gone();
+        let before = *gone.borrow();
+        let credentials = self.approved(self.client.pair_over_relay(&link, "Laptop").unwrap()).await;
+        within(gone.wait_for(|gone| *gone > before)).await.unwrap();
+        credentials
     }
 
     /// 主機上 `purrdr pair` 印出的連結:`address` 與中繼。

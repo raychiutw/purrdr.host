@@ -12,7 +12,7 @@ use purrdr_host_service::relay::link::BoxFuture;
 use purrdr_host_service::relay::{ConnectError, Pairing, RelayBackend, RelayConnector, RelayLink, WireIn, WireOut};
 use purrdr_relay_client::test_support::{Connector, Dial, DialError, Incoming, Wire};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 /// 連線 id(16 bytes)的十六進位字串。
@@ -137,6 +137,7 @@ impl RelayConnector for FakeRelay {
                 closed_by_host: Arc::new(AtomicBool::new(false)),
                 room: key_hash(pairing.key.as_str()),
                 apps: Arc::default(),
+                pairings_gone: Arc::default(),
                 app_messages: Arc::default(),
                 keys_changed: Arc::new(Notify::new()),
             };
@@ -194,6 +195,7 @@ pub struct FakeConnection {
     closed_by_host: Arc<AtomicBool>,
     room: String,
     apps: Arc<Mutex<HashMap<[u8; 16], AppConnection>>>,
+    pairings_gone: Arc<watch::Sender<usize>>,
     app_messages: Arc<Mutex<Vec<Vec<u8>>>>,
     keys_changed: Arc<Notify>,
 }
@@ -330,7 +332,15 @@ impl FakeConnection {
             let _ = app.to_app.try_send(Incoming::Closed(code));
             let notice = format!(r#"{{"type":"app","state":"down","id":"{}"}}"#, id_hex(app.id));
             let _ = self.to_host.send(WireIn::Text(notice)).await;
+            if app.scope == "pairing" {
+                self.pairings_gone.send_modify(|gone| *gone += 1);
+            }
         }
+    }
+
+    /// 已經告訴主機離開了的配對連線有幾條。
+    pub fn pairings_gone(&self) -> watch::Receiver<usize> {
+        self.pairings_gone.subscribe()
     }
 
     fn tell_apps(&self, notice: &str) {
