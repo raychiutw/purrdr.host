@@ -170,9 +170,13 @@ impl Fixture {
         timeout(HANG_LIMIT, until_pressed).await.expect("沒有按下停止");
         let told = format!("<task-notification>\n<task-id>{REVIEWER}</task-id>\n<status>{status}</status>\n</task-notification>");
         let ended = json!({"type": "queue-operation", "operation": "enqueue", "content": told});
+        self.append(&ended);
+    }
+
+    fn append(&self, record: &Value) {
         let transcript = self.home.path().join(TRANSCRIPT).join(format!("{SESSION}.jsonl"));
         let mut file = std::fs::File::options().append(true).open(transcript).unwrap();
-        writeln!(file, "{ended}").unwrap();
+        writeln!(file, "{record}").unwrap();
     }
 
     /// 三個背景子代理還在跑,其中兩個同名。
@@ -275,6 +279,28 @@ async fn an_idle_agent_has_no_background_agents_left() {
     let listed = fixture.send(json!({"type": "agent.background", "request_id": "b1", "pane_id": "w1:p1"})).await;
 
     assert_eq!((&listed["can_stop_one"], &listed["agents"]), (&json!(true), &json!([])));
+}
+
+/// 主回合結束後 herdr 說閒著,子代理還在等自己開的指令。紀錄也可能是關掉之前留下的,所以畫面上要看得到它。
+#[tokio::test]
+async fn an_idle_agent_still_lists_those_that_wait_for_their_own_work() {
+    for (screen, listed) in [
+        ("waits-only", json!([{"name": "Check links", "kind": "general-purpose"}])),
+        ("waits-only-killed", json!([])),
+    ] {
+        let fixture = Fixture::start("idle", "claude", &[screen]).await;
+        fixture.launch_agents();
+        let note = "This agent stopped with background work of its own still running.";
+        for id in ["a1", REVIEWER] {
+            let told = format!("<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n<note>{note}</note>\n</task-notification>");
+            fixture.append(&json!({"type": "queue-operation", "operation": "enqueue", "content": told}));
+        }
+
+        let reply = fixture.send(json!({"type": "agent.background", "request_id": "b1", "pane_id": "w1:p1"})).await;
+
+        assert_eq!(reply["agents"], listed, "{screen}");
+        assert_eq!(fixture.sent_keys(), Vec::<Value>::new());
+    }
 }
 
 #[tokio::test]

@@ -47,7 +47,7 @@ pub enum StopOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BackgroundAgent {
-    /// 拿來停止這一個;和對話裡交代它的那個 [`DelegationResult::Started`](crate::DelegationResult::Started) 相同。空的就是不能單獨停:主機分不出是哪一個,例如同時有兩個同名的。
+    /// 拿來停止這一個;和對話裡交代它的那個 [`DelegationResult::Started`](crate::DelegationResult::Started) 相同。空的就是不能單獨停:主機分不出是哪一個(例如同時有兩個同名的),或它在等自己開的背景指令。這兩種停止全部都停得掉。
     pub task: Option<TaskId>,
     /// 交代它時給的說明。
     pub name: String,

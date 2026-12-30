@@ -13,11 +13,16 @@ use crate::agent_stop_one::{Target, is_shown_as};
 use crate::transcript::TranscriptFailure;
 use crate::transcript_reads::{is_safe_delegation_id, subagents_folder};
 
+/// 子代理這一輪做完、自己開的背景工作還在跑時,通知裡的字樣(2.1.358,#578);狀態寫的是 `completed`。
+const STILL_WAITING: &str = "stopped with background work of its own still running";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Running {
     pub id: String,
     pub name: String,
     pub kind: Option<String>,
+    /// 自己這一輪做完了,在等自己開的背景工作;`/tasks` 上沒有它。
+    pub is_waiting: bool,
     /// 畫面上看得出是它。
     pub can_be_told_apart: bool,
 }
@@ -35,6 +40,8 @@ impl Running {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fate {
     Running,
+    /// 自己這一輪做完了,在等自己開的背景工作,做完會再接著做。
+    Waiting,
     Killed,
     /// 自己做完或失敗。
     Ended,
@@ -65,8 +72,8 @@ fn launched(transcript: &Path) -> Result<Launched, TranscriptFailure> {
             Some(Event::Resumed(id)) => {
                 fates.insert(id, Fate::Running);
             }
-            Some(Event::Ended { id, was_killed }) => {
-                fates.insert(id, if was_killed { Fate::Killed } else { Fate::Ended });
+            Some(Event::Told { id, fate }) => {
+                fates.insert(id, fate);
             }
             None => {}
         }
@@ -82,7 +89,7 @@ pub(crate) fn fate(transcript: &Path, id: &str) -> Result<Option<Fate>, Transcri
 /// 還在跑的,依啟動順序。
 pub(crate) fn running(transcript: &Path) -> Result<Vec<Running>, TranscriptFailure> {
     let Launched { names: mut launched, fates } = launched(transcript)?;
-    launched.retain(|(id, _)| fates.get(id) == Some(&Fate::Running));
+    launched.retain(|(id, _)| matches!(fates.get(id), Some(Fate::Running | Fate::Waiting)));
     let folder = subagents_folder(transcript);
     let nested = nested_names(&folder);
     let names: Vec<String> = launched.iter().map(|(_, name)| name.clone()).chain(nested).collect();
@@ -91,8 +98,10 @@ pub(crate) fn running(transcript: &Path) -> Result<Vec<Running>, TranscriptFailu
         .map(|(id, name)| {
             let kind = meta(&folder, &id).and_then(|meta| meta["agentType"].as_str().map(str::to_owned));
             let same_names = names.iter().filter(|other| is_shown_as(other, &name)).count();
+            let is_waiting = fates.get(&id) == Some(&Fate::Waiting);
             Running {
-                can_be_told_apart: kind.is_some() && !name.trim().is_empty() && same_names == 1,
+                is_waiting,
+                can_be_told_apart: !is_waiting && kind.is_some() && !name.trim().is_empty() && same_names == 1,
                 id,
                 name,
                 kind,
@@ -104,7 +113,7 @@ pub(crate) fn running(transcript: &Path) -> Result<Vec<Running>, TranscriptFailu
 enum Event {
     Launched { id: String, name: String },
     Resumed(String),
-    Ended { id: String, was_killed: bool },
+    Told { id: String, fate: Fate },
 }
 
 fn event(line: &[u8]) -> Option<Event> {
@@ -131,11 +140,15 @@ fn event(line: &[u8]) -> Option<Event> {
         _ => None,
     }?;
     let (_, rest) = told.trim_start().strip_prefix("<task-notification>")?.split_once("<task-id>")?;
-    let (ended, rest) = rest.split_once("</task-id>")?;
-    rest.contains("<status>").then(|| Event::Ended {
-        id: ended.to_owned(),
-        was_killed: rest.contains("<status>killed</status>"),
-    })
+    let (id, rest) = rest.split_once("</task-id>")?;
+    let rest = rest.split_once("<result>").map_or(rest, |(about, _)| about);
+    let fate = match () {
+        () if !rest.contains("<status>") => return None,
+        () if rest.contains("<status>killed</status>") => Fate::Killed,
+        () if rest.contains(STILL_WAITING) => Fate::Waiting,
+        () => Fate::Ended,
+    };
+    Some(Event::Told { id: id.to_owned(), fate })
 }
 
 fn meta(folder: &Path, id: &str) -> Option<Value> {

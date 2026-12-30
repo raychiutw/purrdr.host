@@ -55,6 +55,29 @@ fn those_that_ended_are_not_listed_until_they_are_called_back() {
     assert_eq!(session.running(), [("a1".to_owned(), true), ("a3".to_owned(), true)]);
 }
 
+/// 2.1.358 的通知。狀態也是 `completed`,差在說明;結果是子代理自己寫的,不看。
+#[test]
+fn those_that_wait_for_their_own_work_are_listed_but_not_offered_to_be_stopped() {
+    let mut session = Session::new();
+    let tell = |session: &mut Session, id: &str, note: &str, result: &str| {
+        let told = format!(
+            "<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n<note>{note}</note>\n<result>{result}</result>\n</task-notification>"
+        );
+        session.lines.push(json!({"type": "queue-operation", "operation": "enqueue", "content": told}));
+    };
+    let waits = "This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports.";
+    let finished = "A task-notification fires each time this agent stops with no live background children of its own.";
+    for (id, name) in [("a1", "Review"), ("a2", "Check links")] {
+        session.launch(id, name);
+    }
+    tell(&mut session, "a1", waits, "Started.");
+    tell(&mut session, "a2", finished, waits);
+    assert_eq!(session.running(), [("a1".to_owned(), false)]);
+
+    tell(&mut session, "a1", finished, "done");
+    assert_eq!(session.running(), []);
+}
+
 #[test]
 fn what_a_person_typed_about_a_task_does_not_end_it() {
     let mut session = Session::new();

@@ -105,12 +105,16 @@ fn activity(screen: &str) -> Option<Activity> {
     let footer = &below[..below.iter().position(|line| is_pane_header(line)).unwrap_or(below.len())];
     let main_running = footer.iter().any(|line| line.contains(RUNNING_FOOTER)) || status.is_some_and(|line| is_spinner_like(line) && line.contains('…'));
     let pane = agents_pane(screen);
-    let agents = match pane.state {
-        StructuredReadingState::Found => {
-            let running = pane.rows.iter().flatten().filter(|row| row.state == AgentsPaneRowState::Running).count();
-            i64::try_from(running).unwrap_or(i64::MAX).saturating_add(pane.hidden_count.unwrap_or(0))
-        }
-        StructuredReadingState::None => status.and_then(waiting_agents).unwrap_or(0),
+    let (waiting, working): (Vec<_>, Vec<_>) = pane
+        .rows
+        .iter()
+        .flatten()
+        .filter(|row| row.state == AgentsPaneRowState::Running)
+        .partition(|row| row.waiting_on.is_some());
+    let count = |rows: &[_]| i64::try_from(rows.len()).unwrap_or(i64::MAX);
+    let (working, waiting) = match pane.state {
+        StructuredReadingState::Found => (count(&working).saturating_add(pane.hidden_count.unwrap_or(0)), count(&waiting)),
+        StructuredReadingState::None => (status.and_then(waiting_agents).unwrap_or(0), 0),
         _ => return None,
     };
     let segments = || footer.iter().flat_map(|line| line.split('·')).map(str::trim);
@@ -119,10 +123,14 @@ fn activity(screen: &str) -> Option<Activity> {
         .or_else(|| {
             segments()
                 .find_map(|segment| counted(segment, "background task"))
-                .map(|tasks| (tasks - agents).max(0))
+                .map(|tasks| (tasks - working).max(0))
         })
         .unwrap_or(0);
-    Some(Activity { main_running, agents, shells })
+    Some(Activity {
+        main_running,
+        agents: working.saturating_add(waiting),
+        shells,
+    })
 }
 
 /// 輸入框上方的狀態列:由下往上第一個頂格的行。縮排的行(提示、工具輸出、回覆的續行)與排隊中的訊息(`❯`)不算,
@@ -365,16 +373,28 @@ pub(crate) async fn list(state: &HerdrState, environment: &TranscriptEnvironment
         Ok(subject) => subject,
         Err(failure) => return failed(request.request_id, failure),
     };
-    let may_have_some = subject.can_stop() && !matches!(subject.status, AgentStatus::Idle | AgentStatus::Done);
-    let running = match may_have_some {
-        true if subject.session.is_none() => return failure_message(request.request_id, TranscriptFailure::Unreadable),
+    let is_idle = matches!(subject.status, AgentStatus::Idle | AgentStatus::Done);
+    let mut running = match subject.can_stop() {
+        true if subject.session.is_none() && !is_idle => return failure_message(request.request_id, TranscriptFailure::Unreadable),
         true => match subject.running(environment).await {
             Ok(running) => running,
+            Err(_) if is_idle => Vec::new(),
             Err(TranscriptFailure::Absent) => Vec::new(),
             Err(failure) => return failure_message(request.request_id, failure),
         },
         false => Vec::new(),
     };
+    if is_idle {
+        running.retain(|agent| agent.is_waiting);
+        if !running.is_empty() {
+            let screen = LivePane::new(state.client(), &request.pane_id).screen().await.unwrap_or_default();
+            let rows = agents_pane(&screen).rows.unwrap_or_default();
+            running.retain(|agent| {
+                rows.iter()
+                    .any(|row| row.waiting_on.is_some() && agent_stop_one::is_shown_as(&row.task, &agent.name))
+            });
+        }
+    }
     ServerMessage::AgentBackgroundResult(AgentBackgroundResult {
         request_id: request.request_id,
         can_stop_one: subject.can_stop(),

@@ -2136,10 +2136,10 @@ pub struct AgentBackgroundResult {
     pub agents: Vec<BackgroundAgent>,
 }
 
-/// 一個還在跑的背景子代理。
+/// 一個還在跑的背景子代理,包含自己這一輪做完、在等自己開的背景工作的。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BackgroundAgent {
-    /// 拿來停止這一個(agent.stop 的 agent_id),與委派結果的 agentId 相同,這個子代理還在跑時不變。沒有這欄就是主機在畫面上分不出是哪一個(例如同時有兩個同名的),不能單獨停止。
+    /// 拿來停止這一個(agent.stop 的 agent_id),與委派結果的 agentId 相同,這個子代理還在跑時不變。沒有這欄就是主機在畫面上分不出是哪一個(例如同時有兩個同名的),或它正在等自己開的背景工作(Agent 的清單上沒有它,#578),不能單獨停止。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     /// 啟動時給的說明,與 Agent 自己的清單顯示的相同。
@@ -2374,10 +2374,13 @@ pub struct AgentsPaneRow {
     pub state: AgentsPaneRowState,
     /// 背景 agent 的種類名(general-purpose、fork、自訂類型名)。
     pub kind: String,
-    /// 任務說明(畫面上的原文)。
+    /// 任務說明(畫面上的原文)。畫面太窄、只放得下 waiting_on 時是空字串。
     pub task: String,
-    /// 畫面顯示的經過時間(秒);是主機讀畫面那一刻的值。
+    /// 畫面顯示的經過時間(秒);是主機讀畫面那一刻的值。有 waiting_on 時畫面沒有經過時間,固定是 0,不要顯示。
     pub elapsed_seconds: i64,
+    /// 它自己這一輪做完了,在等自己開的背景工作,做完會再接著做(#578);值是畫面上的原文,例如 1 shell, 1 monitor,放不下時結尾是 …。state 仍是 running,停止全部停得掉它。只有這種列才有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
     /// 畫面顯示的 token 數(k、M 已換算成整數);畫面的數字看不懂時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<i64>,
