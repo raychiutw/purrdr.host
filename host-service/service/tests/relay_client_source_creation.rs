@@ -10,8 +10,8 @@ use purrdr_host_service::protocol::{
 };
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
-    AgentFor, AgentKind, BotId, Capability, ChatOpening, ChatPlace, Connection, Error, FirstMessage, NewBot, NewBotGroup, NewSourceChat, PermissionMode,
-    ProjectId, ProjectWorkspaceId, SourceChatOutcome, SourceId,
+    AgentFor, AgentKind, BotChat, BotId, Capability, ChatOpening, ChatPlace, Connection, Error, FirstMessage, NewBot, NewBotGroup, NewSourceChat,
+    PermissionMode, ProjectId, ProjectWorkspaceId, SourceChatOutcome, SourceId,
 };
 
 use crate::relay_client_file_management::Disk;
@@ -284,13 +284,12 @@ async fn a_bot_and_a_group_open_a_chat(way: Way) {
     let bots = ["b", "c"].map(|id| BotId::from(id.to_owned()));
     let group = NewBotGroup::new(source, "審查", &bots).unwrap();
 
-    let opened = [
-        within(connection.create_bot(&bot)).await.unwrap(),
-        within(connection.create_bot_group(&group)).await.unwrap(),
-    ];
+    let with_bot = within(connection.create_bot(&bot)).await.unwrap();
+    let with_group = within(connection.create_bot_group(&group)).await.unwrap();
 
     let listed = within(connection.other_chats()).await.unwrap();
-    assert!(opened.iter().all(|chat| chat.as_ref() == Some(&listed.chats[0].id)));
+    let chat = &listed.chats[0].id;
+    assert_eq!((with_bot, with_group), (BotChat::Opened(chat.clone()), Some(chat.clone())));
     assert_eq!(
         fixture.tool.created(),
         [

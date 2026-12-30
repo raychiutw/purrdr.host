@@ -103,6 +103,7 @@ impl SourceCreation<'_> {
             conversation: None,
             workspace_id: None,
             first_message: None,
+            chat_not_opened: None,
         };
         match end {
             CreateEnd::Created {
@@ -114,6 +115,10 @@ impl SourceCreation<'_> {
                 result.conversation = session.map(|key| format!("{}:{key}", request.source));
                 result.workspace_id = workspace;
                 result.first_message = first_message;
+            }
+            CreateEnd::BotOnly => {
+                result.outcome = AgentSourceCreateOutcome::Created;
+                result.chat_not_opened = Some(true);
             }
             CreateEnd::WorkspaceOnly { workspace, reason } => {
                 result.outcome = AgentSourceCreateOutcome::WorkspaceOnly;

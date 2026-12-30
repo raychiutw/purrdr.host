@@ -45,7 +45,7 @@ use crate::sessions::{self, PastSessions};
 use crate::shells::{self, OpenedShell, Shell, ShellId};
 use crate::slash_commands::{self, SlashCommands};
 use crate::source_creation::{
-    self, AgentChoices, AgentFor, NewBot, NewBotGroup, NewSourceChat, ProjectId, SourceAgents, SourceBot, SourceChatOutcome, SourceProject,
+    self, AgentChoices, AgentFor, BotChat, NewBot, NewBotGroup, NewSourceChat, ProjectId, SourceAgents, SourceBot, SourceChatOutcome, SourceProject,
 };
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::status_bar::{self, StatusBar};
@@ -217,13 +217,13 @@ impl Connection {
         source_creation::create_chat(&self.host, new).await
     }
 
-    /// 新增 Bot 並替它開一段聊天,拿到的和 [`OtherChat::id`] 相同;Bot 建好了而聊天沒有開或還沒列出來時是空的。重送同 [`Connection::create_source_chat`]。
+    /// 新增 Bot 並替它開一段聊天。重送同 [`Connection::create_source_chat`]。
     /// 名稱重複是 [`Error::NameTaken`],不能用是 [`Error::InvalidName`],Bot 功能關閉是 [`Error::FeatureTurnedOff`]。
-    pub async fn create_bot(&self, new: &NewBot) -> Result<Option<ChatId>, Error> {
+    pub async fn create_bot(&self, new: &NewBot) -> Result<BotChat, Error> {
         source_creation::create_bot(&self.host, new).await
     }
 
-    /// 新增 Bot 群組,拿到的是其中一個成員的聊天。其他同 [`Connection::create_bot`]。
+    /// 新增 Bot 群組,拿到的是其中一個成員的聊天,和 [`OtherChat::id`] 相同;還沒列出來時是空的。其他同 [`Connection::create_bot`]。
     pub async fn create_bot_group(&self, new: &NewBotGroup) -> Result<Option<ChatId>, Error> {
         source_creation::create_bot_group(&self.host, new).await
     }
@@ -755,7 +755,7 @@ impl Connection {
         shells::open(&self.host, size).await
     }
 
-    /// 接回這台裝置開著的登入 Shell,先補上歷史與畫面。這條連線已經接著它時,原來的終端機以 [`crate::TerminalEnd::Interrupted`] 結束。
+    /// 接回這台裝置開著的登入 Shell,先補上歷史與畫面。這條連線已經接著它時,原來的終端機以 [`crate::TerminalEnd::TakenOver`] 結束,不要自動接回去,兩邊會互搶。
     /// 已經結束的是 [`Error::ShellGone`]。
     pub async fn attach_shell(&self, id: &ShellId, size: TerminalSize) -> Result<Terminal, Error> {
         self.not_through_relay()?;
@@ -1028,10 +1028,13 @@ impl Exchange {
     fn follow_shell(&mut self, shell: String, id: u64) -> Option<u64> {
         let detach = ClientMessage::ShellDetach(ShellDetach { shell_id: shell.clone() });
         let close = serde_json::to_string(&detach).ok();
+        let id_of_shell = shell.clone();
         if let Some(before) = self.shells.insert(shell, id)
             && before != id
         {
-            self.streams.remove(&before);
+            if let Some(replaced) = self.streams.remove(&before) {
+                let _ = replaced.pushes.try_send(shells::attached_again(id_of_shell));
+            }
         }
         if let Some(stream) = self.streams.get_mut(&id) {
             stream.close = close;
@@ -1830,7 +1833,20 @@ mod tests {
                 .await;
         };
         let (created, ()) = tokio::join!(connection.create_bot(&bot), answering);
-        assert_eq!(created.unwrap(), Some(ChatId("seedling:1".to_owned())));
+        assert_eq!(created.unwrap(), BotChat::Opened(ChatId("seedling:1".to_owned())));
+
+        for (told, expected) in [(json!(true), BotChat::NotOpened), (Value::Null, BotChat::NotListedYet)] {
+            let answering = async {
+                let asked = host.request().await;
+                let mut created = json!({"type": "agent_source.create.result", "request_id": asked["request_id"], "outcome": "created"});
+                if told == true {
+                    created["chat_not_opened"] = told;
+                }
+                host.reply(created).await;
+            };
+            let (created, ()) = tokio::join!(connection.create_bot(&bot), answering);
+            assert_eq!(created, Ok(expected));
+        }
     }
 
     #[tokio::test(start_paused = true)]

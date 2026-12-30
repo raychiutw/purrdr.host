@@ -137,6 +137,8 @@ pub enum CreateEnd {
         workspace: Option<String>,
         first_message: Option<AgentSourceFirstMessage>,
     },
+    /// Bot 建好了,它的聊天確定沒有打開。
+    BotOnly,
     /// 新的工作區建好了,Agent 確定沒有啟動。
     WorkspaceOnly { workspace: String, reason: AgentSourceCreateReason },
     /// 什麼都沒建立。

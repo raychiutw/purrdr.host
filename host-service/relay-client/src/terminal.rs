@@ -57,7 +57,7 @@ pub enum TerminalEvent {
 pub enum TerminalEnd {
     /// 主機上有人把它放開了。
     Detached,
-    /// 被別的裝置或終端機接管。
+    /// 被別的裝置或終端機接管;登入 Shell 是這條連線在別的地方又接上了它。
     TakenOver,
     /// 已經有人在操作,要接管才能接上。
     InUse,

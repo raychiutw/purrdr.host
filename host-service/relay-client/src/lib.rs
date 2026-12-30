@@ -129,8 +129,8 @@ pub use sessions::{PastSession, PastSessions, SessionId};
 pub use shells::{OpenedShell, Shell, ShellId};
 pub use slash_commands::{CommandSource, SlashCommand, SlashCommands};
 pub use source_creation::{
-    AgentChoices, AgentFor, BotId, ChatOpening, ChatPlace, FirstMessage, NewBot, NewBotGroup, NewSourceChat, ProjectId, ProjectWorkspace, ProjectWorkspaceId,
-    SourceAgent, SourceAgents, SourceBot, SourceChatOutcome, SourceModel, SourceProject,
+    AgentChoices, AgentFor, BotChat, BotId, ChatOpening, ChatPlace, FirstMessage, NewBot, NewBotGroup, NewSourceChat, ProjectId, ProjectWorkspace,
+    ProjectWorkspaceId, SourceAgent, SourceAgents, SourceBot, SourceChatOutcome, SourceModel, SourceProject,
 };
 pub use ssh::{SshJoin, SshSettings};
 pub use ssh_destination::SshDestination;

@@ -121,7 +121,7 @@ async fn a_shell_goes_on_after_leaving_and_can_be_attached_again(way: Way) {
     shows(&mut again, "two2").await;
 
     let mut elsewhere = within(connection.attach_shell(&opened.id, SIZE)).await.unwrap();
-    assert_eq!(ends(&mut again).await, TerminalEnd::Interrupted, "同一條連線只接一次");
+    assert_eq!(ends(&mut again).await, TerminalEnd::TakenOver, "同一條連線只接一次");
     drop(again);
     elsewhere.input(b"echo three$((1+1))\n").unwrap();
     shows(&mut elsewhere, "three2").await;

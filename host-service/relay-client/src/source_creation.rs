@@ -294,6 +294,18 @@ pub enum SourceChatOutcome {
     WorkspaceOnly { workspace: ProjectWorkspaceId, reason: Error },
 }
 
+/// 新的 Bot 的聊天。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BotChat {
+    /// 和 [`OtherChat::id`](crate::OtherChat::id) 相同,現在就能打開。
+    Opened(ChatId),
+    /// 來源還沒列出來,等列表更新。
+    NotListedYet,
+    /// Bot 建好了,聊天沒有打開,不用等;使用者在那個工具裡打開這個 Bot 就有。
+    NotOpened,
+}
+
 /// 建立時帶的第一則訊息。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -459,8 +471,14 @@ pub(crate) async fn create_chat(host: &Host, new: &NewSourceChat) -> Result<Sour
     }
 }
 
-pub(crate) async fn create_bot(host: &Host, new: &NewBot) -> Result<Option<ChatId>, Error> {
-    opened(create(host, &new.source, &new.key, |request| request.bot = Some(new.bot.clone())).await?)
+pub(crate) async fn create_bot(host: &Host, new: &NewBot) -> Result<BotChat, Error> {
+    let created = create(host, &new.source, &new.key, |request| request.bot = Some(new.bot.clone())).await?;
+    let is_not_opened = created.chat_not_opened == Some(true);
+    Ok(match opened(created)? {
+        Some(chat) => BotChat::Opened(chat),
+        None if is_not_opened => BotChat::NotOpened,
+        None => BotChat::NotListedYet,
+    })
 }
 
 pub(crate) async fn create_bot_group(host: &Host, new: &NewBotGroup) -> Result<Option<ChatId>, Error> {

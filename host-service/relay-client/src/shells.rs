@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use purrdr_protocol::{ClientMessage, ServerMessage, ShellAttach, ShellClose, ShellClosed, ShellDetach, ShellInfo, ShellList, ShellOpen};
+use purrdr_protocol::{ClientMessage, ServerMessage, ShellAttach, ShellClose, ShellClosed, ShellDetach, ShellDetached, ShellInfo, ShellList, ShellOpen};
 use tokio::sync::mpsc;
 
 use crate::capability::Capability;
@@ -128,6 +128,17 @@ fn terminal(host: &Host, id: &ShellId, pushes: Stream, shown: TerminalSize, repl
     Terminal::of_shell(host.clone(), id.clone(), shown, pushes, |pushes, events| show(pushes, events, showing, replay))
 }
 
+/// 主機不說這件事,由 [`attached_again`] 告訴原來接著的那一個。
+const ATTACHED_AGAIN: &str = "purrdr:attached_again";
+
+/// 同一條連線又接上了這個 Shell,原來的就此結束。
+pub(crate) fn attached_again(shell_id: String) -> ServerMessage {
+    ServerMessage::ShellDetached(ShellDetached {
+        shell_id,
+        reason: ATTACHED_AGAIN.to_owned(),
+    })
+}
+
 /// 把主機的推送交給使用者,直到結束。主機不說輸出是哪個大小,用最近一次要求的。
 async fn show(mut pushes: Stream, events: mpsc::Sender<TerminalEvent>, shown: Arc<Mutex<TerminalSize>>, replay: Option<TerminalEvent>) {
     if let Some(replay) = replay
@@ -145,6 +156,7 @@ async fn show(mut pushes: Stream, events: mpsc::Sender<TerminalEvent>, shown: Ar
                 Err(_) => TerminalEvent::Closed(TerminalEnd::Interrupted),
             },
             Some(ServerMessage::ShellClosed(closed)) => TerminalEvent::Closed(ending(&closed)),
+            Some(ServerMessage::ShellDetached(detached)) if detached.reason == ATTACHED_AGAIN => TerminalEvent::Closed(TerminalEnd::TakenOver),
             Some(ServerMessage::ShellDetached(_)) | None => TerminalEvent::Closed(TerminalEnd::Interrupted),
             Some(_) => continue,
         };

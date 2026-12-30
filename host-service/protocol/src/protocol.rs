@@ -6188,6 +6188,9 @@ pub struct AgentSourceCreateResult {
     /// 新的對話,就是 agents.list 裡其他來源的 pane_id;群組是可以在群組發言的其中一個成員的對話。outcome 是 created 時才有;建立好了但對話還沒出現在清單上時省略,等 agents.list 更新。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// 為 true 時 Bot 建立好了，但它的聊天沒有打開，conversation 不會出現，不用等;在來源裡打開這個 Bot 就有。其他情況省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_not_opened: Option<bool>,
     /// 專案對話所在的工作區;outcome 是 workspace_only 時是已經建好的那個,重試時改帶 workspace_id,不要再建立一次。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,

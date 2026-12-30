@@ -257,11 +257,14 @@ fn selector(id: &str) -> String {
 }
 
 pub(super) async fn add_project(calls: &OrcaCalls, folder: &Path) -> Result<AddEnd, ActFailure> {
+    let Some(path) = folder.to_str() else {
+        return Ok(AddEnd::Refused(AgentSourceCreateReason::Refused));
+    };
     let is_git = {
         let git = folder.join(".git");
         blocking(move || git.exists()).await
     };
-    let params = json!({ "path": folder, "kind": if is_git { "git" } else { "folder" } });
+    let params = json!({ "path": path, "kind": if is_git { "git" } else { "folder" } });
     match calls.call("repo.add", params).await {
         Ok(added) => Ok(text(&added["repo"], "id").map_or(AddEnd::Unproven, |project| AddEnd::Added { project })),
         Err(CallFailure::NotSent) => Err(ActFailure::Unavailable),
@@ -503,7 +506,13 @@ async fn create_bot(calls: &OrcaCalls, features: OrcaFeatures, bot: &AgentSource
         Err(failed) => return failed.before_anything(),
     };
     let opened = calls.call_within("bots.chat.open", json!({ "botId": made["bot"]["id"] }), LAUNCH_TIMEOUT).await;
-    let session = match opened.ok().and_then(|opened| text(&opened, "sessionId")) {
+    let opened = match opened {
+        Ok(opened) => text(&opened, "sessionId"),
+        Err(CallFailure::NotSent) => return Ok(CreateEnd::BotOnly),
+        Err(CallFailure::Refused(code)) if !UNDECIDED.contains(&code.as_str()) => return Ok(CreateEnd::BotOnly),
+        Err(_) => None,
+    };
+    let session = match opened {
         Some(session) => listed(calls, features, |chats| chats.key_of_chat(&session)).await,
         None => None,
     };

@@ -451,12 +451,17 @@ async fn a_bot_opens_a_chat_with_what_was_picked() {
 #[tokio::test]
 async fn a_bot_whose_chat_did_not_open_was_still_created() {
     let orca = orca().await;
-    orca.refuse_with("bots.chat.open", "runtime_error");
     let (_service, mut client) = app(&orca, None).await;
+    for (code, not_opened) in [("bot_not_found", json!(true)), ("runtime_error", Value::Null)] {
+        orca.refuse_with("bots.chat.open", code);
+        let mut new = bot(json!({}));
+        new["idempotency_key"] = json!(code);
 
-    let reply = ask(&mut client, bot(json!({}))).await;
+        let reply = ask(&mut client, new).await;
 
-    assert_eq!((&reply["outcome"], &reply["conversation"]), (&json!("created"), &Value::Null), "{reply}");
+        assert_eq!((&reply["outcome"], &reply["conversation"]), (&json!("created"), &Value::Null), "{reply}");
+        assert_eq!(reply["chat_not_opened"], not_opened, "沒有打開就不用等;不知道時照舊等清單:{reply}");
+    }
 }
 
 #[tokio::test]
@@ -613,4 +618,21 @@ async fn an_orca_that_cannot_create_is_not_asked_to() {
     );
     assert_eq!(ask(&mut client, bot(json!({}))).await["code"], "agent_action_unsupported");
     assert!(orca.requests("agent.launchReplay").is_empty() && orca.requests("bots.create").is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_folder_whose_name_is_not_text_is_refused_and_does_not_stop_the_request() {
+    use std::os::unix::ffi::OsStrExt;
+    let orca = orca().await;
+    let home = tempfile::tempdir().unwrap();
+    let real = home.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, home.path().join("link")).unwrap();
+    let (_service, mut client) = app(&orca, Some(home.path().to_owned())).await;
+
+    let reply = ask(&mut client, json!({"type": "agent_source.add_project", "path": home.path().join("link")})).await;
+
+    assert_eq!(refusal(&reply), "refused");
+    assert!(orca.requests("repo.add").is_empty());
 }

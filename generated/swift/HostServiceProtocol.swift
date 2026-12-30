@@ -12472,16 +12472,19 @@ extension HostServiceProtocol {
         public var reason: AgentSourceCreateReason?
         /// 新的對話,就是 agents.list 裡其他來源的 pane_id;群組是可以在群組發言的其中一個成員的對話。outcome 是 created 時才有;建立好了但對話還沒出現在清單上時省略,等 agents.list 更新。
         public var conversation: String?
+        /// 為 true 時 Bot 建立好了，但它的聊天沒有打開，conversation 不會出現，不用等;在來源裡打開這個 Bot 就有。其他情況省略。
+        public var chatNotOpened: Bool?
         /// 專案對話所在的工作區;outcome 是 workspace_only 時是已經建好的那個,重試時改帶 workspace_id,不要再建立一次。
         public var workspaceId: String?
         /// 請求有帶 first_message 而且 outcome 是 created 時才有。
         public var firstMessage: AgentSourceFirstMessage?
 
-        public init(requestId: String, outcome: AgentSourceCreateOutcome, reason: AgentSourceCreateReason? = nil, conversation: String? = nil, workspaceId: String? = nil, firstMessage: AgentSourceFirstMessage? = nil) {
+        public init(requestId: String, outcome: AgentSourceCreateOutcome, reason: AgentSourceCreateReason? = nil, conversation: String? = nil, chatNotOpened: Bool? = nil, workspaceId: String? = nil, firstMessage: AgentSourceFirstMessage? = nil) {
             self.requestId = requestId
             self.outcome = outcome
             self.reason = reason
             self.conversation = conversation
+            self.chatNotOpened = chatNotOpened
             self.workspaceId = workspaceId
             self.firstMessage = firstMessage
         }
@@ -12491,6 +12494,7 @@ extension HostServiceProtocol {
             case outcome
             case reason
             case conversation
+            case chatNotOpened = "chat_not_opened"
             case workspaceId = "workspace_id"
             case firstMessage = "first_message"
         }
