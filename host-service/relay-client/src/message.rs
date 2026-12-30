@@ -46,8 +46,14 @@ pub enum Part {
         /// 這是 [`Part::Delegation`] 的結果時,主機看出來的;主機太舊時是空的。
         delegation: Option<DelegationResult>,
     },
-    /// 使用者訊息附的圖片張數。
-    Images(u64),
+    /// 使用者訊息附的圖片。
+    Images {
+        /// 一共幾張,不會少於 `paths`。
+        count: u64,
+        /// 說得出在哪裡的那幾張在主機上的路徑,照出現的順序;直接貼在終端機的沒有路徑,主機太舊時全部沒有。
+        /// 以 [`Connection::find_file`](crate::Connection::find_file) 讀取,主機照平常的規則決定給不給。
+        paths: Vec<String>,
+    },
     /// 使用者訊息附的檔案在主機上的路徑。
     Files(Vec<String>),
     Skill(String),
@@ -326,7 +332,7 @@ pub(crate) fn messages(texts: &[String], of_subagent: bool) -> Vec<Message> {
 fn message(wire: WireMessage) -> Message {
     let mut parts: Vec<Part> = wire.parts.into_iter().map(part).collect();
     if let Some(uploads) = wire.uploads.filter(|uploads| uploads.state == "found") {
-        parts.retain(|part| !matches!(part, Part::Text(_) | Part::Images(_)));
+        parts.retain(|part| !matches!(part, Part::Text(_) | Part::Images { .. }));
         parts.extend(uploaded(uploads));
     }
     Message {
@@ -343,9 +349,14 @@ fn message(wire: WireMessage) -> Message {
 
 /// 使用者打的字與附的東西;原文裡的標記與路徑行主機已經拿掉。
 fn uploaded(uploads: WireUploads) -> Vec<Part> {
-    let files: Vec<String> = uploads.items.into_iter().filter(|item| item.kind == "file").map(|item| item.path).collect();
+    let paths_of = |kind: &str| -> Vec<String> {
+        let items = uploads.items.iter().filter(|item| item.kind == kind);
+        items.map(|item| item.path.clone()).collect()
+    };
+    let (paths, files) = (paths_of("image"), paths_of("file"));
     let text = uploads.text.filter(|text| !text.is_empty()).map(Part::Text);
-    let images = uploads.image_count.filter(|count| *count > 0).map(Part::Images);
+    let count = uploads.image_count.unwrap_or(0).max(paths.len() as u64);
+    let images = (count > 0).then_some(Part::Images { count, paths });
     let files = (!files.is_empty()).then_some(Part::Files(files));
     [text, images, files].into_iter().flatten().collect()
 }
@@ -384,7 +395,7 @@ fn part(value: Value) -> Part {
             "toolNotRun" => Part::ToolNotRun,
             _ => Part::Unsupported,
         },
-        WirePart::Images { count } => Part::Images(count),
+        WirePart::Images { count } => Part::Images { count, paths: Vec::new() },
         WirePart::Delegation {
             call_id,
             kind,
@@ -520,7 +531,10 @@ mod tests {
             parsed(uploaded),
             [
                 Part::Text("看這個".to_owned()),
-                Part::Images(1),
+                Part::Images {
+                    count: 1,
+                    paths: vec!["/tmp/purrdr-uploads/a.png".to_owned()]
+                },
                 Part::Files(vec!["/tmp/purrdr-uploads/a.csv".to_owned()])
             ]
         );
@@ -589,6 +603,55 @@ mod tests {
             }
         }
         assert!(["agentMessages", "quiet", "text"].iter().all(|kind| kinds.contains(kind)), "{kinds:?}");
+    }
+
+    #[test]
+    fn the_shared_upload_cases_keep_the_images_and_files_the_user_sent() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/upload-list-cases.json");
+        let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut told = 0;
+        for case in cases["cases"].as_array().unwrap() {
+            let read = &case["expected"];
+            let message = parsed(json!({"id": "m1", "role": case["role"], "parts": case["parts"], "uploads": read}));
+            let images: Vec<_> = message
+                .iter()
+                .filter_map(|part| match part {
+                    Part::Images { count, paths } => Some((*count, paths.clone())),
+                    _ => None,
+                })
+                .collect();
+            let files: Vec<_> = message
+                .iter()
+                .filter_map(|part| match part {
+                    Part::Files(paths) => Some(paths.clone()),
+                    _ => None,
+                })
+                .collect();
+            let listed = |kind: &str| -> Vec<String> {
+                let items = read["items"].as_array().into_iter().flatten().filter(|item| item["kind"] == kind);
+                items.map(|item| item["path"].as_str().unwrap().to_owned()).collect()
+            };
+            if read["state"] != "found" {
+                assert!(images.iter().all(|(_, paths)| paths.is_empty()) && files.is_empty(), "{}", case["name"]);
+                continue;
+            }
+            told += 1;
+            let count = read["image_count"].as_u64().unwrap();
+            let expected: Vec<_> = (count > 0).then(|| (count, listed("image"))).into_iter().collect();
+            assert_eq!(images, expected, "{}", case["name"]);
+            assert_eq!(files.concat(), listed("file"), "{}", case["name"]);
+        }
+        assert!(told > 10, "{told}");
+    }
+
+    #[test]
+    fn images_without_a_path_are_still_counted() {
+        let message = |uploads: Value| parsed(json!({"id": "m1", "role": "user", "parts": [{"type": "images", "count": 3}], "uploads": uploads}));
+        let one_known = json!({"state": "found", "text": "", "image_count": 3, "items": [{"kind": "image", "path": "/u/a.png"}]});
+        let paths = vec!["/u/a.png".to_owned()];
+        assert_eq!(message(one_known), [Part::Images { count: 3, paths }]);
+        let older_host = [Part::Images { count: 3, paths: Vec::new() }];
+        assert_eq!(message(Value::Null), older_host);
     }
 
     #[test]
