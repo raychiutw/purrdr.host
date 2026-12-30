@@ -139,7 +139,7 @@ fn updated(id: &str, status: &str) -> [String; 2] {
 fn together<const N: usize>(calls: [[String; 2]; N]) -> Vec<[String; 2]> {
     let (asked, answered): (Vec<_>, Vec<_>) = calls.into_iter().map(|[asked, answered]| (asked, answered)).unzip();
     let lines: Vec<String> = asked.into_iter().chain(answered).collect();
-    lines.chunks_exact(2).map(|pair| [pair[0].clone(), pair[1].clone()]).collect()
+    lines.as_chunks::<2>().0.to_vec()
 }
 
 fn last_list(calls: &[[String; 2]]) -> Option<Vec<(String, String)>> {
