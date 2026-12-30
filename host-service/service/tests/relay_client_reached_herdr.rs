@@ -69,7 +69,7 @@ impl Prepared {
 
     /// 每一種改變各做一次的結果。
     async fn change_everything(&self, connection: &Connection) -> Vec<(&'static str, Option<Error>)> {
-        let tab = TabId::from("w1:t1".to_owned());
+        let tab = TabId::from("w1:p1-tab".to_owned());
         let folder = tempfile::tempdir().unwrap();
         vec![
             (

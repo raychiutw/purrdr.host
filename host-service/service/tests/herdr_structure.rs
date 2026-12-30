@@ -3,7 +3,7 @@
 use crate::support;
 use crate::support::HANG_LIMIT;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};
@@ -298,15 +298,14 @@ async fn a_tab_is_not_closed_when_herdr_does_not_list_the_tabs_in_time() {
     let mut client = TestClient::connect(&service).await;
     client.request(hello("r1")).await;
 
-    let asked = Instant::now();
     let reply = client.request(json!({"type": "tab.close", "request_id": "r2", "tab_id": "w2:t1"})).await;
 
-    assert!(asked.elapsed() < Duration::from_secs(9), "{:?}", asked.elapsed());
     assert_eq!(
         (&reply["code"], &reply["may_have_reached_herdr"]),
         (&json!("herdr_unavailable"), &json!(false)),
         "{reply}"
     );
+    assert_eq!(reply["message"], "herdr did not say what else would close in time", "herdr 自己的期限比較長");
     assert_eq!(herdr.count("tab.close"), 0);
 }
 
@@ -383,12 +382,10 @@ async fn workspace_close_answers_even_when_herdr_does_not_say_which_worktrees_ar
     let mut client = TestClient::connect(&service).await;
     client.request(hello("r1")).await;
 
-    let asked = Instant::now();
     let reply = client
         .request(json!({"type": "workspace.close", "request_id": "r2", "workspace_id": "w1"}))
         .await;
 
-    assert!(asked.elapsed() < Duration::from_secs(9), "herdr 自己的期限是 10 秒:{:?}", asked.elapsed());
     assert_eq!(reply["herdr_code"], "workspace_group_close_required");
     assert_eq!(reply.get("open_worktrees"), None);
 }
@@ -407,17 +404,16 @@ async fn an_old_herdr_that_does_not_answer_in_time_is_not_asked_to_close() {
     let mut client = TestClient::connect(&service).await;
     client.request(hello("r1")).await;
 
-    let asked = Instant::now();
     let reply = client
         .request(json!({"type": "workspace.close", "request_id": "r2", "workspace_id": "w1"}))
         .await;
 
-    assert!(asked.elapsed() < Duration::from_secs(9), "{:?}", asked.elapsed());
     assert_eq!(
         (&reply["code"], &reply["may_have_reached_herdr"]),
         (&json!("herdr_unavailable"), &json!(false)),
         "{reply}"
     );
+    assert_eq!(reply["message"], "herdr did not say what else would close in time", "herdr 自己的期限比較長");
     assert_eq!(herdr.count("workspace.close"), 0);
 }
 

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::herdr_socket::HerdrSocket;
+use crate::herdr_state::SNAPSHOT_METHOD;
 
 /// 連線、送出到收到回應的上限(預設)。
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,7 +35,7 @@ pub(crate) fn minimum_version(method: &str) -> Option<&'static str> {
     match method {
         "agent.prompt" | "agent.start" => Some("0.7.5"),
         "pane.report_metadata" => Some("0.7.4"),
-        "agent.get" | "events.subscribe" | "pane.process_info" | "pane.read" | "pane.send_keys" | "pane.send_text" | "session.snapshot" | "tab.close"
+        "agent.get" | "events.subscribe" | "pane.process_info" | "pane.read" | "pane.send_keys" | "pane.send_text" | SNAPSHOT_METHOD | "tab.close"
         | "tab.create" | "tab.rename" | "workspace.close" | "workspace.create" | "workspace.rename" | "worktree.create" => Some(MINIMUM_HERDR_VERSION),
         _ => None,
     }

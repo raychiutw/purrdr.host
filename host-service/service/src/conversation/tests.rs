@@ -135,6 +135,13 @@ fn updated(id: &str, status: &str) -> [String; 2] {
     )
 }
 
+/// 先一起呼叫,再依序有結果。
+fn together<const N: usize>(calls: [[String; 2]; N]) -> Vec<[String; 2]> {
+    let (asked, answered): (Vec<_>, Vec<_>) = calls.into_iter().map(|[asked, answered]| (asked, answered)).unzip();
+    let lines: Vec<String> = asked.into_iter().chain(answered).collect();
+    lines.chunks_exact(2).map(|pair| [pair[0].clone(), pair[1].clone()]).collect()
+}
+
 fn last_list(calls: &[[String; 2]]) -> Option<Vec<(String, String)>> {
     let lines: Vec<&str> = calls.iter().flatten().map(String::as_str).collect();
     lists_along(&lines).pop().flatten()
@@ -221,7 +228,8 @@ fn a_forked_claude_conversation_starts_its_own_list() {
     let forked: Vec<&str> = include_str!("../../../../fixtures/claude-2.1.358/tasks-forked.jsonl").lines().collect();
     let lists = lists_along(&forked);
     assert_eq!(lists[lists.len() - 2..], [None, listed(&[("分支", "pending")])]);
-    let again = [created("1", "舊一"), created("2", "舊二"), created("2", "新二"), created("1", "新一")];
+    let mut again = vec![created("1", "舊一"), created("2", "舊二")];
+    again.extend(together([created("2", "新二"), created("1", "新一")]));
     assert_eq!(last_list(&again), listed(&[("新一", "pending"), ("新二", "pending")]), "接著列的");
     let from_the_middle = [created("3", "舊三"), created("1", "新一"), created("2", "新二")];
     assert_eq!(last_list(&from_the_middle), listed(&[("新一", "pending"), ("新二", "pending")]), "只讀到後半段");
@@ -314,10 +322,7 @@ fn a_finished_list_claude_cleared_does_not_come_back_with_the_next_one() {
 
 #[test]
 fn claude_tasks_created_together_may_finish_out_of_order() {
-    let tenth: Vec<_> = ["2", "1", "10", "3", "4", "5", "6", "7", "8", "9"]
-        .into_iter()
-        .map(|id| created(id, id))
-        .collect();
+    let tenth = together(["2", "1", "10", "3", "4", "5", "6", "7", "8", "9"].map(|id| created(id, id)));
     let ordered: Vec<_> = (1..=10).map(|id| (id.to_string(), "pending".to_owned())).collect();
     assert_eq!(last_list(&tenth), Some(ordered));
 }
