@@ -1,4 +1,4 @@
-//! 查 herdr 有沒有新版,並執行 herdr 自己的更新(raychiutw/purrdr.host#575、ADR-0040)。
+//! 查 herdr 有沒有新版,並執行 herdr 自己的更新(ADR-0040)。
 //!
 //! 只執行固定的 `herdr update`,stdin 不是終端機:herdr 換掉自己的執行檔,正在執行的伺服器與裡面的 Agent 照常;
 //! 要先結束伺服器才能更新的,它不會更新。由套件管理工具安裝的不執行,回可以拷貝的指令。
@@ -13,6 +13,7 @@ use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::HerdrClient;
 use crate::herdr_setup::{self, FetchError, HerdrSetupOptions, Located, NESTED_VARIABLES, SetupLock, locate_runnable};
 use crate::protocol::{HerdrSetupFailure, HerdrUpdateCheckResult, HerdrUpdateFailure, HerdrUpdateMethod, HerdrUpdatePhase};
+use crate::shutdown::{ProcessTable, SystemProcesses};
 use crate::update::Version;
 
 const HERDR_RELEASES_URL: &str = "https://herdr.dev/latest.json";
@@ -21,6 +22,10 @@ const RELEASES_TIMEOUT: Duration = Duration::from_secs(20);
 const MAXIMUM_RELEASES_BYTES: u64 = 4 << 20;
 /// 更新要看這台主機上所有的 herdr,不只主機服務用的那一個。
 const SESSION_VARIABLES: [&str; 2] = ["HERDR_SESSION", "HERDR_SOCKET_PATH"];
+/// 更新時的工作資料夾在 `~/.purrdr` 底下的名稱;要先拿到安裝鎖才能用。
+const WORKSPACE: &str = "herdr-update";
+/// 工作資料夾裡記著 herdr 裝在哪個資料夾的檔案。
+const INSTALLED_IN: &str = "installed-in";
 const MISE_INSTALLS: &str = "MISE_INSTALLS_DIR";
 const BY_HAND: &str = "herdr update";
 
@@ -121,13 +126,17 @@ impl PackageManager {
 #[cfg(unix)]
 fn may_replace(program: &Path) -> bool {
     use rustix::fs::{Access, access};
+    folder_of(program).is_none_or(|folder| access(&folder, Access::WRITE_OK | Access::EXEC_OK).is_ok())
+}
+
+/// herdr 換執行檔的那個資料夾。
+fn folder_of(program: &Path) -> Option<PathBuf> {
     let actual = if cfg!(target_os = "linux") {
         std::fs::canonicalize(program).ok()
     } else {
         None
     };
-    let folder = actual.as_deref().unwrap_or(program).parent();
-    folder.is_none_or(|folder| access(folder, Access::WRITE_OK | Access::EXEC_OK).is_ok())
+    actual.as_deref().unwrap_or(program).parent().map(Path::to_owned)
 }
 
 /// Windows 的權限要真的寫過才知道,由 herdr 自己說。
@@ -141,6 +150,21 @@ fn as_administrator(program: &Path) -> Option<String> {
     if cfg!(windows) {
         return None;
     }
+    quoted(program).map(|program| format!("sudo {program} update"))
+}
+
+/// 同一個指令,家目錄寫成 `~`。
+fn as_administrator_without_home(program: &Path, home: &Path) -> Option<String> {
+    let homes = [Some(home.to_owned()), std::fs::canonicalize(home).ok()];
+    let inside = homes.iter().flatten().find_map(|home| program.strip_prefix(home).ok());
+    match inside {
+        Some(inside) => quoted(inside).map(|inside| format!("sudo ~/{inside} update")),
+        None => as_administrator(program),
+    }
+}
+
+/// 可以貼進 shell 的路徑;含控制字元時沒有。
+fn quoted(program: &Path) -> Option<String> {
     let program = program.to_str()?;
     let is_plain = program.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-+".contains(&byte));
     let quoted = if is_plain {
@@ -148,15 +172,29 @@ fn as_administrator(program: &Path) -> Option<String> {
     } else {
         format!("'{}'", program.replace('\'', r"'\''"))
     };
-    (!program.contains(char::is_control)).then(|| format!("sudo {quoted} update"))
+    (!program.contains(char::is_control)).then_some(quoted)
 }
 
 /// 版本清單裡用得到的。
 #[derive(Debug, PartialEq, Eq)]
 struct Latest {
     version: Version,
-    /// 和正在執行的 herdr 相同時,更新不必結束它。
+    speaks: Speaks,
+}
+
+/// herdr 的執行檔與伺服器兩邊都相同才接得上;說不出來的當成接不上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Speaks {
+    /// 不同時 `herdr update` 要先結束伺服器。
     generation: Option<u64>,
+    /// 不同時 `herdr update` 照樣換掉執行檔,之後的 Pane 終端機都打不開。
+    protocol: Option<u64>,
+}
+
+impl Speaks {
+    fn is_understood_by(self, other: Speaks) -> bool {
+        self.generation.is_some() && self.protocol.is_some() && self == other
+    }
 }
 
 fn latest_in(list: ReleaseList, content: &[u8]) -> Option<Latest> {
@@ -167,7 +205,10 @@ fn latest_in(list: ReleaseList, content: &[u8]) -> Option<Latest> {
     };
     Some(Latest {
         version: version.as_str()?.trim_start_matches('v').parse().ok()?,
-        generation: content["endpoint_generation"].as_u64(),
+        speaks: Speaks {
+            generation: content["endpoint_generation"].as_u64(),
+            protocol: content["protocol"].as_u64(),
+        },
     })
 }
 
@@ -180,10 +221,13 @@ pub(crate) struct Check {
     pub available: Option<bool>,
     pub method: HerdrUpdateMethod,
     pub command: Option<String>,
+    /// 同一個指令,不帶家目錄的路徑。
+    pub command_without_home: Option<String>,
 }
 
 impl Check {
-    pub(crate) fn answer(self, request_id: String) -> HerdrUpdateCheckResult {
+    /// 唯讀裝置拿到的指令不帶家目錄的路徑。
+    pub(crate) fn answer(self, request_id: String, is_read_only: bool) -> HerdrUpdateCheckResult {
         let (latest_version, latest_error) = match self.latest {
             Ok(version) => (Some(version), None),
             Err(error) => (None, Some(error)),
@@ -196,7 +240,7 @@ impl Check {
             latest_error,
             update_available: self.available,
             method: self.method,
-            command: self.command,
+            command: if is_read_only { self.command_without_home } else { self.command },
         }
     }
 }
@@ -299,7 +343,14 @@ struct Shared {
 }
 
 impl HerdrUpdate {
+    /// 上一個主機服務在更新途中被結束的話,先清掉留下的暫存檔。
     pub fn new(herdr: HerdrClient, cli: HerdrCli, options: HerdrSetupOptions) -> Self {
+        if let Some(home) = herdr_setup::setup_home(&options)
+            && Workspace::path(&home).is_dir()
+            && let Ok(Some(_lock)) = SetupLock::try_acquire(&home)
+        {
+            Workspace::clear(&home);
+        }
         HerdrUpdate {
             shared: Arc::new(Shared {
                 herdr,
@@ -426,11 +477,13 @@ impl Shared {
         let installed = program.and_then(|program| self.cli.probes().version(program));
         let current: Option<Version> = installed.as_deref().and_then(|version| version.parse().ok());
         let available = latest.as_ref().ok().zip(current).map(|(latest, current)| latest.version > current);
-        let must_stop = cfg!(unix)
-            && available == Some(true)
-            && running.as_ref().is_ok_and(|running| {
-                let generation = running["capabilities"]["endpoint_protocol_generation"].as_u64();
-                generation.is_none() || generation != latest.as_ref().ok().and_then(|latest| latest.generation)
+        let must_stop = available != Some(false)
+            && latest.as_ref().ok().zip(running.as_ref().ok()).is_some_and(|(latest, running)| {
+                let running = Speaks {
+                    generation: running["capabilities"]["endpoint_protocol_generation"].as_u64(),
+                    protocol: running["protocol"].as_u64(),
+                };
+                !running.is_understood_by(latest.speaks)
             });
         let (method, command) = match (program, manager) {
             (None, _) => (HerdrUpdateMethod::Unknown, None),
@@ -442,6 +495,10 @@ impl Shared {
             (Some(_), None) if must_stop => (HerdrUpdateMethod::SessionsMustStop, Some(BY_HAND.to_owned())),
             (Some(_), None) => (HerdrUpdateMethod::ByPurrdr, None),
         };
+        let command_without_home = match (program, herdr_setup::setup_home(&self.options)) {
+            (Some(program), Some(home)) if method == HerdrUpdateMethod::NeedsPermission => as_administrator_without_home(program, &home),
+            _ => command.clone(),
+        };
         Check {
             installed,
             running: running.ok().and_then(|running| running["version"].as_str().map(str::to_owned)),
@@ -449,14 +506,22 @@ impl Shared {
             available,
             method,
             command,
+            command_without_home,
         }
     }
 
     /// 回更新後的版本。逾時的可能其實換好了,也看一次;只看剛更新的那一個,它跑不起來時別的位置上的不算。
     async fn run(&self, program: &Path, from: Option<&str>, lock: &SetupLock) -> Result<Option<String>, Failure> {
-        let directory = herdr_setup::temporary_directory(&std::env::temp_dir(), "purrdr-herdr-update-").map_err(|error| io_failure(&error))?;
+        let now = self.look(Some(program)).await;
+        if now.method == HerdrUpdateMethod::SessionsMustStop {
+            let running = now.running.unwrap_or_else(|| "an unknown version".to_owned());
+            let detail = format!("the running herdr ({running}) does not work with the new version; it has to be restarted, which ends the agents in it");
+            return Err(Failure::new(HerdrUpdateFailure::SessionsMustStop, detail).with_command(now.command));
+        }
+        let home = herdr_setup::setup_home(&self.options).ok_or_else(|| Failure::new(HerdrUpdateFailure::Other, "cannot find the home directory"))?;
+        let directory = Workspace::create(&home, program).map_err(|error| io_failure(&error))?;
         let result = self.run_in(&directory, program, lock).await;
-        let _ = std::fs::remove_dir_all(&directory);
+        Workspace::clear(&home);
         let timed_out = match &result {
             Ok(_) => None,
             Err(failure) if failure.why == HerdrUpdateFailure::Timeout => Some(failure.clone()),
@@ -497,6 +562,9 @@ impl Shared {
         for name in NESTED_VARIABLES.iter().chain(&SESSION_VARIABLES) {
             command.env_remove(name);
         }
+        if cfg!(windows) {
+            command.env("TMP", directory).env("TEMP", directory);
+        }
         herdr_setup::hide_window(&mut command);
         herdr_setup::isolate(&mut command, self.options.home.as_deref());
         #[cfg(unix)]
@@ -518,6 +586,55 @@ impl Shared {
             }
         }
     }
+}
+
+/// 更新時的工作資料夾。拿著安裝鎖的人才能建立與清掉,所以裡面的一定是已經結束的更新留下的。
+struct Workspace;
+
+impl Workspace {
+    fn path(home: &Path) -> PathBuf {
+        home.join(".purrdr").join(WORKSPACE)
+    }
+
+    fn create(home: &Path, program: &Path) -> std::io::Result<PathBuf> {
+        Workspace::clear(home);
+        let directory = Workspace::path(home);
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&directory)?;
+        if let Some(folder) = folder_of(program).as_deref().and_then(Path::to_str) {
+            std::fs::write(directory.join(INSTALLED_IN), folder)?;
+        }
+        Ok(directory)
+    }
+
+    /// 連同 herdr 下載到執行檔旁邊、還沒換上的那一份;還有人在寫的不動。
+    fn clear(home: &Path) {
+        let directory = Workspace::path(home);
+        if let Ok(folder) = std::fs::read_to_string(directory.join(INSTALLED_IN)) {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .and_then(writer_of)
+                    .is_some_and(|writer| !SystemProcesses.is_alive(writer))
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+}
+
+/// `.herdr-update-<pid>.tmp` 是哪個程序寫的。
+fn writer_of(name: &str) -> Option<u32> {
+    name.strip_prefix(".herdr-update-")?.strip_suffix(".tmp")?.parse().ok()
 }
 
 fn io_failure(error: &std::io::Error) -> Failure {
@@ -604,6 +721,10 @@ mod tests {
             Some(r"sudo '/opt/my $tools/it'\''s/herdr' update")
         );
         assert_eq!(command("/opt/a\nb/herdr"), None);
+        let without_home = |path: &str| as_administrator_without_home(Path::new(path), Path::new("/Users/demo"));
+        assert_eq!(without_home("/Users/demo/.local/bin/herdr").as_deref(), Some("sudo ~/.local/bin/herdr update"));
+        assert_eq!(without_home("/Users/demo/my tools/herdr").as_deref(), Some("sudo ~/'my tools/herdr' update"));
+        assert_eq!(without_home("/usr/local/bin/herdr").as_deref(), Some("sudo /usr/local/bin/herdr update"));
     }
 
     #[cfg(unix)]
@@ -621,17 +742,17 @@ mod tests {
 
     #[test]
     fn both_version_lists_are_read_and_anything_else_is_not_a_version() {
-        let latest = |version: &str, generation| {
+        let latest = |version: &str, generation, protocol| {
             Some(Latest {
                 version: version.parse().unwrap(),
-                generation,
+                speaks: Speaks { generation, protocol },
             })
         };
         let herdr = br#"{"version": "0.9.5", "protocol": 22, "endpoint_generation": 1, "assets": {}}"#;
-        assert_eq!(latest_in(ReleaseList::Herdr, herdr), latest("0.9.5", Some(1)));
+        assert_eq!(latest_in(ReleaseList::Herdr, herdr), latest("0.9.5", Some(1), Some(22)));
         assert_eq!(
             latest_in(ReleaseList::Homebrew, br#"{"name": "herdr", "versions": {"stable": "0.9.4"}}"#),
-            latest("0.9.4", None)
+            latest("0.9.4", None, None)
         );
         for broken in [&b"<html>"[..], b"{}", br#"{"version": "soon"}"#, br#"{"version": 9}"#] {
             assert_eq!(latest_in(ReleaseList::Herdr, broken), None);

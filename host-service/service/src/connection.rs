@@ -149,15 +149,15 @@ const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 const FEATURE_RELAY_MODE: &str = "relay_mode";
 const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
-/// files.* 與 folder.upload.start 的 on_conflict、folder.replace.*(#551)。
+/// files.* 與 folder.upload.start 的 on_conflict、folder.replace.*。
 const FEATURE_FILE_CONFLICTS: &str = "file_conflicts";
-/// folder.upload.start 一個檔案最多 200 MiB,不是 `x-maximum-file-size`(#574)。
+/// folder.upload.start 一個檔案最多 200 MiB,不是 `x-maximum-file-size`。
 const FEATURE_LARGE_FOLDER_UPLOAD: &str = "large_folder_upload";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 /// herdr.setup／herdr.setup.status(#432)。
 const FEATURE_HERDR_SETUP: &str = "herdr_setup";
-/// herdr.update.check／herdr.update／herdr.update.status(#575)。
+/// herdr.update.check／herdr.update／herdr.update.status。
 const FEATURE_HERDR_UPDATE: &str = "herdr_update";
 const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
 /// agent.controls 的 ultracode 欄位與 agent.controls.switch 的 ultracode 控制(#360);只有 Claude Code 有。
@@ -1090,7 +1090,7 @@ struct ClientConnection {
     pending_uploads: HashMap<String, PendingUpload>,
     /// 進行中的資料夾上傳(#174),規則同 `pending_uploads`。
     pending_folder_uploads: HashMap<String, PendingFolderUpload>,
-    /// 準備中的資料夾取代(#551),以暫存資料夾為 key;連線結束時一併刪掉。
+    /// 準備中的資料夾取代,以暫存資料夾為 key;連線結束時一併刪掉。
     folder_replacements: HashMap<String, FolderReplacement>,
     /// 把 queue.changed 轉給這條連線的 task。
     queue_changes: Option<JoinHandle<()>>,
@@ -1217,7 +1217,9 @@ impl SharedHandlers {
                     detail: progress.detail.filter(|_| !device.read_only),
                 })
             }
-            ClientMessage::HerdrUpdateCheck(request) => ServerMessage::HerdrUpdateCheckResult(self.herdr_update.check().await.answer(request.request_id)),
+            ClientMessage::HerdrUpdateCheck(request) => {
+                ServerMessage::HerdrUpdateCheckResult(self.herdr_update.check().await.answer(request.request_id, device.read_only))
+            }
             ClientMessage::HerdrUpdate(request) => {
                 let now = self.herdr_update.begin().await.reported();
                 ServerMessage::HerdrUpdateResult(HerdrUpdateResult {
@@ -3065,7 +3067,7 @@ impl ClientConnection {
         }
     }
 
-    /// 上傳的資料夾要取代同名的(#551):先給一個暫存資料夾。
+    /// 上傳的資料夾要取代同名的:先給一個暫存資料夾。
     async fn folder_replace_start(&mut self, request: FolderReplaceStart, device: &Device) -> ServerMessage {
         self.folder_replacements.retain(|stage, _| Path::new(stage).exists());
         if self.folder_replacements.len() >= MAXIMUM_FOLDER_REPLACEMENTS {

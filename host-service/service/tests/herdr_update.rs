@@ -1,4 +1,4 @@
-//! 查 herdr 的新版本並執行它自己的更新(raychiutw/purrdr.host#575)。
+//! 查 herdr 的新版本並執行它自己的更新。
 //! herdr、版本清單、查找位置與家目錄都是假的:不連網,也不看這台電腦的 herdr。
 
 use std::os::unix::fs::PermissionsExt;
@@ -124,18 +124,31 @@ async fn a_running_herdr_that_the_new_version_cannot_talk_to_has_to_stop_first()
     assert!(reply.get("command").is_none(), "{reply}");
     drop(compatible);
 
-    for generation in [json!(null), json!(2)] {
+    for (generation, protocol) in [(json!(null), 22), (json!(2), 22), (json!(1), 21)] {
         let host = Host::new();
-        write_executable(&host.herdr_path(), &herdr("0.9.4", ""));
+        write_executable(&host.herdr_path(), &herdr("0.9.4", REPLACES_ITSELF));
         let service = start(&host, RELEASED).await;
         let (mut client, _) = connect(&service).await;
-        let _old = running(&host, |ping| ping["capabilities"]["endpoint_protocol_generation"] = generation).await;
+        let _old = running(&host, |ping| {
+            ping["capabilities"]["endpoint_protocol_generation"] = generation;
+            ping["protocol"] = json!(protocol);
+        })
+        .await;
         let reply = check(&mut client).await;
         assert_eq!(
             (&reply["method"], &reply["command"]),
             (&json!("sessions_must_stop"), &json!("herdr update")),
             "{reply}"
         );
+
+        update(&mut client).await;
+        let refused = finished(&mut client).await;
+        assert_eq!(
+            (&refused["failure"], &refused["command"]),
+            (&json!("sessions_must_stop"), &json!("herdr update")),
+            "{refused}"
+        );
+        assert_eq!(ran(&host), "", "沒有換掉執行檔");
     }
 }
 
@@ -286,11 +299,20 @@ async fn a_folder_herdr_cannot_write_to_needs_the_administrators_command() {
     let service = start(&host, RELEASED).await;
     let (mut client, _) = connect(&service).await;
     let seen = check(&mut client).await;
+    let read_only = service.pair_device("唯讀手機", true);
+    let mut watcher = TestClient::connect_with_token(&service, Some(&read_only.device_token)).await;
+    watcher.request(hello(true)).await;
+    let watched = check(&mut watcher).await;
     let refused = update(&mut client).await;
     let after = status(&mut client).await;
     permit(0o755);
     let command = json!(format!("sudo {} update", host.herdr_path().display()));
     assert_eq!((&seen["method"], &seen["command"]), (&json!("needs_permission"), &command), "{seen}");
+    assert_eq!(
+        (&watched["method"], &watched["command"]),
+        (&json!("needs_permission"), &json!("sudo ~/.local/bin/herdr update")),
+        "{watched}"
+    );
     assert_eq!((&refused["failure"], &refused["command"]), (&json!("permission"), &command), "{refused}");
     assert_eq!(after["phase"], "idle", "{after}");
     assert_eq!(ran(&host), "");
@@ -301,6 +323,42 @@ async fn an_update_that_hangs_times_out() {
     let host = Host::new();
     let reply = failed(&host, "sleep 600", |options| options.install_timeout = Duration::from_millis(300)).await;
     assert_eq!(reply["failure"], "timeout", "{reply}");
+}
+
+/// 還有程序在寫的不是我們留下的。
+#[tokio::test]
+async fn what_an_interrupted_update_left_behind_is_removed() {
+    let host = Host::new();
+    let folder = host.herdr_path().parent().unwrap().to_owned();
+    let downloads = || -> Vec<String> {
+        let names = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with(".herdr-update-")).collect()
+    };
+    let hangs = "echo half > \"$(dirname \"$0\")/.herdr-update-$$.tmp\"\nsleep 600";
+    let reply = failed(&host, hangs, |options| options.install_timeout = Duration::from_secs(1)).await;
+    assert_eq!(reply["failure"], "timeout", "{reply}");
+    assert!(ran(&host).contains("update"));
+    assert_eq!(downloads(), [""; 0]);
+    let workspace = host.path(".purrdr/herdr-update");
+    assert!(!workspace.exists());
+
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
+    let ours = format!(".herdr-update-{}.tmp", std::process::id());
+    std::fs::write(folder.join(format!(".herdr-update-{}.tmp", gone.id())), "half").unwrap();
+    std::fs::write(folder.join(&ours), "half").unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("installed-in"), folder.to_str().unwrap()).unwrap();
+    let busy = SetupLock::try_acquire(host.home.path()).unwrap().unwrap();
+    drop(start(&host, RELEASED).await);
+    assert_eq!(downloads().len(), 2, "更新還在跑時不動");
+    drop(busy);
+
+    let _service = start(&host, RELEASED).await;
+    assert_eq!(downloads(), [ours]);
+    assert!(!workspace.exists() && host.herdr_path().exists());
 }
 
 #[tokio::test]

@@ -42,6 +42,7 @@ pub enum HerdrUpdateWay {
     ByHost,
     /// 主機不能代為更新;使用者自己在主機的終端機執行 `command`。
     ByCommand {
+        /// 唯讀裝置拿到的,家目錄寫成 `~`。
         command: String,
         reason: HerdrByCommand,
     },
@@ -59,7 +60,8 @@ pub enum HerdrByCommand {
     Nix,
     /// 主機服務寫不進安裝位置,指令會以管理員身分更新。
     NeedsPermission,
-    /// 正在執行的 herdr 太舊,更新時要先結束它,裡面的 Agent 與終端機會一起結束。指令會先詢問。
+    /// 新版接不上正在執行的 herdr,要結束它、重新啟動才能用,裡面的 Agent 與終端機會一起結束;執行指令之前要先告訴使用者。
+    /// 指令不一定會替使用者結束它:只換掉執行檔的話,重新啟動 herdr 之前主機上的終端機都打不開。
     SessionsMustStop,
 }
 
@@ -98,7 +100,7 @@ pub enum HerdrUpdateFailure {
     PermissionDenied,
     /// 由套件管理工具安裝。
     PackageManager,
-    /// 主機上有正在執行的 herdr 太舊,要先結束它才能更新;什麼都沒有結束。
+    /// 新版接不上正在執行的 herdr,要結束它、重新啟動才能用;沒有更新,什麼都沒有結束。
     SessionsMustStop,
     NotInstalled,
     TimedOut,
