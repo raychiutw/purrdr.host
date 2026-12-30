@@ -118,6 +118,10 @@ async fn closing_a_workspace_says_which_worktrees_are_still_open(way: Way) {
 
     let mut without_name = listed.clone();
     without_name["result"]["snapshot"]["workspaces"][1]["label"] = Value::Null;
+    let mut without_kind = listed.clone();
+    without_kind["result"]["snapshot"]["workspaces"][1]["worktree"]["is_linked_worktree"] = Value::Null;
+    let mut without_id = listed.clone();
+    without_id["result"]["snapshot"]["workspaces"][1]["workspace_id"] = Value::Null;
     let mut without_repo = listed.clone();
     without_repo["result"]["snapshot"]["workspaces"][3]["worktree"]["repo_key"] = Value::Null;
     for (unknown, why) in [
@@ -126,9 +130,11 @@ async fn closing_a_workspace_says_which_worktrees_are_still_open(way: Way) {
         (checkouts(&[("w2", linked)]), "這個 Workspace 已經不在"),
         (
             checkouts(&[("w1", main), ("w2", linked), ("w3", main)]),
-            "另一個主要的 checkout 也開著,herdr 不該擋",
+            "另一個主要的 checkout 也開著,herdr 0.9.4 起不會擋",
         ),
         (without_name, "少了名稱"),
+        (without_kind, "不知道是不是 worktree"),
+        (without_id, "少了編號"),
         (without_repo, "不知道是不是同一個 repo"),
         (json!({"id": "", "error": {"code": "internal", "message": "x"}}), "讀不到"),
     ] {

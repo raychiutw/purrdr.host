@@ -162,7 +162,7 @@ pub(crate) async fn workspace_close(herdr: &HerdrState, request: WorkspaceClose)
     }
 }
 
-/// 擋住關閉 `closing` 的 worktree,判斷和 herdr 相同:`closing` 是主要的 checkout,同一個 repo 的其他 Workspace 都是 worktree。
+/// 擋住關閉 `closing` 的 worktree,判斷和 herdr 0.9.4 之後相同:`closing` 是主要的 checkout,同一個 repo 的其他 Workspace 都是 worktree。
 /// 被擋下之後列表又變了、欄位不全,都是不知道。
 fn open_worktrees(snapshot: &HerdrSnapshot, closing: &str) -> Option<Vec<Workspace>> {
     let is_closing = |workspace: &&HerdrWorkspace| workspace.workspace_id.as_deref() == Some(closing);

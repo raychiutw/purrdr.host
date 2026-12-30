@@ -3,7 +3,7 @@
 use crate::support;
 use crate::support::HANG_LIMIT;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};
@@ -321,6 +321,32 @@ async fn workspace_close_with_open_worktrees_keeps_herdr_error_code() {
     assert_eq!(reply["code"], "herdr_error");
     assert_eq!(reply["herdr_code"], "workspace_group_close_required");
     assert_eq!(reply.get("open_worktrees"), None, "herdr 沒有說是哪幾個");
+}
+
+#[tokio::test]
+async fn workspace_close_answers_even_when_herdr_does_not_say_which_worktrees_are_open() {
+    let herdr = FakeHerdr::start_delayed(vec![
+        ("ping", recorded("ping.ndjson"), Duration::ZERO),
+        (
+            "workspace.close",
+            platform_recorded("error.workspace-close-group-required.ndjson"),
+            Duration::ZERO,
+        ),
+        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::from_secs(60)),
+    ])
+    .await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello("r1")).await;
+
+    let asked = Instant::now();
+    let reply = client
+        .request(json!({"type": "workspace.close", "request_id": "r2", "workspace_id": "w1"}))
+        .await;
+
+    assert!(asked.elapsed() < Duration::from_secs(9), "herdr 自己的期限是 10 秒:{:?}", asked.elapsed());
+    assert_eq!(reply["herdr_code"], "workspace_group_close_required");
+    assert_eq!(reply.get("open_worktrees"), None);
 }
 
 #[tokio::test]

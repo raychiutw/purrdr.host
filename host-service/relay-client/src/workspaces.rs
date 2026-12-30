@@ -206,7 +206,7 @@ pub struct WorkspaceCloseError {
 pub struct OpenWorktree {
     /// 它開在哪個 Workspace,和 [`Workspace::id`] 相同。
     pub workspace: WorkspaceId,
-    /// 那個 Workspace 的名稱,和 [`Workspace::name`] 相同。
+    /// 那個 Workspace 的名稱,和 [`Workspace::name`] 相同,可能是空的。
     pub name: String,
 }
 
