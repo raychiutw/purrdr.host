@@ -257,3 +257,125 @@ crate::each_way! {
     installing_herdr_goes_on_while_disconnected_and_tells_why_it_failed
     a_herdr_that_is_already_running_needs_nothing
 }
+
+#[cfg(unix)]
+mod herdr_versions {
+    use std::time::Duration;
+
+    use purrdr_host_service::HostServiceConfig;
+    use purrdr_host_service::herdr_setup::HerdrSetupOptions;
+    use purrdr_relay_client::{Error, HerdrByCommand, HerdrUpdateFailure, HerdrUpdateProgress, HerdrUpdateWay, NewestHerdr};
+
+    use crate::herdr_setup::{Host, write_executable};
+    use crate::herdr_update::{RELEASED, REPLACES_ITSELF, herdr};
+    use crate::relay_client_operations::herdr_with;
+    use crate::support::relay_host::{RelayHost, Way, within};
+    use crate::support::{FakeReleases, no_herdr_installer};
+
+    async fn with_herdr(computer: &Host, released: bool) -> RelayHost {
+        let (cli, home) = (computer.cli(), computer.home.path().to_owned());
+        let configure = move |config| HostServiceConfig {
+            herdr_cli: cli.clone(),
+            herdr_setup: HerdrSetupOptions {
+                releases: std::sync::Arc::new(if released { RELEASED } else { FakeReleases::default() }),
+                home: Some(home.clone()),
+                ..no_herdr_installer()
+            },
+            ..config
+        };
+        RelayHost::start_with(herdr_with(&[]).await, configure).await
+    }
+
+    async fn finished(connection: &purrdr_relay_client::Connection) -> HerdrUpdateProgress {
+        within(async {
+            loop {
+                let now = connection.herdr_update().await.unwrap();
+                if now != HerdrUpdateProgress::Updating {
+                    return now;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    }
+
+    async fn herdr_is_updated_once_even_when_the_connection_drops(way: Way) {
+        let computer = Host::new();
+        let go = computer.path("go");
+        let held = format!("while [ ! -f '{}' ]; do sleep 0.02; done\n{REPLACES_ITSELF}", go.display());
+        write_executable(&computer.herdr_path(), &herdr("0.9.4", &held));
+        let host = with_herdr(&computer, true).await;
+        let connection = host.connect(way).await;
+
+        let before = within(connection.herdr_versions()).await.unwrap();
+        assert_eq!((before.installed.as_deref(), before.running.as_deref()), (Some("0.9.4"), Some("0.9.5")));
+        assert_eq!((before.newest, before.way), (NewestHerdr::Newer("0.9.5".to_owned()), HerdrUpdateWay::ByHost));
+        assert_eq!(within(connection.herdr_update()).await, Ok(HerdrUpdateProgress::Idle));
+
+        assert_eq!(within(connection.update_herdr()).await, Ok(HerdrUpdateProgress::Updating));
+        host.drop_client().await;
+        assert_eq!(within(connection.herdr_update()).await, Ok(HerdrUpdateProgress::Updating));
+        std::fs::write(go, "").unwrap();
+
+        let done = HerdrUpdateProgress::Done {
+            from: Some("0.9.4".to_owned()),
+            to: Some("0.9.5".to_owned()),
+        };
+        assert_eq!(finished(&connection).await, done);
+        assert_eq!(within(connection.herdr_versions()).await.unwrap().newest, NewestHerdr::UpToDate);
+        let ran = std::fs::read_to_string(computer.path("ran")).unwrap();
+        assert_eq!(ran.lines().count(), 1, "{ran}");
+    }
+
+    async fn an_update_tells_why_it_failed_and_a_watcher_cannot_start_one(way: Way) {
+        let computer = Host::new();
+        write_executable(
+            &computer.herdr_path(),
+            &herdr("0.9.4", "echo 'update failed: download failed'; echo again; exit 1"),
+        );
+        let host = with_herdr(&computer, false).await;
+        let connection = host.connect(way).await;
+        assert_eq!(within(connection.herdr_versions()).await.unwrap().newest, NewestHerdr::Unknown);
+
+        within(connection.update_herdr()).await.unwrap();
+        let failed = |detail| HerdrUpdateProgress::Failed {
+            reason: HerdrUpdateFailure::Network,
+            detail,
+            command: None,
+        };
+        let detail = Some("update failed: download failed\nagain".to_owned());
+        assert_eq!(finished(&connection).await, failed(detail));
+
+        let watcher = host.connect_read_only(way).await;
+        assert_eq!(within(watcher.herdr_update()).await, Ok(failed(None)));
+        assert_eq!(within(watcher.update_herdr()).await, Err(Error::ReadOnly));
+    }
+
+    async fn a_herdr_from_homebrew_comes_with_the_command(way: Way) {
+        let computer = Host::new();
+        let kept = computer.path("Cellar/herdr/0.9.4/bin/herdr");
+        write_executable(&kept, &herdr("0.9.4", REPLACES_ITSELF));
+        std::fs::create_dir_all(computer.herdr_path().parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&kept, computer.herdr_path()).unwrap();
+        let host = with_herdr(&computer, true).await;
+        let connection = host.connect(way).await;
+
+        let by_homebrew = HerdrUpdateWay::ByCommand {
+            command: "brew update && brew upgrade herdr".to_owned(),
+            reason: HerdrByCommand::Homebrew,
+        };
+        assert_eq!(within(connection.herdr_versions()).await.unwrap().way, by_homebrew);
+        let Ok(HerdrUpdateProgress::Failed { reason, command, .. }) = within(connection.update_herdr()).await else {
+            panic!("套件管理工具安裝的不由主機更新");
+        };
+        assert_eq!(reason, HerdrUpdateFailure::PackageManager);
+        assert_eq!(command.as_deref(), Some("brew update && brew upgrade herdr"));
+        assert_eq!(within(connection.herdr_update()).await, Ok(HerdrUpdateProgress::Idle));
+    }
+
+    crate::each_way! {
+        herdr_is_updated_once_even_when_the_connection_drops
+        an_update_tells_why_it_failed_and_a_watcher_cannot_start_one
+        a_herdr_from_homebrew_comes_with_the_command
+    }
+}

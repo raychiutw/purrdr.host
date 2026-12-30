@@ -261,6 +261,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "question_answers",
             "agent_controls",
             "herdr_setup",
+            "herdr_update",
             "agent_controls_switch",
             "agent_controls_ultracode",
             "agent_stop",

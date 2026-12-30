@@ -39,6 +39,7 @@ use purrdr_host_service::device_store::{ApprovalDecision, DeviceStore, IssuedDev
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_setup::{FetchError, HerdrSetupOptions, InstallerSource};
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
+use purrdr_host_service::herdr_update::{HerdrReleases, ReleaseList};
 use purrdr_host_service::login_shell::LoginShellOptions;
 use purrdr_host_service::protocol::TEMPORARY_FILE_LOCATIONS;
 use purrdr_host_service::remote_management::ServiceManagement;
@@ -1692,9 +1693,28 @@ impl InstallerSource for NoInstaller {
     }
 }
 
+/// 固定的版本清單;沒給的查不到。測試不連真的網址。
+#[derive(Debug, Default)]
+pub struct FakeReleases {
+    pub herdr: Option<&'static str>,
+    pub homebrew: Option<&'static str>,
+}
+
+impl HerdrReleases for FakeReleases {
+    fn fetch(&self, list: ReleaseList) -> Result<Vec<u8>, FetchError> {
+        let content = match list {
+            ReleaseList::Herdr => self.herdr,
+            ReleaseList::Homebrew => self.homebrew,
+        };
+        let missing = || FetchError::Network("tests never ask for the real releases".into());
+        content.map(|content| content.as_bytes().to_vec()).ok_or_else(missing)
+    }
+}
+
 pub fn no_herdr_installer() -> HerdrSetupOptions {
     HerdrSetupOptions {
         installer: Arc::new(NoInstaller),
+        releases: Arc::new(FakeReleases::default()),
         systemd_run: false,
         ..HerdrSetupOptions::default()
     }

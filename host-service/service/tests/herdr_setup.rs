@@ -29,14 +29,14 @@ impl InstallerSource for FakeInstaller {
     }
 }
 
-struct Host {
-    home: tempfile::TempDir,
-    socket: HerdrSocket,
+pub(crate) struct Host {
+    pub(crate) home: tempfile::TempDir,
+    pub(crate) socket: HerdrSocket,
     installer: Arc<FakeInstaller>,
 }
 
 impl Host {
-    fn new() -> Host {
+    pub(crate) fn new() -> Host {
         Host {
             home: tempfile::tempdir().unwrap(),
             socket: unique_socket(),
@@ -47,11 +47,11 @@ impl Host {
         }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.home.path().join(name)
     }
 
-    fn herdr_path(&self) -> PathBuf {
+    pub(crate) fn herdr_path(&self) -> PathBuf {
         let name = if cfg!(windows) { "herdr.exe" } else { "herdr" };
         match cfg!(windows) {
             true => self.path("Programs/Herdr/bin").join(name),
@@ -59,7 +59,7 @@ impl Host {
         }
     }
 
-    fn cli(&self) -> HerdrCli {
+    pub(crate) fn cli(&self) -> HerdrCli {
         let home = self.home.path().to_str().unwrap().to_owned();
         HerdrCli::searching(HerdrSearch {
             path: None,
@@ -72,7 +72,7 @@ impl Host {
         self.start_with(|_| {}).await
     }
 
-    async fn start_with(&self, change: impl FnOnce(&mut HerdrSetupOptions)) -> TestHostService {
+    pub(crate) async fn start_with(&self, change: impl FnOnce(&mut HerdrSetupOptions)) -> TestHostService {
         self.start_cli(self.cli(), change).await
     }
 
@@ -119,7 +119,7 @@ impl Host {
     }
 }
 
-fn write_executable(path: &Path, content: &str) {
+pub(crate) fn write_executable(path: &Path, content: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, content).unwrap();
     #[cfg(unix)]
@@ -129,7 +129,7 @@ fn write_executable(path: &Path, content: &str) {
     }
 }
 
-fn hello(accepts_herdr_state: bool) -> Value {
+pub(crate) fn hello(accepts_herdr_state: bool) -> Value {
     let mut hello = json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.62.0"});
     if accepts_herdr_state {
         hello["accepts_herdr_state"] = json!(true);
@@ -137,7 +137,7 @@ fn hello(accepts_herdr_state: bool) -> Value {
     hello
 }
 
-async fn connect(service: &TestHostService) -> (TestClient, Value) {
+pub(crate) async fn connect(service: &TestHostService) -> (TestClient, Value) {
     let mut client = TestClient::connect(service).await;
     let welcome = client.request(hello(true)).await;
     (client, welcome)

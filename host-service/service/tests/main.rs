@@ -72,6 +72,8 @@ mod herdr_setup;
 mod herdr_socket_path;
 mod herdr_structure;
 mod herdr_theme;
+#[cfg(unix)]
+mod herdr_update;
 mod host_bridge;
 mod host_file_access;
 mod host_files;

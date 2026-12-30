@@ -1,0 +1,1 @@
+{"type":"herdr.update.check.result","request_id":"r96","installed_version":"0.9.4","running_version":"0.9.4","latest_version":"0.9.5","update_available":true,"method":"homebrew","command":"brew update && brew upgrade herdr"}

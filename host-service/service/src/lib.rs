@@ -90,6 +90,7 @@ pub mod herdr_socket;
 pub mod herdr_source;
 mod herdr_state;
 pub(crate) mod herdr_theme;
+pub mod herdr_update;
 mod hook_events;
 pub mod host_bridge;
 pub mod host_files;
@@ -617,6 +618,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     );
     // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
     agent_setup.reconcile_in_background(&devices);
+    let herdr_update = herdr_update::HerdrUpdate::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup.clone());
     let herdr_setup = herdr_setup::HerdrSetup::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup, config.state_directory.clone());
     let (orca, orca_task) = orca::supervisor::spawn(&config.state_directory, config.orca, log.clone());
     let (orca_source, orca_source_task) = orca::OrcaSource::start(&orca, &config.state_directory);
@@ -631,6 +633,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     let context = http::ServiceContext {
         agent_setup,
         herdr_setup,
+        herdr_update,
         herdr,
         agent_state,
         agent_sessions,

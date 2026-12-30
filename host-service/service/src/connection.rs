@@ -76,12 +76,13 @@ use crate::protocol::{
     FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
     FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
     FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
-    HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText,
-    PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer,
-    PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult,
-    QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList,
-    SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen,
-    ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, HerdrUpdateResult, HerdrUpdateStatusResult, PROTOCOL_VERSION, PairedDevice,
+    PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
+    PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult,
+    QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted,
+    ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes,
+    ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome,
+    Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -156,6 +157,8 @@ const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 /// herdr.setup／herdr.setup.status(#432)。
 const FEATURE_HERDR_SETUP: &str = "herdr_setup";
+/// herdr.update.check／herdr.update／herdr.update.status(#575)。
+const FEATURE_HERDR_UPDATE: &str = "herdr_update";
 const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
 /// agent.controls 的 ultracode 欄位與 agent.controls.switch 的 ultracode 控制(#360);只有 Claude Code 有。
 const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
@@ -359,6 +362,7 @@ pub(crate) async fn serve(
         relay: context.relay.clone(),
         agent_setup: context.agent_setup.clone(),
         herdr_setup: context.herdr_setup.clone(),
+        herdr_update: context.herdr_update.clone(),
         herdr_version_deadline: context.herdr_version_deadline.clone(),
         transport,
         live_connections: context.live_connections.clone(),
@@ -919,6 +923,7 @@ struct SharedHandlers {
     relay: crate::relay::RelayControl,
     agent_setup: crate::agent_setup::AgentSetup,
     herdr_setup: crate::herdr_setup::HerdrSetup,
+    herdr_update: crate::herdr_update::HerdrUpdate,
     herdr_version_deadline: crate::HerdrVersionDeadline,
     /// 這條連線的入口(`relay.access` 只給 HTTPS／SSH)。
     transport: crate::connection_transport::ConnectionTransport,
@@ -1199,6 +1204,31 @@ impl SharedHandlers {
                     failure: progress.failure,
                     // 安裝程式的輸出可能帶主機上的資訊,唯讀裝置只看代碼。
                     detail: progress.detail.filter(|_| !device.read_only),
+                })
+            }
+            ClientMessage::HerdrUpdateCheck(request) => ServerMessage::HerdrUpdateCheckResult(self.herdr_update.check().await.answer(request.request_id)),
+            ClientMessage::HerdrUpdate(request) => {
+                let now = self.herdr_update.begin().await.reported();
+                ServerMessage::HerdrUpdateResult(HerdrUpdateResult {
+                    request_id: request.request_id,
+                    phase: now.phase,
+                    from_version: now.from_version,
+                    to_version: now.to_version,
+                    failure: now.failure,
+                    detail: now.detail,
+                    command: now.command,
+                })
+            }
+            ClientMessage::HerdrUpdateStatus(request) => {
+                let now = self.herdr_update.progress().reported();
+                ServerMessage::HerdrUpdateStatusResult(HerdrUpdateStatusResult {
+                    request_id: request.request_id,
+                    phase: now.phase,
+                    from_version: now.from_version,
+                    to_version: now.to_version,
+                    failure: now.failure,
+                    detail: now.detail.filter(|_| !device.read_only),
+                    command: now.command.filter(|_| !device.read_only),
                 })
             }
             ClientMessage::AdeStatus(request) => ServerMessage::AdeStatusResult(AdeStatusResult {
@@ -3313,6 +3343,7 @@ impl SharedHandlers {
             FEATURE_QUESTION_ANSWERS.to_owned(),
             FEATURE_AGENT_CONTROLS.to_owned(),
             FEATURE_HERDR_SETUP.to_owned(),
+            FEATURE_HERDR_UPDATE.to_owned(),
             FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),

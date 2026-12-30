@@ -112,6 +112,8 @@ pub enum Capability {
     UpdateChannels,
     /// 由主機安裝與啟動 herdr。
     HerdrSetup,
+    /// 查看 herdr 的新版本並由主機更新。
+    HerdrUpdate,
     /// 判讀 Claude Code 自己的狀態列在終端機畫面的哪裡。
     StatusBar,
     /// 在允許的根目錄裡瀏覽與整理檔案。
@@ -191,6 +193,7 @@ impl Capability {
             Capability::HostServiceUpdates => Sign::Since(0, 6, 1),
             Capability::UpdateChannels => Sign::Feature("update_channel"),
             Capability::HerdrSetup => Sign::Feature("herdr_setup"),
+            Capability::HerdrUpdate => Sign::Feature("herdr_update"),
             Capability::StatusBar => Sign::Since(0, 29, 1),
             Capability::RelayUsage => Sign::Since(0, 26, 0),
             Capability::FileManagement => Sign::Feature("file_management"),

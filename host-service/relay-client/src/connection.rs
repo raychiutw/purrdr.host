@@ -28,6 +28,7 @@ use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, Item
 use crate::files::{self, HostFile};
 use crate::folders::{self, FolderListing};
 use crate::herdr_setup::{self, HerdrSetup};
+use crate::herdr_update::{self, HerdrUpdateProgress, HerdrVersions};
 use crate::host::{Effect, FOLDER_REPLACEMENTS, FOLDER_UPLOADS, Host, Request, Subscription, TELLS, Tell};
 use crate::host_service::{self, HostServiceStatus, HostServiceUpdate, UpdateChannel};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
@@ -443,6 +444,22 @@ impl Connection {
     /// 給的是剛開始的進度,之後看 [`Connection::herdr_setup`];已經在進行就是同一次。斷線也會繼續。
     pub async fn set_up_herdr(&self) -> Result<HerdrSetup, Error> {
         herdr_setup::start(&self.host).await
+    }
+
+    /// 主機上 herdr 的版本、有沒有新版與怎麼更新。主機每次都上網查,要顯示時才讀。
+    pub async fn herdr_versions(&self) -> Result<HerdrVersions, Error> {
+        herdr_update::check(&self.host).await
+    }
+
+    /// 主機更新 herdr 的進度;重新連線之後也看得到。主機不推送,自己隔一會兒再讀。
+    pub async fn herdr_update(&self) -> Result<HerdrUpdateProgress, Error> {
+        herdr_update::status(&self.host).await
+    }
+
+    /// 要主機更新 herdr;[`HerdrVersions::way`] 是 [`ByHost`](crate::HerdrUpdateWay::ByHost) 時才做得到。不會結束正在執行的 Agent 與終端機。
+    /// 給的是剛開始的進度,之後看 [`Connection::herdr_update`];已經在進行就是同一次。斷線也會繼續;[`Error::OutcomeUnknown`] 時讀取進度,不要再要求一次。
+    pub async fn update_herdr(&self) -> Result<HerdrUpdateProgress, Error> {
+        herdr_update::start(&self.host).await
     }
 
     /// 主機上已配對裝置,依配對先後;還在等核准的不在裡面。
@@ -2394,6 +2411,9 @@ mod tests {
         assert_eq!(connection.set_update_channel(UpdateChannel::Beta).await, Err(Error::HostTooOld));
         assert_eq!(connection.set_up_herdr().await, Err(Error::HostTooOld));
         assert_eq!(connection.herdr_setup().await, Err(Error::HostTooOld));
+        assert_eq!(connection.herdr_versions().await, Err(Error::HostTooOld));
+        assert_eq!(connection.herdr_update().await, Err(Error::HostTooOld));
+        assert_eq!(connection.update_herdr().await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
 
         let lost = async {
