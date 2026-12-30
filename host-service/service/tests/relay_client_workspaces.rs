@@ -4,12 +4,13 @@ use crate::support;
 
 use std::sync::Arc;
 
-use purrdr_relay_client::{ChatStatus, Error, WorkspaceId};
-use serde_json::json;
+use purrdr_relay_client::{ChatStatus, Error, Tab, WorkspaceId, WorkspaceUpdates};
+use serde_json::{Value, json};
 use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, recorded};
 
 use crate::relay_client_new_chat::{herdr_with, sent, snapshot};
+use crate::relay_client_operations::{Home, user};
 
 async fn herdr_with_workspaces() -> FakeHerdr {
     let first = &[("w1:t1", "w1:p1", Some("working")), ("w1:t1", "w1:p2", None), ("w1:t2", "w1:p3", Some("idle"))];
@@ -107,7 +108,77 @@ async fn a_workspace_change_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     assert_eq!(changes(&host.herdr), (1, 1));
 }
 
+/// 一個 Tab 有兩個 Agent 與兩個終端機,只有一個終端機設了標題。
+fn shared_tab(title: &str) -> Value {
+    let places = [
+        ("w1:t1", "w1:p1", Some("idle")),
+        ("w1:t1", "w1:p2", Some("idle")),
+        ("w1:t1", "w1:p3", None),
+        ("w1:t1", "w1:p4", None),
+    ];
+    let mut listed = snapshot(&[("w1", &places)]);
+    let snapshot = &mut listed["result"]["snapshot"];
+    for agent in ["agents", "panes"] {
+        for pane in snapshot[agent].as_array_mut().unwrap() {
+            pane["cwd"] = json!("/Users/demo/Projects/ledger");
+            if pane["agent"].is_string() {
+                let session = format!("session-{}", pane["pane_id"].as_str().unwrap().replace(':', "-"));
+                pane["agent_session"] = json!({"source": "herdr:claude", "agent": "claude", "kind": "id", "value": session});
+            }
+        }
+    }
+    snapshot["panes"][2]["terminal_title"] = json!(format!("⠋ {title}"));
+    snapshot["panes"][2]["terminal_title_stripped"] = json!(title);
+    listed
+}
+
+/// 直到第一個 Tab 變成這樣。
+async fn tab_becomes(updates: &mut WorkspaceUpdates, expected: impl Fn(&Tab) -> bool) {
+    within(async {
+        loop {
+            if expected(&updates.next().await.expect("還連著").unwrap()[0].tabs[0]) {
+                return;
+            }
+        }
+    })
+    .await;
+}
+
+fn titles(tab: &Tab) -> Vec<Option<&str>> {
+    tab.panes.iter().map(|pane| pane.title.as_deref()).collect()
+}
+
+fn said(tab: &Tab) -> Vec<Option<&str>> {
+    let agents = tab.panes.iter().filter_map(|pane| pane.agent.as_ref());
+    agents.map(|agent| agent.last_message.as_ref().map(|message| message.text.as_str())).collect()
+}
+
+async fn what_every_pane_in_a_tab_is_doing_is_known(way: Way) {
+    let home = Home::new();
+    home.write_for("w1:p1", &user("u1", "整理一下"));
+    home.write_for("w1:p2", &user("u2", &"長".repeat(500)));
+    let herdr = herdr_with(shared_tab("make test")).await;
+    herdr.set_reply("events.subscribe", recorded("events.subscribe.started.ndjson"));
+    let host = RelayHost::start_with(herdr, home.configure()).await;
+    let connection = host.connect_read_only(way).await;
+    let mut updates = connection.watch_workspaces();
+
+    let cut = format!("{}…", "長".repeat(200));
+    tab_becomes(&mut updates, |tab| {
+        titles(tab) == [None, None, Some("make test"), None] && said(tab) == [Some("整理一下"), Some(cut.as_str())]
+    })
+    .await;
+
+    let subscribed = |herdr: &FakeHerdr| herdr.last_subscription().iter().any(|(event, _)| event == "pane.updated");
+    host.herdr.wait_until(subscribed).await;
+    host.herdr.set_reply("session.snapshot", shared_tab("vim"));
+    host.herdr.push_event(json!({"event": "pane_updated", "data": {"pane": {"pane_id": "w1:p3"}}}));
+    tab_becomes(&mut updates, |tab| titles(tab) == [None, None, Some("vim"), None]).await;
+    assert_eq!(host.herdr.count("pane.read"), 0, "不讀終端機畫面");
+}
+
 crate::each_way! {
+    what_every_pane_in_a_tab_is_doing_is_known
     a_workspace_is_renamed_and_closed
     what_closing_a_workspace_ends_is_known_beforehand
     a_workspace_that_was_not_changed_says_why

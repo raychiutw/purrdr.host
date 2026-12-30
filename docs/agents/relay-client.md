@@ -52,16 +52,16 @@
 - 終端機以 Pane 開啟(`open_pane_terminal`),不必有 Agent;只有終端機的 Tab 就是建立之後不啟動 Agent。以聊天開啟的 `open_terminal` 是同一條路。
 - 登入 Shell 在 `shells.rs`,由主機持有,使用端拿到的是同一種 `Terminal`。放掉 `Terminal` 是離開(`shell.detach`),`Connection::close_shell` 才是結束;斷線與收得太慢(主機或中繼 client 的緩衝滿了,例如輸出很多而使用端來不及畫)都以 `Interrupted` 結束,Shell 還在,由使用端決定要不要 `attach_shell`,先收到重播;在同一條連線再接一次時,原來的以 `TakenOver` 結束,不要自動接回去。推送只帶 `shell_id`,`connection.rs` 記著每個 Shell 現在屬於哪個訂閱。主機不說輸出是哪個大小,事件裡的是最近一次要求的。捲動由使用端的終端機自己做。經中繼時四項操作都在這裡就回 `NotThroughRelay`:主機本身不擋。
 - Claude Code 自己畫的狀態列在 `status_bar.rs`,由主機判讀,這裡不讀畫面文字。只要有一點不確定(包括主機以錯誤回答)就是 `None`,使用端照原樣顯示。讀到的是那一刻的畫面:`StatusBar::rows_in` 比對列數,不同就不給;主機不說欄數,所以改了大小或畫面有新內容之後要重新讀取。主機以 `whole_screen` 說明列數是整個畫面的;舊主機只讀最後 40 列也沒有這一欄,它回 40 列時可能截掉了,所以是 `None`。`bottom_rows` 比功能旗標 `pane_screen_agents_status` 晚出現,所以 `Capability::StatusBar` 看版本(0.29.1)。
-- 版面在 `layouts.rs`:每個 Pane 的位置、分割方向與比例照 herdr 給的,起點換成 Tab 的左上角;有一處看不懂就整個不給。`Connection::watch_workspaces` 訂 herdr 的 Workspace、Tab、Pane 與 `layout.updated` 事件,收到就重讀整份列表。herdr 不認得其中一個事件會拒絕整個訂閱,那時只在重試時重讀。
-- 一個 Tab 有好幾個 Agent 時,聊天列表只有第一個;`Workspace::chat` 把任一 Pane 的 Agent 變成可以讀對話、送訊息與停止的 `Chat`。
+- 版面在 `layouts.rs`:每個 Pane 的位置、分割方向與比例照 herdr 給的,起點換成 Tab 的左上角;有一處看不懂就整個不給。`Connection::watch_workspaces` 訂 herdr 的 Workspace、Tab、Pane 與 `layout.updated` 事件,收到就重讀整份列表。`pane.updated` 只當成標題變了:有 Agent 的 Pane 不理會,終端機的最多每 2 秒重讀一次,因為有的程式一直在換標題;標題只有開頭的狀態符號在動時,herdr 不送。herdr 不認得其中一個事件會拒絕整個訂閱,那時只在重試時重讀。
+- 一個 Tab 有好幾個 Agent 時,聊天列表只有第一個;`Workspace::chat` 把任一 Pane 的 Agent 變成可以讀對話、送訊息與停止的 `Chat`。終端機的標題是 `Pane::title`,就是主機 `panes[].terminal_title_stripped`;沒有就是空的,不拿資料夾名稱代替。
 - 一次 `AgentLaunch` 有自己的識別碼。Pane 的 shell 還沒準備好(`agent_pane_busy`)時換識別碼再試幾次;識別碼依次數固定,再送同一次會照同樣的順序拿到同樣的結果,不會啟動兩次。
 - 只有 `Launched::Ready` 給的 `ReadyAgent` 能建立第一則訊息(`OutgoingMessage::first`);還沒就緒的從聊天列表送。`Chat::id` 的 `pane()` 與 `NewTab::pane` 相同就是那一筆聊天。
 - 憑證要留到下次啟動時,用 `Credentials::to_secret_string` 存進系統安全儲存區,以 `from_secret_string` 讀回;格式帶版本,改欄位要遞增並仍讀得懂舊版,否則使用者得重新配對。中繼以外的連線方式多一個 `kind`;沒有 `kind` 的就是中繼。
 - 持續更新的內容(聊天列表、Workspace 與版面、對話、核准與提問)走 `host.rs` 的 `Follow`:第一次與每次重新同步都給全部,之後給增減;讀不到時說一次原因並繼續試。接得回時主機留著訂閱,不必重新同步。
 - 連線現在怎麼樣走 `Connection::status`(`status.rs`):連著、重連中與原因、結束與原因。第一次連不上由使用 client 的程式自己重試;連上之後斷線由 client 重連。
-- 聊天的最後一句(`previews.rs`)跟列表分開讀:先給列表,再把要讀的合併成一個請求;只讀新出現、狀態變了、換了對話或事件提到的,工作中的每 30 秒再讀一次,剛停下來的補讀一次。事件提到的即使狀態和上次一樣也要核對:斷線期間或很快跑完的一輪,「工作中」與「閒置」會一起處理,再讀到的狀態和之前相同。帶上次的版本,路徑每條連線重新定位;讀不到不影響列表。最後一句是對話內容,`Debug` 不印。
+- 聊天列表與 Workspace 列表的最後一句(`previews.rs`,Workspace 列表每個 Agent 都有)跟列表分開讀:先給列表,再把要讀的合併成一個請求;只讀新出現、狀態變了、換了對話或事件提到的,工作中的每 30 秒再讀一次,剛停下來的補讀一次。事件提到的即使狀態和上次一樣也要核對:斷線期間或很快跑完的一輪,「工作中」與「閒置」會一起處理,再讀到的狀態和之前相同。帶上次的版本,路徑每條連線重新定位;讀不到不影響列表。最後一句是對話內容,`Debug` 不印。
 - `ChatUpdates::refresher` 與 `OtherChatUpdates::refresher` 給出 `Refresher`:要求立刻重讀,等到讀完才回來,讀到的內容仍從 `next` 出來。重讀途中再要求的等同一次;等著重試時要求會馬上試。有任何一個最後一句因為主機忙或連線問題沒有得到回答就是失敗,已經有的內容不收回;主機回答了但讀不到對話紀錄的不算失敗。
-- 聊天列表與 Workspace 列表訂閱 herdr 事件被拒有三種(`chats.rs` 的 `Refusal`):讀完列表之後有聊天關閉是 `pane_not_found`,重讀列表再訂閱,連續被拒時越隔越久(`Refusals`),成功後重新計算,使用者要求重讀時馬上重讀但不拉長間隔;herdr 不支援事件就每 30 秒重讀並核對,每次順便再試一次訂閱;兩者都不當成錯誤。其他的才是原因。每次重新訂閱成功都把聊天的每個最後一句再核對一次,因為沒有訂閱的空檔裡事件會漏掉。其他來源的列表不分這幾種,被拒就是錯誤,過一會兒重試。
+- 聊天列表與 Workspace 列表訂閱 herdr 事件被拒有三種(`chats.rs` 的 `Refusal`):讀完列表之後有聊天關閉是 `pane_not_found`,重讀列表再訂閱,連續被拒時越隔越久(`Refusals`),成功後重新計算,使用者要求重讀時馬上重讀但不拉長間隔;herdr 不支援事件就每 30 秒重讀並核對,每次順便再試一次訂閱;兩者都不當成錯誤。其他的才是原因。每次重新訂閱成功都把每個最後一句再核對一次,因為沒有訂閱的空檔裡事件會漏掉。其他來源的列表不分這幾種,被拒就是錯誤,過一會兒重試。
 - 最後一句像不像機密只由主機判斷(`push_preview::may_contain_secret`,和推播同一個函式,案例在 `protocol/push-preview-cases.json`),以 `LastMessage::may_contain_secret` 原樣交給使用端。這裡不另外判斷:`text` 已經清掉格式控制字元,看不出偽裝。空的是主機太舊,使用端自己檢查;重新連上後會整句重讀,主機更新過就拿得到。
 - 要記住一筆聊天(釘選、選取)用 `Chat::tab`:一筆聊天就是一個 Tab,Agent 重開、換對話或換 Pane 都不變。`ChatId` 是 Agent 現在的 Pane,只用來對它做事;`OtherChat::id` 是例外,它不是 Pane,可以存起來。Tab 關掉後 herdr 可能把編號給別的 Tab。
 - Agent 的顯示名稱(`agent_names.rs`)與 app 的 `AgentNames` 一致;認不得的顯示主機給的名稱。

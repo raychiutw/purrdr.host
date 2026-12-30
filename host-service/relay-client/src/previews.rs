@@ -1,4 +1,4 @@
-//! 聊天列表上每個對話的最後一句。與列表分開讀,讀得慢或讀不到都不影響列表。
+//! 聊天列表與 Workspace 列表上每個對話的最後一句。與列表分開讀,讀得慢或讀不到都不影響列表。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
@@ -9,7 +9,7 @@ use purrdr_protocol::{ClientMessage, ConversationPreview, ConversationPreviews, 
 use tokio::time::{Instant, sleep_until};
 
 use crate::capability::Capability;
-use crate::chats::{Chat, ChatStatus, LastMessage, printable};
+use crate::chats::{ChatStatus, LastMessage, printable};
 use crate::conversation::{ConversationId, locate_path};
 use crate::error::Error;
 use crate::host::Host;
@@ -18,6 +18,13 @@ use crate::host::Host;
 const REFRESH: Duration = Duration::from_secs(30);
 /// 同時請主機定位幾個對話。
 const LOCATING: usize = 4;
+
+/// 列表上一個有 Agent 的 Pane。
+pub(crate) struct Talk<'a> {
+    pub(crate) pane: &'a str,
+    pub(crate) status: ChatStatus,
+    pub(crate) conversation: Option<&'a ConversationId>,
+}
 
 /// 每筆聊天(以 Pane 分)最後一句的現況。
 #[derive(Default)]
@@ -96,29 +103,29 @@ impl Previews {
     }
 
     /// 依最新的列表決定要讀哪些。
-    pub(crate) fn notice(&mut self, chats: &[Chat]) {
+    pub(crate) fn notice(&mut self, talks: &[Talk<'_>]) {
         self.known.retain(|pane, known| {
-            let chat = chats.iter().find(|chat| chat.id.0 == *pane);
-            chat.is_some_and(|chat| chat.conversation.as_ref() == Some(&known.conversation))
+            let talk = talks.iter().find(|talk| talk.pane == pane);
+            talk.is_some_and(|talk| talk.conversation == Some(&known.conversation))
         });
-        for chat in chats {
-            let Some(conversation) = &chat.conversation else { continue };
-            let pane = &chat.id.0;
-            let before = self.known.get_mut(pane).map(|known| std::mem::replace(&mut known.status, chat.status));
-            if before == Some(chat.status) {
+        for talk in talks {
+            let Some(conversation) = talk.conversation else { continue };
+            let pane = talk.pane;
+            let before = self.known.get_mut(pane).map(|known| std::mem::replace(&mut known.status, talk.status));
+            if before == Some(talk.status) {
                 continue;
             }
-            self.known.entry(pane.clone()).or_insert_with(|| Known {
+            self.known.entry(pane.to_owned()).or_insert_with(|| Known {
                 conversation: conversation.clone(),
-                status: chat.status,
+                status: talk.status,
                 path: None,
                 version: None,
                 message: None,
                 failed: None,
             });
-            self.due.insert(pane.clone());
-            if before.is_some() || chat.status == ChatStatus::Working {
-                self.later.insert(pane.clone());
+            self.due.insert(pane.to_owned());
+            if before.is_some() || talk.status == ChatStatus::Working {
+                self.later.insert(pane.to_owned());
             }
         }
         self.due.retain(|pane| self.known.contains_key(pane));
@@ -126,11 +133,9 @@ impl Previews {
         self.schedule();
     }
 
-    /// 把知道的最後一句放進列表。
-    pub(crate) fn fill(&self, chats: &mut [Chat]) {
-        for chat in chats {
-            chat.last_message = self.known.get(&chat.id.0).and_then(|known| known.message.clone());
-        }
+    /// 這個 Pane 的對話已經知道的最後一句。
+    pub(crate) fn message(&self, pane: &str) -> Option<LastMessage> {
+        self.known.get(pane)?.message.clone()
     }
 
     /// 等到讀完一次。隨時可以打斷,下次接著做。

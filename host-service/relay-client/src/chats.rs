@@ -12,7 +12,7 @@ use crate::agent_names;
 use crate::conversation::ConversationId;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet, Stream, backoff};
-use crate::previews::Previews;
+use crate::previews::{Previews, Talk};
 use crate::refresh::{Refresher, Refreshes, refreshing};
 use crate::workspaces::PaneId;
 
@@ -57,7 +57,7 @@ pub struct Chat {
     pub status: ChatStatus,
     /// 現在的對話;主機還不知道是哪一個時是空的。Agent 開始新的對話時會換掉。
     pub conversation: Option<ConversationId>,
-    /// 對話的最後一句。只有 [`ChatUpdates`] 會給,而且比列表晚到;主機沒有這項功能或還讀不到時是空的。
+    /// 對話的最後一句。只有 [`ChatUpdates`] 與 [`WorkspaceUpdates`](crate::WorkspaceUpdates) 會給,而且比列表晚到;主機沒有這項功能或還讀不到時是空的。
     pub last_message: Option<LastMessage>,
 }
 
@@ -244,14 +244,25 @@ impl Watch {
         let in_herdr = listed.agents.iter().filter(|agent| agent.source.is_none());
         let panes = in_herdr.map(|agent| agent.pane_id.clone()).collect();
         self.chats = chats(listed);
-        self.previews.notice(&self.chats);
+        let talks: Vec<Talk<'_>> = self
+            .chats
+            .iter()
+            .map(|chat| Talk {
+                pane: &chat.id.0,
+                status: chat.status,
+                conversation: chat.conversation.as_ref(),
+            })
+            .collect();
+        self.previews.notice(&talks);
         self.show(outlet).await;
         Ok(panes)
     }
 
     /// 有變才給使用者。
     async fn show(&mut self, outlet: &mut Outlet<Vec<Chat>>) {
-        self.previews.fill(&mut self.chats);
+        for chat in &mut self.chats {
+            chat.last_message = self.previews.message(&chat.id.0);
+        }
         if self.shown.as_ref() != Some(&self.chats) || outlet.is_in_trouble() {
             self.shown = Some(self.chats.clone());
             outlet.publish(self.chats.clone()).await;

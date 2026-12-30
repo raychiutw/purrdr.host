@@ -1316,6 +1316,11 @@ mod tests {
         connected_with(version, &["conversation_channel"]).await
     }
 
+    /// 不讀最後一句的主機。
+    async fn connected_without_last_messages() -> (Relay, Arc<Connection>, Host) {
+        connected_with("0.30.0", &[]).await
+    }
+
     async fn connected_with(version: &str, features: &[&str]) -> (Relay, Arc<Connection>, Host) {
         let (mut relay, client) = Relay::new();
         let credentials = relay.credentials();
@@ -3593,16 +3598,21 @@ mod tests {
 
         /// 列表都是 `chats`,接受 Workspace 的訂閱並讓它再讀一次;一直只讀列表、不訂閱就失敗。
         async fn subscribes_to_workspaces(&mut self, chats: &[(&str, &str, &str)]) -> Value {
+            self.subscribes_while_showing(|asked| workspace(asked, chats)).await
+        }
+
+        /// 以 `answer` 回列表,直到接受訂閱並再回一次列表;回訂閱的編號。
+        async fn subscribes_while_showing(&mut self, answer: impl Fn(&Value) -> Value) -> Value {
             for _ in 0..8 {
                 let asked = self.request().await;
                 match asked["type"].as_str().unwrap() {
-                    "agents.list" => self.reply(workspace(&asked, chats)).await,
+                    "agents.list" => self.reply(answer(&asked)).await,
                     "events.subscribe" => {
                         let stream = asked["stream_id"].clone();
                         self.reply(json!({"type": "events.subscribe.result", "request_id": asked["request_id"], "stream_id": stream}))
                             .await;
                         let asked = self.request().await;
-                        self.reply(workspace(&asked, chats)).await;
+                        self.reply(answer(&asked)).await;
                         return stream;
                     }
                     _ => {}
@@ -3697,7 +3707,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn workspaces_go_on_when_a_pane_closed_before_the_subscription() {
-        let (_relay, connection, mut host) = connected().await;
+        let (_relay, connection, mut host) = connected_without_last_messages().await;
         let mut updates = connection.watch_workspaces();
         let asked = host.request().await;
         host.reply(workspace(&asked, &[("a", "idle", "s1"), ("b", "idle", "s2")])).await;
@@ -3752,20 +3762,20 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn workspaces_are_subscribed_to_again_after_the_host_forgot_the_session() {
-        let (mut relay, connection, mut host) = connected().await;
+        let (mut relay, connection, mut host) = connected_without_last_messages().await;
         let mut updates = connection.watch_workspaces();
         workspaces_followed(&mut updates, &mut host).await;
 
         host.relay_closes(None).await;
         let mut host = relay.answer().await;
-        host.starts_over().await;
+        host.starts_over_at("0.30.0", &[]).await;
         let stream = host.subscribes_to_workspaces(&ONE_CHAT).await;
         workspaces_still_followed(&mut updates, &mut host, &stream).await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn workspaces_are_subscribed_to_again_when_events_came_faster_than_they_were_read() {
-        let (_relay, connection, mut host) = connected().await;
+        let (_relay, connection, mut host) = connected_without_last_messages().await;
         let mut updates = connection.watch_workspaces();
         let stream = workspaces_followed(&mut updates, &mut host).await;
 
@@ -3779,9 +3789,181 @@ mod tests {
         workspaces_still_followed(&mut updates, &mut host, &stream).await;
     }
 
+    /// 這些 Agent 都在同一個 Tab。
+    fn agents_sharing_a_tab(asked: &Value, chats: &[(&str, &str, &str)]) -> Value {
+        let mut answer = workspace(asked, chats);
+        for pane in answer["panes"].as_array_mut().unwrap() {
+            pane["tab_id"] = json!("a-tab");
+            pane["terminal_title_stripped"] = json!("Claude Code");
+        }
+        answer
+    }
+
+    /// 一個 Tab 有兩個 Agent 與一個標題是 `title` 的終端機。
+    fn shared_tab(asked: &Value, title: &str) -> Value {
+        let mut answer = agents_sharing_a_tab(asked, &[("a", "idle", "s1"), ("b", "idle", "s2")]);
+        answer["panes"].as_array_mut().unwrap().push(
+            json!({"pane_id": "t", "workspace_id": "w", "tab_id": "a-tab", "focused": false, "agent_status": "unknown", "terminal_title_stripped": title}),
+        );
+        answer
+    }
+
+    fn titles(listed: &[Workspace]) -> Vec<Option<&str>> {
+        listed[0].tabs[0].panes.iter().map(|pane| pane.title.as_deref()).collect()
+    }
+
+    fn said(listed: &[Workspace]) -> Vec<Option<&str>> {
+        let agents = listed[0].tabs[0].panes.iter().filter_map(|pane| pane.agent.as_ref());
+        agents.map(|agent| agent.last_message.as_ref().map(|message| message.text.as_str())).collect()
+    }
+
+    /// 看著 [`shared_tab`],直到兩個最後一句都有了;回訂閱的編號。
+    async fn shared_tab_followed(updates: &mut WorkspaceUpdates, host: &mut Host) -> Value {
+        let asked = host.request().await;
+        host.reply(shared_tab(&asked, "vim")).await;
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        assert_eq!((titles(&listed), said(&listed)), (vec![None, None, Some("vim")], vec![None, None]), "列表先給");
+
+        let subscribing = host.request().await;
+        assert_eq!(subscribing["type"], "events.subscribe");
+        let stream = subscribing["stream_id"].clone();
+        host.reply(json!({"type": "events.subscribe.result", "request_id": subscribing["request_id"], "stream_id": stream}))
+            .await;
+        let asked = host.request().await;
+        host.reply(shared_tab(&asked, "vim")).await;
+        let (_, asked) = host.locates().await;
+        assert_eq!(entries(&asked), [("/s1", None), ("/s2", None)]);
+        let answers: Vec<Value> = (asked["entries"].as_array().unwrap().iter())
+            .map(|entry| preview(&entry["key"], "v1", entry["path"].as_str().unwrap()))
+            .collect();
+        host.previews(&asked, &answers).await;
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        assert_eq!(said(&listed), [Some("/s1"), Some("/s2")]);
+        assert_eq!(listed[0].chat(&PaneId::from("b".to_owned())).unwrap().last_message.unwrap().text, "/s2");
+        stream
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_agent_in_a_tab_has_its_own_last_message_and_only_the_mentioned_one_is_read_again() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let stream = shared_tab_followed(&mut updates, &mut host).await;
+
+        host.pushes(&stream, "pane.agent_status_changed", "b").await;
+        let asked = host.request().await;
+        host.reply(shared_tab(&asked, "vim")).await;
+        let asked = host.request().await;
+        assert_eq!(entries(&asked), [("/s2", Some("v1"))]);
+        host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v2", "好了")]).await;
+        assert_eq!(said(&soon(updates.next()).await.unwrap().unwrap()), [Some("/s1"), Some("好了")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_title_that_keeps_changing_is_read_again_only_every_two_seconds() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let stream = shared_tab_followed(&mut updates, &mut host).await;
+
+        for title in ["10%", "20%"] {
+            let changed = Instant::now();
+            for _ in 0..50 {
+                host.pushes(&stream, "pane_updated", "t").await;
+            }
+            let asked = host.request().await;
+            assert_eq!(changed.elapsed().as_secs(), 2);
+            host.reply(shared_tab(&asked, title)).await;
+            assert_eq!(titles(&soon(updates.next()).await.unwrap().unwrap()), [None, None, Some(title)]);
+        }
+
+        host.pushes(&stream, "pane_updated", "a").await;
+        assert!(
+            timeout(Duration::from_secs(30), host.request()).await.is_err(),
+            "Agent 換標題不必重讀,標題沒變也不讀"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_that_starts_an_agent_has_a_last_message_instead_of_a_title_until_the_agent_ends() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        let stream = shared_tab_followed(&mut updates, &mut host).await;
+
+        host.pushes(&stream, "pane.agent_detected", "t").await;
+        let chats = [("a", "idle", "s1"), ("b", "idle", "s2"), ("t", "idle", "s3")];
+        let stream = host.subscribes_while_showing(|asked| agents_sharing_a_tab(asked, &chats)).await;
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        assert_eq!((titles(&listed), said(&listed)), (vec![None; 3], vec![Some("/s1"), Some("/s2"), None]));
+        let (_, asked) = host.locates().await;
+        assert_eq!(entries(&asked), [("/s1", Some("v1")), ("/s2", Some("v1")), ("/s3", None)]);
+        let key = |at: usize| &asked["entries"][at]["key"];
+        host.previews(&asked, &[unchanged(key(0), "v1"), unchanged(key(1), "v1"), preview(key(2), "v1", "/s3")])
+            .await;
+        assert_eq!(said(&soon(updates.next()).await.unwrap().unwrap()), [Some("/s1"), Some("/s2"), Some("/s3")]);
+        host.pushes(&stream, "pane_updated", "t").await;
+        assert!(timeout(Duration::from_secs(30), host.request()).await.is_err(), "已經是 Agent,換標題不必重讀");
+
+        host.pushes(&stream, "pane.agent_detected", "t").await;
+        let stream = host.subscribes_while_showing(|asked| shared_tab(asked, "zsh")).await;
+        let listed = soon(updates.next()).await.unwrap().unwrap();
+        assert_eq!(
+            (titles(&listed), said(&listed)),
+            (vec![None, None, Some("zsh")], vec![Some("/s1"), Some("/s2")])
+        );
+        let (_, asked) = host.locates().await;
+        let key = |at: usize| &asked["entries"][at]["key"];
+        host.previews(&asked, &[unchanged(key(0), "v1"), unchanged(key(1), "v1")]).await;
+        host.pushes(&stream, "pane_updated", "t").await;
+        let asked = host.request().await;
+        host.reply(shared_tab(&asked, "make")).await;
+        assert_eq!(titles(&soon(updates.next()).await.unwrap().unwrap()), [None, None, Some("make")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_agents_last_message_is_checked_after_the_host_forgot_the_session() {
+        let (mut relay, connection, mut host) = connected().await;
+        let mut updates = connection.watch_workspaces();
+        shared_tab_followed(&mut updates, &mut host).await;
+
+        host.relay_closes(None).await;
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        host.subscribes_while_showing(|asked| shared_tab(asked, "vim")).await;
+        let (located, asked) = host.locates().await;
+        assert_eq!(located, ["s1", "s2"], "路徑要重新定位");
+        let key = |at: usize| &asked["entries"][at]["key"];
+        host.previews(&asked, &[preview(key(0), "v2", "斷線時說的"), preview(key(1), "v1", "/s2")])
+            .await;
+        assert_eq!(said(&soon(updates.next()).await.unwrap().unwrap()), [Some("斷線時說的"), Some("/s2")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_without_a_title_has_none() {
+        let (_relay, connection, mut host) = connected().await;
+        for (sent, expected) in [
+            (json!(null), None),
+            (json!(""), None),
+            (json!(" \u{202e} "), None),
+            (json!("make\n\u{202e}test"), Some("maketest")),
+        ] {
+            let asking = tokio::spawn({
+                let connection = connection.clone();
+                async move { connection.workspaces().await }
+            });
+            let asked = host.request().await;
+            let mut answer = shared_tab(&asked, "");
+            if sent.is_null() {
+                answer["panes"][2].as_object_mut().unwrap().remove("terminal_title_stripped");
+            } else {
+                answer["panes"][2]["terminal_title_stripped"] = sent;
+            }
+            host.reply(answer).await;
+            assert_eq!(titles(&asking.await.unwrap().unwrap()), [None, None, expected]);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn workspaces_are_read_again_every_thirty_seconds_from_a_herdr_without_events() {
-        let (_relay, connection, mut host) = connected().await;
+        let (_relay, connection, mut host) = connected_without_last_messages().await;
         let mut updates = connection.watch_workspaces();
         let chats = [("a", "idle", "s1")];
         let asked = host.request().await;
@@ -3800,7 +3982,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn lists_waiting_to_be_read_again_end_with_the_connection() {
         let chats = [("a", "idle", "s1")];
-        let (_relay, connection, mut host) = connected().await;
+        let (_relay, connection, mut host) = connected_without_last_messages().await;
         let mut workspaces = connection.watch_workspaces();
         let asked = host.request().await;
         host.reply(workspace(&asked, &chats)).await;
