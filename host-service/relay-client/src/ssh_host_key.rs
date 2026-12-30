@@ -74,7 +74,10 @@ pub(crate) fn forget(name: &str, file: &Path) -> Result<(), Error> {
         file => file.map_err(failed)?,
     };
     let existing = std::fs::read(&file).map_err(failed)?;
-    let kept: Vec<u8> = existing.split_inclusive(|byte| *byte == b'\n').flat_map(|line| without(name, line)).collect();
+    let kept: Vec<u8> = existing
+        .split_inclusive(|byte| *byte == b'\n')
+        .flat_map(|line| record_without(name, line))
+        .collect();
     if kept == existing {
         return Ok(());
     }
@@ -84,7 +87,7 @@ pub(crate) fn forget(name: &str, file: &Path) -> Result<(), Error> {
 }
 
 /// 一行紀錄拿掉 `name` 之後的樣子;只有它的就整行拿掉。註解、`@` 開頭的標記與欄位不齊的不動。
-fn without(name: &str, line: &[u8]) -> Vec<u8> {
+fn record_without(name: &str, line: &[u8]) -> Vec<u8> {
     let start = line.iter().position(|byte| !byte.is_ascii_whitespace()).unwrap_or(line.len());
     let record = &line[start..];
     let has_key = record.split(u8::is_ascii_whitespace).filter(|field| !field.is_empty()).count() >= 3;

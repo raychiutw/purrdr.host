@@ -178,6 +178,7 @@ async fn a_record_another_destination_still_uses_is_kept() {
     host.ssh.is_new_to_the_user();
     let client = host.client_over_ssh();
     confirmed(&client, &studio()).await;
+    host.ssh.is_configured(r#"[ "$host" = shouted ] && host=STUDIO"#);
     let recorded = host.ssh.read("purrdr/known_hosts");
     let forget = async |still_used: &[&str]| {
         let still_used: Vec<_> = still_used.iter().map(|used| to(used)).collect();
@@ -186,6 +187,7 @@ async fn a_record_another_destination_still_uses_is_kept() {
     };
 
     assert_eq!(forget(&["lab", "root@studio -p 2222"]).await, recorded);
+    assert_eq!(forget(&["lab", "shouted -p 2222"]).await, recorded);
     assert_eq!(forget(&["lab", "me@studio"]).await, "", "別的埠是另一份紀錄");
 }
 
@@ -203,6 +205,11 @@ async fn a_host_that_could_not_be_forgotten_says_so() {
         .write("bad_config", "/home/me/.ssh/config: line 3: Bad configuration option: secret-detail");
     assert_eq!(forget(host.ssh.settings()).await, Err(Error::ConnectionFailed));
     host.ssh.remove("bad_config");
+    host.ssh.is_configured(r#"[ "$host" = lab ] && refuse 'Bad configuration option'"#);
+    let shared_with_lab = within(host.ssh.settings().forget_host_key(&studio(), &[to("lab")])).await;
+    assert_eq!(shared_with_lab, Err(Error::ConnectionFailed), "看不出有沒有共用就不刪");
+    assert_eq!(host.ssh.read("purrdr/known_hosts"), recorded);
+    host.ssh.remove("config");
     let without_ssh = host.ssh.settings().with_program(host.ssh.path("nothing-here"));
     assert_eq!(forget(without_ssh).await, Err(Error::SshNotInstalled));
     let mode = |path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();

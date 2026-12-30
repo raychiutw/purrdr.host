@@ -20,7 +20,7 @@ pub(crate) fn failed(_: io::Error) -> Error {
     Error::LocalFile
 }
 
-/// 傳到一半的檔案;沒有 [`Partial::keep`] 就刪掉。
+/// 寫到一半的檔案;沒有 [`Partial::keep`] 或 [`Partial::replace`] 就刪掉。
 pub(crate) struct Partial {
     file: Option<File>,
     folder: PathBuf,

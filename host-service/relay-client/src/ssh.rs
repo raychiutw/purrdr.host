@@ -65,7 +65,7 @@ impl SshSettings {
         }
         let name = self.recorded_name(destination).await?;
         for used in still_used {
-            if self.recorded_name(used).await? == name {
+            if self.recorded_name(used).await?.eq_ignore_ascii_case(&name) {
                 return Ok(());
             }
         }
