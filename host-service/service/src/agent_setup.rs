@@ -107,6 +107,7 @@ pub(crate) struct ItemFailure {
     kind: FailureKind,
     reason: String,
     message: String,
+    minimum_herdr_version: Option<&'static str>,
 }
 
 impl ItemFailure {
@@ -124,6 +125,14 @@ impl ItemFailure {
             kind,
             reason: format!("{}{suffix}", item.reason_prefix()),
             message,
+            minimum_herdr_version: None,
+        }
+    }
+
+    pub(crate) fn needing_herdr(self, version: &'static str) -> Self {
+        ItemFailure {
+            minimum_herdr_version: Some(version),
+            ..self
         }
     }
 
@@ -135,7 +144,7 @@ impl ItemFailure {
         &self.message
     }
 
-    fn into_report(self, summary: impl Fn(&str) -> String) -> ItemReport {
+    pub(crate) fn into_report(self, summary: impl Fn(&str) -> String) -> ItemReport {
         let (kind, reason) = self.kind_and_reason();
         let state = match kind {
             FailureKind::Locked => AgentActivationItemState::Locked,
@@ -146,6 +155,7 @@ impl ItemFailure {
             state,
             reason: Some(reason.to_owned()),
             message: Some(summary(&self.message)),
+            minimum_herdr_version: self.minimum_herdr_version.map(str::to_owned),
         }
     }
 }
@@ -204,6 +214,7 @@ pub struct ItemReport {
     pub state: AgentActivationItemState,
     pub reason: Option<String>,
     pub message: Option<String>,
+    pub minimum_herdr_version: Option<String>,
 }
 
 impl ItemReport {
@@ -213,6 +224,7 @@ impl ItemReport {
             state,
             reason: None,
             message: None,
+            minimum_herdr_version: None,
         }
     }
 
@@ -222,6 +234,7 @@ impl ItemReport {
             state: AgentActivationItemState::Failed,
             reason: Some(code.to_owned()),
             message: Some(message),
+            minimum_herdr_version: None,
         }
     }
 
@@ -231,6 +244,7 @@ impl ItemReport {
             state: self.state,
             reason: self.reason.clone(),
             message: self.message.clone(),
+            minimum_herdr_version: self.minimum_herdr_version.clone(),
         }
     }
 }

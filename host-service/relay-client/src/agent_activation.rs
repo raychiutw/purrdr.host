@@ -7,7 +7,7 @@ use purrdr_protocol::{
     ClientMessage, ServerMessage,
 };
 
-use crate::capability::Capability;
+use crate::capability::{Capability, ReleaseVersion};
 use crate::chats::{agent_name, shown};
 use crate::error::Error;
 use crate::host::Host;
@@ -42,6 +42,8 @@ pub struct ActivationItem {
     pub state: ActivationItemState,
     /// 主機對失敗或擋住的說明,英文的一行。
     pub detail: Option<String>,
+    /// 原因是 [`ActivationProblem::HerdrTooOld`] 時,herdr 至少要更新到哪一版;主機說不出來時是空的。
+    pub needs_herdr: Option<ReleaseVersion>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +149,7 @@ impl ActivationItem {
                 AgentActivationItemState::Unrecognized => ActivationItemState::Unrecognized,
             },
             detail: shown(item.message),
+            needs_herdr: item.minimum_herdr_version.as_deref().and_then(ReleaseVersion::of),
         }
     }
 }

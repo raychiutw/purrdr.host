@@ -56,6 +56,7 @@ pub(crate) fn error_message(request_id: Option<String>, code: ErrorCode, message
         code,
         message: message.to_owned(),
         herdr_code: None,
+        minimum_herdr_version: None,
         supported_protocol_versions: None,
     }
 }

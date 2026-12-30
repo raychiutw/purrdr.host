@@ -16,14 +16,14 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::ades::{self, Ade, AdeCreation};
 use crate::agent_activation::{self, AgentActivation};
 use crate::attachments::{self, Attachment};
-use crate::capability::{Capability, Greeting};
+use crate::capability::{Capability, Greeting, ReleaseVersion};
 use crate::changes::{self, Changes, Diffs, FileDiff};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
 use crate::credentials::ConnectionMethod;
 use crate::deadline::Deadline;
-use crate::devices::{self, PairedDevice};
+use crate::devices::{self, DeviceId, PairedDevice};
 use crate::error::Error;
 use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName};
 use crate::files::{self, HostFile};
@@ -147,6 +147,16 @@ impl Connection {
     /// 主機有沒有這項功能。
     pub fn supports(&self, capability: Capability) -> bool {
         self.host.greeting.supports(capability)
+    }
+
+    /// 主機服務太舊而沒有這項功能時,至少要更新到哪一版。空的是說不出來:主機有這項功能、它已經夠新而是別的原因沒有(例如連線時沒有要求其他來源),或看不懂它的版本。
+    pub fn needed_host_service_version(&self, capability: Capability) -> Option<ReleaseVersion> {
+        self.host.greeting.needed_version(capability)
+    }
+
+    /// 主機正在執行的主機服務的版本,可能是 beta;再舊的主機都會說。
+    pub fn host_service_version(&self) -> String {
+        self.host.greeting.host_service_version()
     }
 
     /// 跟著連線的狀態。
@@ -472,6 +482,11 @@ impl Connection {
     /// 清除一台已配對裝置,它之後連不上這台主機。已經不在主機上也是成功;是這台裝置自己時回 [`Error::ThisDevice`],什麼都不做。
     pub async fn remove_device(&self, device: &PairedDevice) -> Result<(), Error> {
         devices::remove(&self.host, device).await
+    }
+
+    /// 同 [`Connection::remove_device`],以存起來的編號指定。[`Error::OutcomeUnknown`] 時以 [`Connection::paired_devices`] 裡還有沒有這個編號確認。
+    pub async fn remove_device_by_id(&self, device: &DeviceId) -> Result<(), Error> {
+        devices::remove_by_id(&self.host, device).await
     }
 
     /// 持續收到等著核准的新裝置。唯讀裝置收不到,是 [`Error::ReadOnly`]。主機到連線結束才停止訂閱,所以一條連線開一個就好。
@@ -2492,6 +2507,86 @@ mod tests {
             (device.last_connected, device.connected_by, device.paired_by),
             (LastConnected::Unknown, None, None)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_whose_removal_was_not_confirmed_is_still_recognized_after_it_was_renamed() {
+        let (mut relay, connection, mut host) = connected().await;
+        let phone = DeviceId::from("d1".to_owned());
+        let removing = tokio::spawn({
+            let (connection, phone) = (connection.clone(), phone.clone());
+            async move { connection.remove_device_by_id(&phone).await }
+        });
+        let asked = host.request().await;
+        assert_eq!((&asked["type"], &asked["device_id"]), (&json!("devices.revoke"), &json!("d1")));
+        host.relay_closes(None).await;
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        assert_eq!(removing.await.unwrap(), Err(Error::OutcomeUnknown));
+
+        let answering = async {
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "devices.list", "清除不重送");
+            let devices = json!([{"device_id": "d1", "name": "改了名的手機", "read_only": false, "paired_at": "2026-01-01T00:00:00Z", "current": false}]);
+            host.reply(json!({"type": "devices.list.result", "request_id": asked["request_id"], "devices": devices}))
+                .await;
+        };
+        let (listed, ()) = tokio::join!(connection.paired_devices(), answering);
+        assert_eq!(listed.unwrap()[0].id, phone);
+
+        let (_relay, connection, mut host) = connected_to("0.6.0").await;
+        assert_eq!(connection.remove_device_by_id(&phone).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_host_needs_at_least_the_version_that_brought_the_capability() {
+        for (version, features, capability, needed) in [
+            ("0.6.0", &[][..], Capability::HostServiceUpdates, Some("0.6.1")),
+            ("0.6.1", &[], Capability::HostServiceUpdates, None),
+            ("0.29.1", &[], Capability::HerdrSetup, Some("0.30.0")),
+            ("0.30.0", &["herdr_setup"], Capability::HerdrSetup, None),
+            ("0.30.0", &[], Capability::HerdrUpdate, Some("0.31.0")),
+            ("0.31.0-beta.80", &[], Capability::HerdrUpdate, Some("0.31.0")),
+            ("0.31.0-beta.124", &["herdr_update"], Capability::HerdrUpdate, None),
+            ("0.31.0", &[], Capability::OtherSources, None),
+            ("0.30.0", &[], Capability::OtherControls, None),
+            ("0.30.0", &["agent_sources"], Capability::OtherControls, Some("0.31.0")),
+            ("dev", &[], Capability::UpdateChannels, None),
+        ] {
+            let (_relay, connection, _host) = connected_with(version, features).await;
+            let said = connection.needed_host_service_version(capability).map(|version| version.to_string());
+            assert_eq!(said.as_deref(), needed, "{version} {capability:?}");
+            assert_eq!(connection.host_service_version(), version);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_herdr_that_is_too_old_needs_the_version_the_host_says_and_an_old_host_says_nothing() {
+        let (_relay, connection, mut host) = connected().await;
+        for (said, needs) in [
+            (json!("0.7.5"), Some("0.7.5")),
+            (json!(null), None),
+            (json!("0.7.5-preview"), None),
+            (json!("newest"), None),
+        ] {
+            let creating = tokio::spawn({
+                let connection = connection.clone();
+                async move { connection.create_tab(&WorkspaceId::from("w".to_owned()), None).await }
+            });
+            let asked = host.request().await;
+            let mut answer = json!({"type": "error", "request_id": asked["request_id"], "code": "herdr_capability_missing", "message": ""});
+            if !said.is_null() {
+                answer["minimum_herdr_version"] = said;
+            }
+            host.reply(answer).await;
+            let Err(Error::HerdrTooOld { needs: told }) = creating.await.unwrap() else {
+                panic!("應該是 herdr 太舊");
+            };
+            assert_eq!(told.map(|version| version.to_string()).as_deref(), needs);
+            let shown = Error::HerdrTooOld { needs: told }.to_string();
+            assert_eq!(shown.contains("to 0.7.5 or later"), needs.is_some(), "{shown}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

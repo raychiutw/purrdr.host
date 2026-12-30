@@ -86,7 +86,7 @@ use tokio::sync::oneshot;
 pub use ades::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreate, CannotCreateReason, CreatableKind};
 pub use agent_activation::{ActivationItem, ActivationItemKind, ActivationItemState, ActivationProblem, AgentActivation};
 pub use attachments::Attachment;
-pub use capability::Capability;
+pub use capability::{Capability, ReleaseVersion};
 pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
 pub use cloudflare::{CLOUDFLARE_TOKEN_PAGE, Cloudflare, CloudflareAccount, CloudflareAccountId, CloudflareError, CloudflarePermission, CloudflareToken};
@@ -95,7 +95,7 @@ pub use controls::{AgentControls, CurrentModel, ModelChoice, Setting, Switch, Sw
 pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use credentials::{ConnectionMethod, Credentials};
 pub use delegated::{Delegated, DelegatedState, delegated};
-pub use devices::{DeviceTransport, LastConnected, PairedDevice};
+pub use devices::{DeviceId, DeviceTransport, LastConnected, PairedDevice};
 pub use error::Error;
 pub use file_management::{
     AllowedRoot, AllowedRoots, FileCount, FileEntry, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName, SameNameOutcome,

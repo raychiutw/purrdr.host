@@ -9365,12 +9365,15 @@ extension HostServiceProtocol {
         public var reason: String?
         /// 原因的安全摘要(英文,給人看;已去控制字元、家目錄換成 ~、最多 400 字元)。
         public var message: String?
+        /// reason 是 agent_integration_herdr_too_old 時,至少需要的 herdr 版本(正式版,例如 0.7.5)。省略是主機說不出來,或主機較舊。
+        public var minimumHerdrVersion: String?
 
-        public init(item: String, state: AgentActivationItemState, reason: String? = nil, message: String? = nil) {
+        public init(item: String, state: AgentActivationItemState, reason: String? = nil, message: String? = nil, minimumHerdrVersion: String? = nil) {
             self.item = item
             self.state = state
             self.reason = reason
             self.message = message
+            self.minimumHerdrVersion = minimumHerdrVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -9378,6 +9381,7 @@ extension HostServiceProtocol {
             case state
             case reason
             case message
+            case minimumHerdrVersion = "minimum_herdr_version"
         }
     }
 }
@@ -12943,6 +12947,8 @@ extension HostServiceProtocol {
         public var message: String
         /// code 是 herdr_error 時，herdr 原本的錯誤碼。
         public var herdrCode: String?
+        /// code 是 herdr_capability_missing 或 agent_integration_herdr_too_old 時,至少需要的 herdr 版本(正式版,例如 0.7.5)。省略是主機說不出來,或主機較舊。
+        public var minimumHerdrVersion: String?
         /// code 是 herdr_unavailable 或 may_have_reached_herdr 是 false,且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。
         public var herdrState: HerdrReadiness?
         /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼拒絕了這個改變(herdr_code),或與 herdr 無關的錯誤。
@@ -12952,11 +12958,12 @@ extension HostServiceProtocol {
         /// code 是 protocol_version_unsupported 時，主機服務支援的協定版本。
         public var supportedProtocolVersions: [Int]?
 
-        public init(requestId: String? = nil, code: ErrorCode, message: String, herdrCode: String? = nil, herdrState: HerdrReadiness? = nil, mayHaveReachedHerdr: Bool? = nil, codeAttemptsExceeded: Bool? = nil, supportedProtocolVersions: [Int]? = nil) {
+        public init(requestId: String? = nil, code: ErrorCode, message: String, herdrCode: String? = nil, minimumHerdrVersion: String? = nil, herdrState: HerdrReadiness? = nil, mayHaveReachedHerdr: Bool? = nil, codeAttemptsExceeded: Bool? = nil, supportedProtocolVersions: [Int]? = nil) {
             self.requestId = requestId
             self.code = code
             self.message = message
             self.herdrCode = herdrCode
+            self.minimumHerdrVersion = minimumHerdrVersion
             self.herdrState = herdrState
             self.mayHaveReachedHerdr = mayHaveReachedHerdr
             self.codeAttemptsExceeded = codeAttemptsExceeded
@@ -12968,6 +12975,7 @@ extension HostServiceProtocol {
             case code
             case message
             case herdrCode = "herdr_code"
+            case minimumHerdrVersion = "minimum_herdr_version"
             case herdrState = "herdr_state"
             case mayHaveReachedHerdr = "may_have_reached_herdr"
             case codeAttemptsExceeded = "code_attempts_exceeded"

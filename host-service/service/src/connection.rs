@@ -56,7 +56,7 @@ use crate::files_transfer::{self, Transfer};
 use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
-use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription, Reach};
+use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription, Reach, minimum_version};
 use crate::herdr_prompt;
 use crate::herdr_snapshot::{HerdrPane, HerdrRect, HerdrSnapshot};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
@@ -72,7 +72,7 @@ use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
     AdeStatusResult, Agent, AgentActionOutcome, AgentBackgroundResult, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome,
     AgentStopResult, AgentStopTarget, AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult,
-    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult,
+    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult,
     FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
     FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
     FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
@@ -3651,11 +3651,14 @@ fn shell_activity_of(pane: &HerdrPane, activity: &ShellActivity) -> Option<Shell
 
 pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailure) -> ServerMessage {
     if failure.is_unknown_method(method) {
-        return error(
-            Some(request_id),
-            ErrorCode::HerdrCapabilityMissing,
-            &format!("herdr server does not support {method}"),
-        );
+        return ServerMessage::ErrorMessage(ErrorMessage {
+            minimum_herdr_version: minimum_version(method).map(str::to_owned),
+            ..error_message(
+                Some(request_id),
+                ErrorCode::HerdrCapabilityMissing,
+                &format!("herdr server does not support {method}"),
+            )
+        });
     }
     match failure {
         HerdrFailure::Unreachable(message) | HerdrFailure::Unavailable(message) => error(Some(request_id), ErrorCode::HerdrUnavailable, &message),

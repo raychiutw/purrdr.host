@@ -313,6 +313,7 @@ async fn status_from_a_herdr_without_integration_commands_says_it_is_too_old() {
     let reply = harness.send(status()).await;
 
     assert_eq!(reply["code"], "agent_integration_herdr_too_old", "{reply}");
+    assert_eq!(reply["minimum_herdr_version"], "0.7.2", "{reply}");
 }
 
 async fn installed_by_purrdr_follows_the_install_record_not_the_state() {

@@ -4538,6 +4538,9 @@ pub struct AgentActivationItem {
     /// 原因的安全摘要(英文,給人看;已去控制字元、家目錄換成 ~、最多 400 字元)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// reason 是 agent_integration_herdr_too_old 時,至少需要的 herdr 版本(正式版,例如 0.7.5)。省略是主機說不出來,或主機較舊。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_herdr_version: Option<String>,
 }
 
 /// installed:已裝好;not_installed:沒裝;installing:安裝中(主機目前不會在回覆裡留這個值,保留給之後);failed:這次安裝失敗(附 reason);locked:被使用者或組織的設定鎖住無法開啟(例如 Claude Code 的 disableAllHooks);not_applicable:這種 Agent 沒有這一項。列舉容許未知值。
@@ -6529,6 +6532,9 @@ pub struct ErrorMessage {
     /// code 是 herdr_error 時，herdr 原本的錯誤碼。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_code: Option<String>,
+    /// code 是 herdr_capability_missing 或 agent_integration_herdr_too_old 時,至少需要的 herdr 版本(正式版,例如 0.7.5)。省略是主機說不出來,或主機較舊。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_herdr_version: Option<String>,
     /// code 是 herdr_unavailable 或 may_have_reached_herdr 是 false,且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_state: Option<HerdrReadiness>,

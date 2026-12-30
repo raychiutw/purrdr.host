@@ -1,5 +1,7 @@
 use purrdr_protocol::{ErrorCode, ErrorMessage, HerdrReadiness};
 
+use crate::capability::ReleaseVersion;
+
 /// 配對、連線或請求沒有完成的原因。`Display` 是給使用者看的說明與下一步,不含連結、金鑰或權杖;不能確定的原因就說不確定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -151,7 +153,10 @@ pub enum Error {
     /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
-    HerdrTooOld,
+    HerdrTooOld {
+        /// 至少要更新到哪一版;主機說不出來時是空的。
+        needs: Option<ReleaseVersion>,
+    },
     /// 這個聊天做不到:沒有這項[能力](crate::Ability),或不在 herdr 的 Pane 裡;什麼都沒做。
     ActionUnsupported,
     /// 這個聊天所在的工具這次不接受,例如正在等別的回答;什麼都沒做。
@@ -317,7 +322,9 @@ impl Error {
     /// 同 [`Error::of_host`],但分得更細。
     pub(crate) fn reason(answer: &ErrorMessage) -> Self {
         match (answer.code, answer.herdr_code.as_deref()) {
-            (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld,
+            (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld {
+                needs: answer.minimum_herdr_version.as_deref().and_then(ReleaseVersion::of),
+            },
             (ErrorCode::DirectoryNotFound, _) => Error::FolderNotFound,
             (ErrorCode::DirectoryNotAllowed | ErrorCode::CwdNotAllowed, _) => Error::FolderNotAllowed,
             (ErrorCode::DirectoryUnreadable, _) => Error::FolderUnreadable,
@@ -505,7 +512,10 @@ impl std::fmt::Display for Error {
             Error::ProjectGone => "This project is no longer in that app on the host, so nothing was created; choose another one.",
             Error::BotGone => "This bot is no longer in that app on the host, so nothing was created; choose again.",
             Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
-            Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
+            Error::HerdrTooOld { needs: Some(version) } => {
+                return write!(formatter, "herdr on the host is too old for this; update herdr there to {version} or later, then try again.");
+            }
+            Error::HerdrTooOld { needs: None } => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::ActionUnsupported => "This cannot be done from here, so nothing was done; do it in the app on the host.",
             Error::ActionRefused => "The app on the host did not take this, so nothing was done; look there, then try again.",
             Error::SourceUnavailable => "The app this chat runs in is not available on the host right now; open it there, or connect it to Purrdr again, then try again.",
