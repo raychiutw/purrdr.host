@@ -13,7 +13,7 @@ use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::HerdrClient;
 use crate::herdr_setup::{self, FetchError, HerdrSetupOptions, Located, NESTED_VARIABLES, SetupLock, locate_runnable};
 use crate::protocol::{HerdrSetupFailure, HerdrUpdateCheckResult, HerdrUpdateFailure, HerdrUpdateMethod, HerdrUpdatePhase};
-use crate::shutdown::{ProcessTable, SystemProcesses};
+use crate::shutdown::{ProcessTable, SystemProcesses, same_process};
 use crate::update::Version;
 
 const HERDR_RELEASES_URL: &str = "https://herdr.dev/latest.json";
@@ -26,6 +26,8 @@ const SESSION_VARIABLES: [&str; 2] = ["HERDR_SESSION", "HERDR_SOCKET_PATH"];
 const WORKSPACE: &str = "herdr-update";
 /// 工作資料夾裡記著 herdr 裝在哪個資料夾的檔案。
 const INSTALLED_IN: &str = "installed-in";
+/// 工作資料夾裡記著正在更新的 herdr 是哪個程序、什麼時候啟動的檔案。
+const UPDATER: &str = "updater";
 const MISE_INSTALLS: &str = "MISE_INSTALLS_DIR";
 const BY_HAND: &str = "herdr update";
 
@@ -483,20 +485,23 @@ impl Shared {
                     generation: running["capabilities"]["endpoint_protocol_generation"].as_u64(),
                     protocol: running["protocol"].as_u64(),
                 };
-                !running.is_understood_by(latest.speaks)
+                available.is_none() || !running.is_understood_by(latest.speaks)
             });
         let (method, command) = match (program, manager) {
             (None, _) => (HerdrUpdateMethod::Unknown, None),
             (Some(_), Some(manager)) => (manager.method(), manager.command().map(str::to_owned)),
+            (Some(program), None) if must_stop => {
+                let by_administrator = if may_replace(program) { None } else { as_administrator(program) };
+                (HerdrUpdateMethod::SessionsMustStop, by_administrator.or_else(|| Some(BY_HAND.to_owned())))
+            }
             (Some(program), None) if !may_replace(program) => match as_administrator(program) {
                 Some(command) => (HerdrUpdateMethod::NeedsPermission, Some(command)),
                 None => (HerdrUpdateMethod::Unknown, None),
             },
-            (Some(_), None) if must_stop => (HerdrUpdateMethod::SessionsMustStop, Some(BY_HAND.to_owned())),
             (Some(_), None) => (HerdrUpdateMethod::ByPurrdr, None),
         };
         let command_without_home = match (program, herdr_setup::setup_home(&self.options)) {
-            (Some(program), Some(home)) if method == HerdrUpdateMethod::NeedsPermission => as_administrator_without_home(program, &home),
+            (Some(program), Some(home)) if command.is_some() && command == as_administrator(program) => as_administrator_without_home(program, &home),
             _ => command.clone(),
         };
         Check {
@@ -517,6 +522,9 @@ impl Shared {
             let running = now.running.unwrap_or_else(|| "an unknown version".to_owned());
             let detail = format!("the running herdr ({running}) does not work with the new version; it has to be restarted, which ends the agents in it");
             return Err(Failure::new(HerdrUpdateFailure::SessionsMustStop, detail).with_command(now.command));
+        }
+        if let (Err(detail), Some(_)) = (&now.latest, &now.running) {
+            return Err(Failure::new(HerdrUpdateFailure::Network, detail.clone()));
         }
         let home = herdr_setup::setup_home(&self.options).ok_or_else(|| Failure::new(HerdrUpdateFailure::Other, "cannot find the home directory"))?;
         let directory = Workspace::create(&home, program).map_err(|error| io_failure(&error))?;
@@ -573,6 +581,9 @@ impl Shared {
             command.process_group(0);
         }
         let mut child = tokio::process::Command::from(command).kill_on_drop(true).spawn().map_err(io)?;
+        if let Some(id) = child.id() {
+            std::fs::write(directory.join(UPDATER), format!("{id} {}", now_ms())).map_err(io)?;
+        }
         match tokio::time::timeout(self.options.install_timeout, child.wait()).await {
             Ok(Ok(status)) => {
                 let output = herdr_setup::tail(&log_path);
@@ -588,7 +599,7 @@ impl Shared {
     }
 }
 
-/// 更新時的工作資料夾。拿著安裝鎖的人才能建立與清掉,所以裡面的一定是已經結束的更新留下的。
+/// 更新時的工作資料夾。拿著安裝鎖的人才能建立與清掉;Windows 的 herdr 不繼承那個鎖,所以還要看它是不是還在跑。
 struct Workspace;
 
 impl Workspace {
@@ -599,6 +610,9 @@ impl Workspace {
     fn create(home: &Path, program: &Path) -> std::io::Result<PathBuf> {
         Workspace::clear(home);
         let directory = Workspace::path(home);
+        if directory.exists() {
+            return Err(std::io::Error::other("an earlier herdr update is still running"));
+        }
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -616,6 +630,9 @@ impl Workspace {
     /// 連同 herdr 下載到執行檔旁邊、還沒換上的那一份;還有人在寫的不動。
     fn clear(home: &Path) {
         let directory = Workspace::path(home);
+        if Workspace::is_in_use(&directory) {
+            return;
+        }
         if let Ok(folder) = std::fs::read_to_string(directory.join(INSTALLED_IN)) {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 if entry
@@ -630,6 +647,19 @@ impl Workspace {
         }
         let _ = std::fs::remove_dir_all(&directory);
     }
+
+    fn is_in_use(directory: &Path) -> bool {
+        let updater = std::fs::read_to_string(directory.join(UPDATER)).ok();
+        let recorded = updater.as_deref().and_then(|text| text.split_once(' '));
+        recorded
+            .and_then(|(id, started)| Some((id.parse().ok()?, started.parse().ok()?)))
+            .is_some_and(|(id, started)| SystemProcesses.is_alive(id) && same_process(started, SystemProcesses.started_at_ms(id)))
+    }
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// `.herdr-update-<pid>.tmp` 是哪個程序寫的。

@@ -34,7 +34,7 @@ impl TailscaleSignIns {
     }
 }
 
-/// 主機的 Tailscale SSH 要使用者在瀏覽器登入才讓這次 SSH 繼續。登入完成後自動繼續,不必重新呼叫;期限是 10 分鐘;同一次連線又要求登入時不延長,而且最多三次。
+/// 主機的 Tailscale SSH 要使用者在瀏覽器登入才讓這次 SSH 繼續。登入完成後自動繼續,不必重新呼叫。期限是 10 分鐘,同一次連線又要求登入時不延長,而且最多三次。
 /// 放掉它就取消那次操作,以 [`Error::TailscaleSignInRequired`] 結束,所以登入完成之前要留著。
 pub struct TailscaleSignIn {
     destination: SshDestination,

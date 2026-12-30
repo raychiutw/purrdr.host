@@ -11,7 +11,7 @@ purrdr.ios 要讓使用者在手機上像 SSH/SFTP 一樣管理主機檔案(瀏�
 
 - **範圍是「允許的根目錄」**:預設只有使用者家目錄(Windows 為使用者資料夾),預設值在讀取時計算,沒有設定檔等於預設。設定檔是主機服務資料夾的 `file-roots.json`(原子寫入)。**只能在主機上**以 `purrdr file-roots list|add|remove` 增減,**協定裡沒有任何訊息能改根目錄**(手機被盜時別人不能擴大範圍);`files.roots` 只唯讀回清單與一行可拷貝的設定指令範例。設定檔讀不懂時 fail closed(沒有任何根目錄)。
 - **排除清單沿用主機取檔的同一份**(`x-excluded-file-locations`、`host_files::is_excluded`)與主機服務資料夾:命中的項目從列表消失、不可讀寫,**對外與「不存在」同碼**(`files_not_found`),不洩漏排除項目存在。根目錄本身落在排除清單內時,設定指令拒絕。
-- **單一入口 `file_scope::FileScope`**:所有 `files.*` 處理(#298–#302)的路徑都先經它:文字正規化(折掉 `.`／`..`)→ 找最深的既有祖先並解析 symlink(Windows 含 junction、8.3 短名)→ 比對根目錄(`files_out_of_scope`)→ 排除清單(`files_not_found`)。之後的操作一律用解析後的實際路徑,不用請求的寫法。**開檔後再核對一次**(`open_file`／`verify_handle`):以 handle 的實際路徑重做比對,檢查與開檔之間被換成 symlink 也讀不到外面。Windows 路徑比對不分大小寫。不存在的尾段(mkdir、rename、新增檔案)接在解析後的祖先上再比對。刪除、改名、搬移與複製的來源不跟隨最後一段的 symlink,但一樣換成磁碟上真正的名稱再比對(`resolve_entry`),`SSH~1` 之類的短檔名才碰不到受保護的項目。
+- **單一入口 `file_scope::FileScope`**:所有 `files.*` 處理(#298–#302)的路徑都先經它:文字正規化(折掉 `.`／`..`)→ 找最深的既有祖先並解析 symlink(Windows 含 junction、8.3 短名)→ 比對根目錄(`files_out_of_scope`)→ 排除清單(`files_not_found`)。之後的操作一律用解析後的實際路徑,不用請求的寫法。**開檔後再核對一次**(`open_file`／`verify_handle`):以 handle 的實際路徑重做比對,檢查與開檔之間被換成 symlink 也讀不到外面。Windows 路徑比對不分大小寫。不存在的尾段(mkdir、rename、新增檔案)接在解析後的祖先上再比對。刪除、改名、搬移與複製的來源不跟隨最後一段的 symlink,但一樣換成磁碟上真正的名稱再比對(`resolve_entry`),`SSH~1` 之類的短檔名才碰不到受保護的項目。還不存在的名稱在 Windows 先去掉結尾的點與空白再比對,建立時系統也會去掉。
 - **版本是不透明字串,有兩種、互不比對**:
   - **下載版本**(`files.download`、`files.list` 的項目)由「檔案大小-修改時間奈秒」組成(例如 `5-1733650000123456789`);下載每塊帶它,中途被改回 `files_version_mismatch`。便宜(只看 metadata),但只擋「下載中途被改」。
   - **文字檔版本**(`files.text.read`／`write`)是**文字內容的 SHA-256**(十六進位);寫入帶它做 compare-and-swap,內容沒變就算同版本(只改修改時間不會誤判衝突),內容變了就回 `files_version_mismatch` 與目前版本。

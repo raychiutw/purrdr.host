@@ -325,6 +325,26 @@ async fn an_update_that_hangs_times_out() {
     assert_eq!(reply["failure"], "timeout", "{reply}");
 }
 
+/// 說不出新版接不接得上時也不更新。
+#[tokio::test]
+async fn an_update_whose_outcome_for_the_running_herdr_is_unknown_is_not_begun() {
+    for (installed, releases, method, failure) in [
+        ("0.9.4", FakeReleases::default(), "by_purrdr", "network"),
+        ("0.9.5-preview.2026-12-20-abc", RELEASED, "sessions_must_stop", "sessions_must_stop"),
+    ] {
+        let host = Host::new();
+        write_executable(&host.herdr_path(), &herdr(installed, REPLACES_ITSELF));
+        let service = start(&host, releases).await;
+        let _running = running(&host, |_| {}).await;
+        let (mut client, _) = connect(&service).await;
+        assert_eq!(check(&mut client).await["method"], method);
+        update(&mut client).await;
+        let refused = finished(&mut client).await;
+        assert_eq!((&refused["phase"], &refused["failure"]), (&json!("failed"), &json!(failure)), "{refused}");
+        assert_eq!(ran(&host), "");
+    }
+}
+
 /// 還有程序在寫的不是我們留下的。
 #[tokio::test]
 async fn what_an_interrupted_update_left_behind_is_removed() {
@@ -337,7 +357,7 @@ async fn what_an_interrupted_update_left_behind_is_removed() {
         names.filter(|name| name.starts_with(".herdr-update-")).collect()
     };
     let hangs = "echo half > \"$(dirname \"$0\")/.herdr-update-$$.tmp\"\nsleep 600";
-    let reply = failed(&host, hangs, |options| options.install_timeout = Duration::from_secs(1)).await;
+    let reply = failed(&host, hangs, |options| options.install_timeout = Duration::from_secs(4)).await;
     assert_eq!(reply["failure"], "timeout", "{reply}");
     assert!(ran(&host).contains("update"));
     assert_eq!(downloads(), [""; 0]);
@@ -355,6 +375,12 @@ async fn what_an_interrupted_update_left_behind_is_removed() {
     drop(start(&host, RELEASED).await);
     assert_eq!(downloads().len(), 2, "更新還在跑時不動");
     drop(busy);
+
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis();
+    std::fs::write(workspace.join("updater"), format!("{} {now}", std::process::id())).unwrap();
+    drop(start(&host, RELEASED).await);
+    assert_eq!(downloads().len(), 2, "herdr 還在更新時不動");
+    std::fs::write(workspace.join("updater"), format!("{} {now}", gone.id())).unwrap();
 
     let _service = start(&host, RELEASED).await;
     assert_eq!(downloads(), [ours]);

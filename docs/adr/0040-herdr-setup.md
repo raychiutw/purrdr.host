@@ -81,13 +81,14 @@
   - 不用 `--handoff`:它把正在執行的 Pane 交給新的伺服器,失敗時可能弄丟,由使用者自己決定。
   - 新舊接不接得上看兩項,`ping` 與清單都相同才由主機服務更新,缺一項也當成接不上:`capabilities.endpoint_protocol_generation` 對清單的 `endpoint_generation`
     (herdr 自己也比這一項,不同就不換),以及兩邊的 `protocol`(herdr 不比,照樣換掉執行檔,之後 `herdr terminal session` 拒絕連到舊的伺服器,所有 Pane 終端機都打不開)。
-    Windows 也一樣比。接不上時回 `sessions_must_stop`,`herdr.update` 執行前再比一次。只看得到主機服務用的那一個 herdr;其他 session 只有 herdr 自己比的那一項會擋下。
+    Windows 也一樣比。說不出裝的是哪一版(例如 preview)時不知道它會裝哪一版,也當成接不上。接不上時回 `sessions_must_stop`,`herdr.update` 執行前再比一次;
+    那時查不到清單而 herdr 正在執行,就以 `network` 失敗、不更新。裝的是穩定版卻改設成 preview 頻道的,主機看不出來,仍照穩定版的清單判斷。只看得到主機服務用的那一個 herdr;其他 session 只有 herdr 自己比的那一項會擋下。
   - 下載的完整性由 herdr 自己驗證:清單有雜湊就比對;沒有附時 macOS 與 Linux 照裝,Windows 拒絕。主機服務不另外驗證。
   - 寫不進安裝位置就先說 `needs_permission` 並給以管理員身分更新的指令,主機服務不提權;Windows 由 herdr 執行時才知道。
   - 還沒執行就做不到的(沒有安裝、套件管理工具、寫不進去、鎖被占用)只回給那次要求,不改 `herdr.update.status`,也不算進 10 秒間隔。
   - 裝在 `Cellar`、mise 的安裝資料夾或 `/nix/store` 的是套件管理工具的,只給指令;每版一個資料夾但認不出是哪一種時是 `unknown`。Homebrew 比官方慢,所以最新版看 Homebrew 的清單。
   - 工作資料夾是 `~/.purrdr/herdr-update/`,拿著鎖才能用。逾時、下次更新與主機服務啟動時,清掉它和 herdr 下載到執行檔旁邊、寫的程序已經不在的 `.herdr-update-<pid>.tmp`;
-    Windows 的 herdr 下載到暫存資料夾,所以把 `TEMP` 指到工作資料夾。
+    Windows 的 herdr 下載到暫存資料夾,所以把 `TEMP` 指到工作資料夾;它不繼承鎖,所以工作資料夾記著它的程序,還在跑時不清。
   - 唯讀裝置拿到的指令,家目錄寫成 `~`。
   - 最新版本只從固定網址讀(`herdr.dev/latest.json`、`formulae.brew.sh`),每次都查、不快取;查不到就說查不到。
   - 和安裝共用鎖與 10 秒間隔;期限也相同。Windows 沒有實機驗證;macOS 與 Linux 沒有對真的 herdr 執行過更新。

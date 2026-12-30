@@ -208,6 +208,16 @@ async fn a_protected_item_in_another_spelling_is_neither_deleted_nor_renamed() {
         assert_eq!(reply["code"], "files_not_found", "{reply}");
         assert!(path.exists() && !fixture.home.join("plain").exists());
     }
+    for name in [".aws.", ".env.local.", ".netrc "] {
+        let path = text(&fixture.home.join(name));
+        let made = client.request(json!({"type": "files.mkdir", "request_id": "m1", "path": path})).await;
+        assert_eq!(made["code"], "files_not_found", "{made}");
+        write(&fixture.home.join("notes.txt"), "n");
+        let renamed = client
+            .request(json!({"type": "files.rename", "request_id": "r2", "path": text(&fixture.home.join("notes.txt")), "new_name": name}))
+            .await;
+        assert_eq!(renamed["code"], "files_not_found", "{renamed}");
+    }
     let root = client
         .request(json!({"type": "files.delete", "request_id": "d2", "paths": [format!("{}.", text(&fixture.home))]}))
         .await;
