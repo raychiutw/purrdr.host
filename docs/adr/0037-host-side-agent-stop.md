@@ -85,7 +85,7 @@ Codex 與 Antigravity 只停一個(2026-12-30,Codex 0.173.0、Antigravity 1.6.5,
 - 執行中的 workflow 也在 `/tasks`,`enter` 打開詳細頁後 `x` 只停它:另一個 workflow、背景指令與主回合照常,紀錄多一筆同一個 `task-id` 的 `<status>killed</status>`。清單上只有名稱,所以同名的有兩個在跑時不提供。
 - 詳細頁和子 Agent 的不同:停了之後留在原頁,說明那一行最後寫 `stopped`(自己做完是 `done`),Esc 先回清單、再按一次才關掉;背景工作只有它一個時 `/tasks` 直接打開它。
 - 傳統版面在主回合閒著時,清單下面沒有輸入框,上緣是 `─`。
-- 主 Agent 自己以 TaskStop 停掉背景工作時沒有結束通知,只有那次呼叫的結果(`Successfully stopped task: …`,帶 `task_id`)。
+- 主 Agent 自己以 TaskStop 停掉背景指令或 workflow 時沒有結束通知(停掉子 Agent 時有),只有那次呼叫的結果(`Successfully stopped task: …`,帶 `task_id`)。
 - 執行中的紀錄只有 `journal.jsonl` 與執行時存下的腳本,結束才寫 `workflows/<run id>.json`。宣告了哪些階段只看得到腳本的 `meta`,所以階段總數從那裡讀,只接受單純的值。
 - Codex 與 Antigravity 沒有 workflow。
 

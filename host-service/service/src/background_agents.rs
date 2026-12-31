@@ -16,7 +16,7 @@ use crate::transcript_reads::{is_safe_delegation_id, subagents_folder};
 /// 子 Agent 這一輪做完、自己開的背景工作還在跑時,通知裡的字樣(2.1.358);狀態寫的是 `completed`。
 const STILL_WAITING: &str = "stopped with background work of its own still running";
 
-/// Agent 以 TaskStop 停掉背景工作的結果(2.1.358);這時沒有結束通知。
+/// Agent 以 TaskStop 停掉背景工作的結果(2.1.358);停的是背景指令或 workflow 時沒有結束通知。
 const STOPPED_BY_AGENT: &str = "Successfully stopped task: ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -55,7 +55,7 @@ fn those_that_ended_are_not_listed_until_they_are_called_back() {
     assert_eq!(session.running(), [("a1".to_owned(), true), ("a3".to_owned(), true)]);
 }
 
-/// 2.1.358 的 TaskStop 沒有結束通知,只有它自己的結果。
+/// 2.1.358 的 TaskStop 先寫下自己的結果,之後才有結束通知(停背景指令與 workflow 時沒有通知)。
 #[test]
 fn one_that_the_agent_stopped_itself_is_not_listed() {
     let mut session = Session::new();
