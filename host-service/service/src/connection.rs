@@ -2794,12 +2794,19 @@ impl ClientConnection {
             Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
         };
         self.audit_file_access(device, "file.stat", &request.path, status_name(located.status()), located.size());
+        let can_download = match located.status() {
+            FileStatus::File | FileStatus::TooLarge => {
+                let (location, path) = (FilesLocation::of(&self.files), request.path);
+                Some(blocking(move || crate::files_download::can_download(&location.load(), &path)).await)
+            }
+            _ => None,
+        };
         ServerMessage::FileStatResult(FileStatResult {
             request_id: request.request_id,
             status: located.status(),
             version: located.version().map(str::to_owned),
             size: located.size().map(|size| size as i64),
-            can_download: None,
+            can_download,
         })
     }
 

@@ -316,6 +316,7 @@ enum WirePart {
         stdout: String,
         stderr: String,
         is_truncated: bool,
+        exit_code: Option<i64>,
     },
     AgentFile {
         origin: String,
@@ -449,17 +450,25 @@ fn part(value: Value) -> Part {
         },
         WirePart::HandBack { from, report } => Part::HandBack { from, report },
         WirePart::ShellInput { command } => Part::Command(command),
-        WirePart::ShellOutput { stdout, stderr, is_truncated } => Part::CommandOutput {
+        WirePart::ShellOutput {
+            stdout,
+            stderr,
+            is_truncated,
+            exit_code,
+        } => Part::CommandOutput {
             stdout,
             stderr,
             truncated: is_truncated,
-            exit_code: None,
+            exit_code,
         },
         WirePart::AgentFile { origin, path } => match origin.as_str() {
             "created" => file(FileAction::Created, path),
             "overwritten" => file(FileAction::Overwritten, path),
             "edited" => file(FileAction::Edited, path),
-            "readImage" | "toolImage" | "generatedImage" => file(FileAction::Image, path),
+            "readImage" => image(Some(ImageSource::Read), path),
+            "toolImage" => image(Some(ImageSource::Captured), path),
+            "generatedImage" => image(Some(ImageSource::Generated), path),
+            later if later.ends_with("Image") => image(None, path),
             _ => Part::Unsupported,
         },
         WirePart::AgentMessages { direction, items } => {
@@ -482,6 +491,14 @@ fn part(value: Value) -> Part {
 
 fn file(action: FileAction, path: String) -> Part {
     Part::File { action, path, image: None }
+}
+
+fn image(image: Option<ImageSource>, path: String) -> Part {
+    Part::File {
+        action: FileAction::Image,
+        path,
+        image,
+    }
 }
 
 #[cfg(test)]
