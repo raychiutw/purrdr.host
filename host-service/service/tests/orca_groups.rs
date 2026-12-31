@@ -275,3 +275,42 @@ async fn other_chats_work_when_orca_does_not_say_which_groups_there_are() {
     assert_eq!(listening.sessions().await[0].capabilities, [Read, Stop, Answer]);
     assert_eq!(listening.act_on(SESSION_IN_GROUP, Action::Stop, "key").await, refused("no turn is running"));
 }
+
+#[tokio::test]
+async fn a_group_says_how_many_bots_it_has_now() {
+    let orca = orca_with_a_group().await;
+    orca.change_group(|group| {
+        group["remoteMembers"] = json!([{ "environmentId": "env-1", "botId": "bot-Iris", "name": "Iris", "computer": "studio" }]);
+        group["threads"] = json!([{ "id": "thread-1", "members": [{ "botId": "bot-Rose", "sessionId": "bot-group-thread" }] }]);
+    });
+    orca.open_chat("chat-thread", "bot-group-thread");
+    orca.open_chat("chat-plain", "session-plain");
+    let (_service, mut client) = app(&orca).await;
+
+    agent_until(&mut client, |agent| agent["group_member_count"] == 3).await;
+    pane_until(&mut client, "orca:chat-thread", |agent| agent["group_member_count"] == 3).await;
+    pane_until(&mut client, "orca:chat-plain", |agent| {
+        agent["conversation"].is_string() && agent.get("group_member_count").is_none()
+    })
+    .await;
+
+    orca.change_group(|group| {
+        group["remoteMembers"] = json!([]);
+        group["members"].as_array_mut().unwrap().remove(0);
+    });
+    orca.open_chat("chat-later", "session-later");
+    agent_until(&mut client, |agent| agent["group_member_count"] == 1).await;
+}
+
+#[tokio::test]
+async fn a_group_whose_members_cannot_be_counted_says_nothing() {
+    let orca = orca_with_a_group().await;
+    orca.change_group(|group| {
+        group["threads"] = json!([{ "id": "thread-1", "members": group["members"].take() }]);
+    });
+    let (_service, mut client) = app(&orca).await;
+
+    let agent = agent_until(&mut client, |agent| agent["group_name"] == "種子小組").await;
+
+    assert_eq!(agent.get("group_member_count"), None, "{agent}");
+}
