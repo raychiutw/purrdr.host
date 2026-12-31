@@ -95,8 +95,8 @@ impl Workflow {
             summary: run.summary,
             is_running: run.is_running,
             can_stop,
-            current_phase: None,
-            phase_count: None,
+            current_phase: count(run.current_phase),
+            phase_count: count(run.phase_count),
             phases: phases.collect(),
             logs: run.logs,
             duration: duration(run.duration_ms),
@@ -153,6 +153,7 @@ impl Follow for Reader {
         let mut path = locate_path(host, &self.conversation).await?;
         let mut is_just_located = true;
         let mut known = None;
+        let mut shown: Option<Workflow> = None;
         loop {
             let ask = |request_id| {
                 ClientMessage::TranscriptWorkflowRun(TranscriptWorkflowRun {
@@ -174,10 +175,22 @@ impl Follow for Reader {
             };
             is_just_located = false;
             known = Some(read.checksum);
+            let can_stop = read.can_stop == Some(true);
             match (read.run, read.content) {
-                (Some(run), _) => outlet.publish(WorkflowProgress::Known(Workflow::of(run, false))).await,
-                (None, Some(raw)) => outlet.publish(WorkflowProgress::Raw(raw)).await,
-                (None, None) => {}
+                (Some(run), _) => {
+                    let workflow = shown.insert(Workflow::of(run, can_stop));
+                    outlet.publish(WorkflowProgress::Known(workflow.clone())).await;
+                }
+                (None, Some(raw)) => {
+                    shown = None;
+                    outlet.publish(WorkflowProgress::Raw(raw)).await;
+                }
+                (None, None) => {
+                    if let Some(workflow) = shown.as_mut().filter(|workflow| workflow.can_stop != can_stop) {
+                        workflow.can_stop = can_stop;
+                        outlet.publish(WorkflowProgress::Known(workflow.clone())).await;
+                    }
+                }
             }
             sleep(POLL).await;
         }

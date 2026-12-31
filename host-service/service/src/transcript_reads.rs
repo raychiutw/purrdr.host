@@ -240,6 +240,19 @@ pub fn workflow(transcript: &Path, run_id: &str, known_checksum: Option<&str>) -
     Ok(WorkflowProgress { kind, checksum, content })
 }
 
+/// 執行 workflow 時存下的腳本。不是正好一份、讀不到或太大時沒有。
+pub fn workflow_script(transcript: &Path, run_id: &str) -> Option<String> {
+    const MAXIMUM_BYTES: u64 = 1024 * 1024;
+    let scripts = std::fs::read_dir(session_folder(transcript).join("workflows").join("scripts")).ok()?;
+    let ending = format!("-{run_id}.js");
+    let mut found = scripts
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(&ending));
+    let script = found.next().filter(|_| found.next().is_none())?;
+    let is_readable = script.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAXIMUM_BYTES);
+    is_readable.then(|| std::fs::read_to_string(script.path()).ok()).flatten()
+}
+
 /// 父對話紀錄中指名委派的行：剝除圖片後內容的 checksum,與紀錄(checksum 與已知的相同時沒有)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegationLines {

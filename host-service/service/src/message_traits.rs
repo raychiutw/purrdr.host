@@ -129,7 +129,8 @@ impl<'a> MessageTraits<'a> {
             M::PaneSendText(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
             M::AgentControlsSwitch(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), RunsToTheEnd)),
             M::AgentStop(request) => {
-                let retry = if request.target == AgentStopTarget::Agent { RunsToTheEnd } else { Runs };
+                let is_one = matches!(request.target, AgentStopTarget::Agent | AgentStopTarget::Workflow);
+                let retry = if is_one { RunsToTheEnd } else { Runs };
                 (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), retry))
             }
             M::AgentPrompt(request) => {

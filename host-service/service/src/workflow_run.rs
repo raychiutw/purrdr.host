@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use crate::protocol::{TranscriptWorkflowKind, WorkflowAgent, WorkflowAgentState, WorkflowPhase, WorkflowRun};
+use crate::workflow_script::declared_phases;
 
 /// journal 裡認得的行種類;一行都沒有就是認不得。
 const JOURNAL_TYPES: [&str; 3] = ["launched", "started", "result"];
@@ -19,8 +20,16 @@ pub fn parse(source: TranscriptWorkflowKind, content: &str) -> Option<WorkflowRu
     }
 }
 
-pub fn with_phase_position(run: WorkflowRun, script: Option<&str>) -> WorkflowRun {
-    let _ = script;
+/// 補上是第幾個階段與總數。總數看腳本宣告的;執行中是已經開始的階段裡宣告順序最後的那一個,有沒宣告過的就不知道。
+pub fn with_phase_position(mut run: WorkflowRun, script: Option<&str>) -> WorkflowRun {
+    let Some(declared) = script.and_then(declared_phases) else {
+        return run;
+    };
+    let position = |phase: &WorkflowPhase| declared.iter().position(|title| *title == phase.title);
+    let started: Option<Vec<usize>> = run.phases.iter().map(position).collect();
+    let current = started.filter(|_| run.is_running).and_then(|started| started.into_iter().max());
+    run.current_phase = current.and_then(|current| i64::try_from(current + 1).ok());
+    run.phase_count = i64::try_from(declared.len()).ok();
     run
 }
 

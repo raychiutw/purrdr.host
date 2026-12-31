@@ -2551,7 +2551,7 @@ pub struct ConversationRunningOutput {
     pub known_version: Option<String>,
 }
 
-/// 一個工具呼叫目前的輸出。state 是 unsupported 時沒有其他欄位;是 finished 而沒有 version 時,結果在對話紀錄的 toolResult。文字已遮蔽機密、去掉 ANSI 跳脫序列、換行一律是 LF;只從一行的開頭開始,最多約 64 KiB,更早的不送(is_partial)。
+/// 一個工具呼叫目前的輸出。state 是 unsupported 時沒有其他欄位;是 finished 而沒有 version 時,結果在對話紀錄的 toolResult。version 等於 known_version 時只有 state 與 version。文字已遮蔽機密、去掉 ANSI 跳脫序列、換行一律是 LF;只從一行的開頭開始,最多約 64 KiB,更早的不送(is_partial)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationRunningOutputResult {
     pub request_id: String,

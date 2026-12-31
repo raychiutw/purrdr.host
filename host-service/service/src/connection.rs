@@ -170,6 +170,8 @@ const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 const FEATURE_AGENT_CONTROLS_SWITCH_WORKING: &str = "agent_controls_switch_working";
 const FEATURE_AGENT_STOP: &str = "agent_stop";
 const FEATURE_AGENT_STOP_ONE: &str = "agent_stop_one";
+const FEATURE_WORKFLOW_STOP: &str = "workflow_stop";
+const FEATURE_RUNNING_TOOL_OUTPUT: &str = "running_tool_output";
 const FEATURE_ADE_STATUS: &str = "ade_status";
 const FEATURE_ADE_CREATES: &str = "ade_creates";
 const FEATURE_GIT_RENAMES: &str = "git_renames";
@@ -3419,6 +3421,8 @@ impl SharedHandlers {
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
             FEATURE_AGENT_STOP_ONE.to_owned(),
+            FEATURE_WORKFLOW_STOP.to_owned(),
+            FEATURE_RUNNING_TOOL_OUTPUT.to_owned(),
             FEATURE_ADE_STATUS.to_owned(),
             FEATURE_ADE_CREATES.to_owned(),
             FEATURE_GIT_RENAMES.to_owned(),

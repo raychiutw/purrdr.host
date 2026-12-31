@@ -1,4 +1,4 @@
-//! 在 Claude Code 自己的背景工作清單(`/tasks`)裡只停一個子 Agent(實測見 ADR-0037)。
+//! 在 Claude Code 自己的背景工作清單(`/tasks`)裡只停一個子 Agent 或 workflow(實測見 ADR-0037)。
 //!
 //! 清單會自己變:停了或結束一個,游標就落在下一個。所以不在清單上停,先打開那一個的詳細頁——它固定在同一個子 Agent 上,
 //! 結束了也不會換成別的——確認標題與種類都對才按 `x`。不管結果如何都關掉清單,回到原本的畫面。
@@ -51,8 +51,21 @@ struct Row {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Panel {
-    List { rows: Vec<Row>, has_more: bool },
-    Detail { title: String, about: String, can_stop: bool },
+    List {
+        rows: Vec<Row>,
+        has_more: bool,
+    },
+    Detail {
+        title: String,
+        about: String,
+        can_stop: bool,
+    },
+    Workflow {
+        title: String,
+        state: String,
+        can_stop: bool,
+        goes_back: bool,
+    },
 }
 
 fn words(text: &str) -> String {
@@ -68,7 +81,7 @@ pub(crate) fn is_shown_as(shown: &str, name: &str) -> bool {
     }
 }
 
-/// 最下面的面板那一段。全螢幕版面以 `▔` 開始、佔到畫面底,沒有輸入框;傳統版面以 `─` 開始,下面仍有輸入框。
+/// 最下面的面板那一段。全螢幕版面以 `▔` 開始、佔到畫面底,沒有輸入框;傳統版面以 `─` 開始,下面仍有輸入框,主回合閒著時沒有。
 struct Section {
     lines: Vec<String>,
     /// 看得到上緣;比畫面高時看不到。
@@ -82,11 +95,12 @@ impl Section {
         let indented = indented_lines(screen);
         let composer = claude_composer::rows(&indented);
         let above = &indented[..composer.map_or(indented.len(), |(top, _)| top)];
-        let is_top = |line: &String| match composer {
-            Some(_) => is_rule(line),
-            None => line.chars().count() >= 10 && line.chars().all(|character| character == '▔'),
+        let is_overline = |line: &String| line.chars().count() >= 10 && line.chars().all(|character| character == '▔');
+        let last_rule = || above.iter().rposition(|line| is_rule(line));
+        let top = match composer {
+            Some(_) => last_rule(),
+            None => above.iter().rposition(is_overline).or_else(last_rule),
         };
-        let top = above.iter().rposition(is_top);
         Section {
             lines: clean_lines(screen)[top.map_or(0, |top| top + 1)..above.len()].to_vec(),
             has_top: top.is_some(),
@@ -102,7 +116,7 @@ impl Section {
             .rev()
             .map(String::as_str)
             .skip_while(|line| line.is_empty())
-            .take_while(|line| !line.is_empty())
+            .take_while(|line| !line.is_empty() && !line.starts_with(['│', '╰']))
             .collect();
         let joined = last.into_iter().rev().collect::<Vec<_>>().join(" ").to_lowercase();
         joined.split('·').map(|hint| hint.trim().to_owned()).collect()
@@ -113,7 +127,17 @@ impl Section {
 fn is_open(screen: &str) -> bool {
     let section = Section::of(screen);
     let interrupts = section.footer.iter().any(|line| line.contains("esc to interrupt"));
-    !interrupts && section.hints().iter().any(|hint| hint == "esc to close")
+    let hints = section.hints();
+    !interrupts && (hints.iter().any(|hint| hint == "esc to close") || goes_back(&hints))
+}
+
+fn is_workflow(hints: &[String]) -> bool {
+    hints.iter().any(|hint| hint == "x to stop workflow" || hint == "s to save")
+}
+
+/// workflow 的詳細頁,Esc 先回清單。
+fn goes_back(hints: &[String]) -> bool {
+    is_workflow(hints) && hints.iter().any(|hint| hint == "esc to go back")
 }
 
 /// 有面板開著,打的字會被它收走。
@@ -136,6 +160,15 @@ fn panel(screen: &str) -> Option<Panel> {
             title: title.clone(),
             about: shown.next()?.clone(),
             can_stop: hints.iter().any(|hint| hint == "x to stop"),
+        });
+    }
+    if is_workflow(&hints) {
+        let about = shown.next()?;
+        return Some(Panel::Workflow {
+            title: title.clone(),
+            state: about.rsplit(" · ").next().unwrap_or_default().to_owned(),
+            can_stop: hints.iter().any(|hint| hint == "x to stop workflow"),
+            goes_back: goes_back(&hints),
         });
     }
     if title != "Background" {
@@ -211,7 +244,7 @@ async fn find_and_stop(pane: &mut impl Pane, target: &Target) -> AgentStopOutcom
     let mut has_looked = false;
     for _ in 0..MAXIMUM_STEPS {
         let next = match &shown {
-            Panel::Detail { title, about, can_stop } if target.is_titled(title) => {
+            Panel::Detail { title, about, can_stop } if target.kind.is_some() && target.is_titled(title) => {
                 return match about.split(" · ").position(|part| Some(part) == target.kind.as_deref()) {
                     Some(0) if *can_stop => press_stop(pane, target).await,
                     Some(1..) if !can_stop => AgentStopOutcome::Gone,
@@ -223,6 +256,15 @@ async fn find_and_stop(pane: &mut impl Pane, target: &Target) -> AgentStopOutcom
                 has_looked = true;
                 press(pane, &["left"], |next| matches!(next, Panel::List { .. })).await
             }
+            Panel::Workflow { title, can_stop, .. } if target.kind.is_none() && target.is_titled(title) => {
+                return if *can_stop { press_stop(pane, target).await } else { AgentStopOutcome::Gone };
+            }
+            Panel::Workflow { title, .. } if target.kind.is_none() && is_shown_as(title, &target.name) => return AgentStopOutcome::Unreadable,
+            Panel::Workflow { goes_back: false, .. } => return AgentStopOutcome::Gone,
+            Panel::Workflow { .. } => {
+                has_looked = true;
+                press(pane, &["esc"], |next| matches!(next, Panel::List { .. })).await
+            }
             Panel::List { rows, has_more } => {
                 let Some(cursor) = rows.iter().position(|row| row.has_cursor) else {
                     return AgentStopOutcome::Unreadable;
@@ -233,7 +275,7 @@ async fn find_and_stop(pane: &mut impl Pane, target: &Target) -> AgentStopOutcom
                 let start = if has_looked { cursor + 1 } else { cursor };
                 let found = rows.iter().skip(start).position(|row| target.is_named(row)).map(|offset| start + offset);
                 match found {
-                    Some(found) if found == cursor => press(pane, &["enter"], |next| matches!(next, Panel::Detail { .. })).await,
+                    Some(found) if found == cursor => press(pane, &["enter"], |next| !matches!(next, Panel::List { .. })).await,
                     Some(found) => {
                         has_looked = false;
                         let on_target =
@@ -264,7 +306,7 @@ async fn press(pane: &mut impl Pane, keys: &[&str], arrived: impl Fn(&Panel) -> 
     wait_for(pane, |screen| panel(screen).filter(&arrived)).await
 }
 
-/// 詳細頁確認過是它。離開詳細頁就是停了;留在詳細頁而且不能停了,是剛好自己結束。
+/// 詳細頁確認過是它。離開詳細頁就是停了;子 Agent 留在詳細頁而且不能停了,是剛好自己結束。workflow 停了也留在詳細頁,看它寫的狀態。
 async fn press_stop(pane: &mut impl Pane, target: &Target) -> AgentStopOutcome {
     if !pane.send_keys(&["x"]).await {
         return AgentStopOutcome::NotStopped;
@@ -272,6 +314,12 @@ async fn press_stop(pane: &mut impl Pane, target: &Target) -> AgentStopOutcome {
     let ended = |screen: &str| match panel(screen) {
         Some(Panel::Detail { can_stop: true, .. }) => None,
         Some(Panel::Detail { .. }) => Some(AgentStopOutcome::Gone),
+        Some(Panel::Workflow { can_stop: false, state, .. }) => match state.as_str() {
+            "stopped" => Some(AgentStopOutcome::Stopped),
+            "done" => Some(AgentStopOutcome::Gone),
+            _ => None,
+        },
+        Some(Panel::Workflow { .. }) => None,
         Some(Panel::List { rows, has_more }) => (!has_more && !rows.iter().any(|row| target.is_named(row))).then_some(AgentStopOutcome::Stopped),
         None => (!is_open(screen) && is_empty_composer(screen)).then_some(AgentStopOutcome::Stopped),
     };
@@ -282,24 +330,36 @@ fn is_empty_composer(screen: &str) -> bool {
     claude_composer::content(screen).is_some_and(|content| content.is_empty())
 }
 
-/// 關掉清單。主回合在跑時多按一次 Esc 會中斷它,所以只在認得出清單還開著時按,而且等夠久才按第二次。
+/// 關掉清單;在 workflow 的詳細頁時先回清單。主回合在跑時多按一次 Esc 會中斷它,所以只在認得出還開著時按,而且等夠久才對同一個畫面再按一次。
 async fn close(pane: &mut impl Pane) {
-    for _ in 0..2 {
-        let is_still_open = wait_for(pane, |screen| {
+    let mut chances = 2;
+    let mut may_go_back = true;
+    while chances > 0 {
+        let open = wait_for(pane, |screen| {
             if is_open(screen) {
-                Some(true)
+                Some(Some(goes_back(&Section::of(screen).hints())))
             } else {
-                is_empty_composer(screen).then_some(false)
+                is_empty_composer(screen).then_some(None)
             }
         })
         .await;
-        if is_still_open != Some(true) || !pane.send_keys(&["esc"]).await {
+        let Some(Some(is_detail)) = open else { return };
+        if !pane.send_keys(&["esc"]).await {
             return;
+        }
+        if is_detail && may_go_back {
+            may_go_back = false;
+        } else {
+            chances -= 1;
         }
         for _ in 0..WAIT_ATTEMPTS {
             pane.pause().await;
-            if pane.screen().await.is_some_and(|screen| !is_open(&screen)) {
+            let Some(screen) = pane.screen().await else { continue };
+            if !is_open(&screen) {
                 return;
+            }
+            if is_detail && !goes_back(&Section::of(&screen).hints()) {
+                break;
             }
         }
     }

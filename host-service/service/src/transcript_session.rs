@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::task::JoinHandle;
 
@@ -15,15 +15,17 @@ use crate::conversation::{self, SubagentRead};
 use crate::follow::{self, Check};
 use crate::herdr_source;
 use crate::http::blocking;
+use crate::open_work::WorkflowStanding;
 use crate::protocol::{
     ConversationAway, ConversationAwayResult, ConversationClose, ConversationCloseResult, ConversationOlder, ConversationOlderResult, ConversationOpen,
     ConversationOpenResult, ConversationPreviews, ConversationPreviewsResult, ConversationRunningOutput, ConversationRunningOutputResult, ConversationSubagent,
-    ConversationSubagentResult, ConversationToolOutput, ConversationToolOutputResult, ErrorCode, RunningOutputState, ServerMessage, TranscriptContext,
-    TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult, TranscriptLocateResult, TranscriptPreview,
-    TranscriptPreviewEntry, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult,
-    TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowResult,
+    ConversationSubagentResult, ConversationToolOutput, ConversationToolOutputResult, ErrorCode, ServerMessage, TranscriptContext, TranscriptDelegation,
+    TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult, TranscriptLocateResult, TranscriptPreview, TranscriptPreviewEntry,
+    TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult, TranscriptUnfollow,
+    TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowKind, TranscriptWorkflowResult,
     TranscriptWorkflowRun, TranscriptWorkflowRunResult,
 };
+use crate::running_output::{self, OpenWorks};
 use crate::source_conversations::{OpenConversation, SourceConversations, SourceStream};
 use crate::subscription_queue::SubscriptionQueues;
 use crate::tool_output::{self, Failure};
@@ -101,6 +103,8 @@ pub(crate) struct TranscriptSession {
     /// 每條追蹤串流各自的待送佇列。
     subscription_queues: SubscriptionQueues,
     other_sources: SourceConversations,
+    /// 讀過的 Claude Code 對話紀錄裡還沒做完的事。
+    works: Arc<Mutex<OpenWorks>>,
 }
 
 impl Drop for TranscriptSession {
@@ -125,6 +129,7 @@ impl TranscriptSession {
             streams: HashMap::new(),
             other_sources: SourceConversations::new(sessions, subscription_queues.clone()),
             subscription_queues,
+            works: Arc::default(),
         }
     }
 
@@ -351,14 +356,19 @@ impl TranscriptSession {
 
     /// 讀 workflow 進度並解析;認不得的內容不猜,回原文。
     pub async fn workflow_run(&self, request: TranscriptWorkflowRun) -> ServerMessage {
+        let (path, run_id) = (request.path.clone(), request.run_id.clone());
         match self
             .workflow_progress(&request.request_id, request.path, request.run_id, request.known_checksum)
             .await
         {
             Ok(progress) => {
+                let can_stop = self.can_stop_workflow(&path, &run_id, progress.kind).await.then_some(true);
                 let parsed = progress.content.as_deref().map(|content| workflow_run::parse(progress.kind, content));
                 let (run, content) = match (parsed, progress.content) {
-                    (Some(Some(run)), _) => (Some(run), None),
+                    (Some(Some(run)), _) => {
+                        let script = blocking(move || transcript_reads::workflow_script(Path::new(&path), &run_id)).await;
+                        (Some(workflow_run::with_phase_position(run, script.as_deref())), None)
+                    }
                     (Some(None), raw) => (None, raw),
                     (None, _) => (None, None),
                 };
@@ -368,11 +378,26 @@ impl TranscriptSession {
                     checksum: progress.checksum,
                     run,
                     content,
-                    can_stop: None,
+                    can_stop,
                 })
             }
             Err(reply) => *reply,
         }
+    }
+
+    /// 結束之後才有 run 檔,所以只問還在寫 journal 的。
+    async fn can_stop_workflow(&self, path: &str, run_id: &str, kind: TranscriptWorkflowKind) -> bool {
+        let is_claude = self.located.get(path) == Some(&Some(AgentKind::Claude));
+        if !is_claude || kind != TranscriptWorkflowKind::Journal {
+            return false;
+        }
+        let (works, transcript, run_id) = (Arc::clone(&self.works), PathBuf::from(path), run_id.to_owned());
+        blocking(move || {
+            let mut works = works.lock().unwrap_or_else(PoisonError::into_inner);
+            let standing = running_output::caught_up(&mut works, &transcript).map(|work| work.workflow(&run_id));
+            matches!(standing, Ok(WorkflowStanding::Running { .. }))
+        })
+        .await
     }
 
     async fn workflow_progress(
@@ -794,18 +819,34 @@ impl TranscriptSession {
             Err(Failure::Invalid(message)) => invalid(request.request_id, message),
         }
     }
-}
 
-impl TranscriptSession {
+    /// 工具執行中的輸出;路徑必須是這條連線可讀的。
     pub async fn conversation_running_output(&self, request: ConversationRunningOutput) -> ServerMessage {
+        let agent = match self.conversation_target(&request.request_id, &request.path) {
+            Ok(agent) => agent,
+            Err(message) => return *message,
+        };
+        let (works, claude_tasks) = (Arc::clone(&self.works), self.environment.claude_task_directory.clone());
+        let (path, call, known) = (PathBuf::from(request.path), request.call_id, request.known_version);
+        let reading = blocking(move || {
+            let mut works = works.lock().unwrap_or_else(PoisonError::into_inner);
+            running_output::read(agent, &path, &call, known.as_deref(), claude_tasks.as_deref(), &mut works)
+        })
+        .await;
+        let reading = match reading {
+            Ok(reading) => reading,
+            Err(failure) => return failure_message(request.request_id, failure),
+        };
+        let (version, content) = reading.output.map_or((None, None), |output| (Some(output.version), output.content));
+        let count = |count: u64| i64::try_from(count).ok();
         ServerMessage::ConversationRunningOutputResult(ConversationRunningOutputResult {
             request_id: request.request_id,
-            state: RunningOutputState::Unsupported,
-            version: None,
-            text: None,
-            is_partial: None,
-            line_count: None,
-            total_bytes: None,
+            state: reading.state,
+            version,
+            is_partial: content.as_ref().filter(|content| content.is_partial).map(|_| true),
+            line_count: content.as_ref().and_then(|content| content.line_count).and_then(count),
+            total_bytes: content.as_ref().and_then(|content| count(content.total_bytes)),
+            text: content.map(|content| content.text),
         })
     }
 }

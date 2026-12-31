@@ -68,7 +68,61 @@ impl Follow for Reader {
 
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<RunningOutput>) -> Result<(), Error> {
         host.require(Capability::RunningOutput)?;
-        let _ = (&self.conversation, &self.call, &self.told, outlet);
-        Err(Error::ConnectionFailed)
+        let mut path = locate_path(host, &self.conversation).await?;
+        let mut is_just_located = true;
+        let mut known: Option<(String, OutputSoFar)> = None;
+        loop {
+            let ask = |request_id| {
+                ClientMessage::ConversationRunningOutput(ConversationRunningOutput {
+                    request_id,
+                    path: path.clone(),
+                    call_id: self.call.clone(),
+                    known_version: known.as_ref().map(|(version, _)| version.clone()),
+                })
+            };
+            let read = match host.request(ask).await? {
+                ServerMessage::ConversationRunningOutputResult(read) => read,
+                ServerMessage::ErrorMessage(_) if !is_just_located => {
+                    path = locate_path(host, &self.conversation).await?;
+                    is_just_located = true;
+                    continue;
+                }
+                ServerMessage::ErrorMessage(error) => return Err(Error::of_host(&error)),
+                _ => return Err(Error::ConnectionFailed),
+            };
+            is_just_located = false;
+            let state = read.state;
+            known = match (read.version.clone(), known) {
+                (Some(version), Some((same, output))) if version == same => Some((same, output)),
+                (Some(version), _) => OutputSoFar::of(read).map(|output| (version, output)),
+                (None, _) => None,
+            };
+            let output = known.as_ref().map(|(_, output)| output.clone());
+            let now = match (state, output) {
+                (RunningOutputState::Finished, output) => RunningOutput::Finished(output),
+                (RunningOutputState::Running, Some(output)) => RunningOutput::Running(output),
+                _ => RunningOutput::Unsupported,
+            };
+            if self.told.as_ref() != Some(&now) || outlet.is_in_trouble() {
+                self.told = Some(now.clone());
+                outlet.publish(now).await;
+            }
+            if state == RunningOutputState::Finished {
+                host.gone().await;
+                return Ok(());
+            }
+            sleep(POLL).await;
+        }
+    }
+}
+
+impl OutputSoFar {
+    fn of(read: ConversationRunningOutputResult) -> Option<Self> {
+        Some(OutputSoFar {
+            text: read.text?,
+            is_partial: read.is_partial == Some(true),
+            lines: read.line_count.and_then(|lines| u64::try_from(lines).ok()),
+            total_bytes: read.total_bytes.and_then(|bytes| u64::try_from(bytes).ok()).unwrap_or_default(),
+        })
     }
 }
