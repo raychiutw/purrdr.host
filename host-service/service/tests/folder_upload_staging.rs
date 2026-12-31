@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::file_conflicts::{Fixture, eventually, options, text, upload};
+use crate::git_changes::snapshot_with_agent_in;
 use crate::support::{FakeHerdr, TestClient, recorded, start_file_service};
 
 const JOURNAL: &str = "file-replacements.json";
@@ -52,6 +53,19 @@ async fn listed(client: &mut TestClient, folder: &Path) -> Vec<String> {
     files
 }
 
+async fn changed(client: &mut TestClient, project: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for kind in ["git.status", "git.diff"] {
+        let reply = client.request(json!({"type": kind, "request_id": "c", "cwd": text(project)})).await;
+        let files = reply["files"].as_array().unwrap_or_else(|| panic!("{reply}"));
+        let mut paths: Vec<_> = files.iter().map(|file| file["path"].as_str().unwrap().to_owned()).collect();
+        paths.sort();
+        found.push(paths);
+    }
+    assert_eq!(found[0], found[1]);
+    found.remove(0)
+}
+
 #[tokio::test]
 async fn staging_every_folder_upload_is_announced() {
     let fixture = Fixture::start().await;
@@ -84,6 +98,29 @@ async fn a_new_folder_is_not_seen_until_all_of_it_is_there() {
         assert_eq!(fixture.read(&format!("dest/{choice}/sub/new.txt")), "new");
     }
     assert!(!fixture.state.join(JOURNAL).exists());
+}
+
+#[tokio::test]
+async fn a_folder_still_on_its_way_is_not_a_change_in_the_project() {
+    let fixture = Fixture::start().await;
+    fixture.write("garden/.purrdr-replace-0123456789abcdef/mine.txt", "mine");
+    let project = fixture.home.join("garden");
+    gix::init(&project).unwrap();
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson")), ("session.snapshot", snapshot_with_agent_in(&project))]).await;
+    let service = start_file_service(herdr.socket.clone(), options(&fixture.home, &fixture.state)).await;
+    let mut client = TestClient::connect(&service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "h", "protocol_version": 1, "app_version": "0.58.0"}))
+        .await;
+    let theirs = ".purrdr-replace-0123456789abcdef/mine.txt";
+
+    let stage = staged(&mut client, &project, "docs", "keep_both").await;
+    upload(&mut client, &stage, "new.txt", "new", None).await;
+    assert!(stage.join("new.txt").exists());
+    assert_eq!(changed(&mut client, &project).await, [theirs]);
+
+    finish(&mut client, &stage, None).await;
+    assert_eq!(changed(&mut client, &project).await, [theirs, "docs/new.txt"]);
 }
 
 #[tokio::test]

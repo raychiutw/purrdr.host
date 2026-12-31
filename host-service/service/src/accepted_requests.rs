@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use purrdr_relay_wire::idempotency::RETENTION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -17,14 +18,8 @@ use crate::text_format::hex;
 
 const ACCEPTED_REQUESTS_FILE: &str = "accepted-requests.json";
 
-/// 識別碼保留多久。
-const RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
-
 /// 最多記幾筆;超過時先丟最舊的已完成項目。
 const MAXIMUM_ENTRIES: usize = 1000;
-
-/// 協定上識別碼的長度上限。
-pub(crate) const MAXIMUM_KEY_LENGTH: usize = 128;
 
 /// 全主機共用(重送常在另一條連線上)。
 #[derive(Clone)]

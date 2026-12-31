@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use purrdr_protocol::{AgentActionOutcome, AgentPrompt, AgentStatus, ClientMessage, PromptWait, ServerMessage};
+use purrdr_relay_wire::idempotency::{MAXIMUM_KEY_LENGTH, RETENTION};
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::Attachment;
@@ -19,8 +20,8 @@ const REACTION_WAIT_MS: i64 = 8000;
 /// 等結果的上限,包括主機等反應與途中重新連線。
 const SEND_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// 主機從收到起記得識別碼 24 小時;留一小時給傳送與兩邊時鐘的誤差。
-const SAFE_TO_RESEND: Duration = Duration::from_secs(23 * 60 * 60);
+/// 主機記得識別碼的時間,留一小時給傳送與兩邊時鐘的誤差。
+const SAFE_TO_RESEND: Duration = Duration::from_secs(RETENTION.as_secs() - 60 * 60);
 
 /// 要送的一則訊息。建立後 23 小時內同一則可以放心再送,之後是 [`Error::MessageExpired`];改了內容就是新的一則。
 #[derive(Clone)]
@@ -166,7 +167,6 @@ struct Saved {
 }
 
 const SAVED_VERSION: u32 = 1;
-const MAXIMUM_KEY_LENGTH: usize = 128;
 
 /// 重送時讓主機認得是同一件事的識別碼。
 pub(crate) fn new_key() -> Result<String, Error> {

@@ -15,8 +15,9 @@ use tokio::task::{JoinHandle, JoinSet};
 
 pub use purrdr_relay_wire::close::UNAUTHORIZED_CLOSE_CODE;
 use purrdr_relay_wire::close::{SELF_REVOKED_CLOSE_CODE, SELF_REVOKED_CLOSE_REASON};
+use purrdr_relay_wire::idempotency::MAXIMUM_KEY_LENGTH;
 
-use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
+use crate::accepted_requests::{AcceptedRequests, Admission};
 use crate::agent_answers::{AgentAnswers, AnswerError};
 use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
@@ -2260,7 +2261,8 @@ impl SharedHandlers {
             Ok(cwd) => cwd,
             Err(reply) => return *reply,
         };
-        match blocking(move || git_changes::status(&cwd)).await {
+        let state = self.files.state_directory.clone();
+        match blocking(move || git_changes::status(&cwd, &state)).await {
             Ok(changes) => ServerMessage::GitStatusResult(GitStatusResult {
                 request_id: request.request_id,
                 branch: changes.branch,
@@ -2277,7 +2279,8 @@ impl SharedHandlers {
             Err(reply) => return *reply,
         };
         let only = request.path.clone();
-        match blocking(move || git_changes::diff(&cwd, only.as_deref())).await {
+        let state = self.files.state_directory.clone();
+        match blocking(move || git_changes::diff(&cwd, only.as_deref(), &state)).await {
             Ok(diffs) => ServerMessage::GitDiffResult(GitDiffResult {
                 request_id: request.request_id,
                 files: diffs.files,

@@ -384,6 +384,20 @@ fn peek(state_directory: &Path) -> Vec<Record> {
     records.into_iter().filter(Record::is_ours).collect()
 }
 
+/// 還在準備、不該讓使用者看到的暫存項目;只有紀錄裡的才算。
+pub(crate) struct Stages(Vec<PathBuf>);
+
+impl Stages {
+    pub fn recorded_in(state_directory: &Path) -> Self {
+        Stages(peek(state_directory).into_iter().map(|record| record.stage).collect())
+    }
+
+    pub fn holds(&self, path: &Path) -> bool {
+        let is_it = |stage: &PathBuf| stage.file_name() == path.file_name() && (stage == path || is_same_entry(stage, path));
+        self.0.iter().any(is_it)
+    }
+}
+
 /// `folder` 裡還在準備、不該讓使用者看到的暫存項目;只有紀錄裡的才算。
 pub(crate) fn staged_in(state_directory: &Path, folder: &Path) -> Vec<String> {
     let stages = peek(state_directory).into_iter().map(|record| record.stage);
@@ -715,6 +729,7 @@ const NOT_REPLACED: &str = "the folder was not replaced";
 const NOT_PUT_IN_PLACE: &str = "the uploaded folder was not put in place";
 /// 主機的系統不收這個名稱。
 pub(crate) const UNUSABLE_NAME: Refusal = (ErrorCode::InvalidMessage, files_api::UNUSABLE_NAME);
+const UNKNOWN_CHOICE: Refusal = (ErrorCode::InvalidMessage, "unknown on_conflict");
 const NOT_ALLOWED: Refusal = (ErrorCode::DirectoryNotAllowed, "this folder is not allowed");
 
 impl FolderReplacement {
@@ -730,7 +745,7 @@ impl FolderReplacement {
         }
         match choice {
             None => may_hold(&folder, name)?,
-            Some(FileConflictChoice::Unrecognized) => return Err((ErrorCode::InvalidMessage, "unknown on_conflict")),
+            Some(FileConflictChoice::Unrecognized) => return Err(UNKNOWN_CHOICE),
             Some(_) if !is_plain_name(name) => return Err(NOT_A_NAME),
             Some(_) => may_be_a_folder(&folder)?,
         }
@@ -797,7 +812,7 @@ impl FolderReplacement {
         let mut replacement = self.replacement.take().expect("換上之前都在");
         let choice = self.choice.map(|choice| instead.unwrap_or(choice));
         let landed = match choice {
-            Some(FileConflictChoice::Unrecognized) => Err((ErrorCode::InvalidMessage, "unknown on_conflict")),
+            Some(FileConflictChoice::Unrecognized) => Err(UNKNOWN_CHOICE),
             Some(choice @ (FileConflictChoice::KeepBoth | FileConflictChoice::Skip)) => replacement.put_beside(scope, disk, choice),
             None | Some(FileConflictChoice::Replace) => {
                 let empty = if choice.is_some() { EmptyFolders::MayStay } else { EmptyFolders::Checked };
