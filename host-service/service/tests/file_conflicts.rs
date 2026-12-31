@@ -79,10 +79,17 @@ impl Fixture {
         std::fs::read_to_string(self.home.join(relative)).unwrap_or_else(|error| format!("{relative}: {error}"))
     }
 
-    /// 家目錄底下全部檔案與空資料夾的相對路徑,不含主機服務資料夾。
+    /// 家目錄底下全部檔案與空資料夾的相對路徑,不含主機服務資料夾與走訪途中被刪掉的。
     pub(crate) fn tree(&self) -> Vec<String> {
+        fn unless_gone<T>(result: std::io::Result<T>) -> Option<T> {
+            match result {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                result => Some(result.unwrap()),
+            }
+        }
         fn walk(base: &Path, directory: &Path, found: &mut Vec<String>) {
-            let children: Vec<_> = std::fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path()).collect();
+            let Some(entries) = unless_gone(std::fs::read_dir(directory)) else { return };
+            let children: Vec<_> = entries.filter_map(unless_gone).map(|entry| entry.path()).collect();
             if children.is_empty() {
                 found.push(format!("{}/", relative(base, directory)));
             }
@@ -90,7 +97,10 @@ impl Fixture {
                 if child.ends_with("host-state") {
                     continue;
                 }
-                if std::fs::symlink_metadata(&child).unwrap().is_dir() {
+                let Some(metadata) = unless_gone(std::fs::symlink_metadata(&child)) else {
+                    continue;
+                };
+                if metadata.is_dir() {
                     walk(base, &child, found);
                 } else {
                     found.push(relative(base, &child));
