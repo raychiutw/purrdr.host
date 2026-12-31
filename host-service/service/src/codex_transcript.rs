@@ -1,13 +1,13 @@
 //! Codex rollout(`rollout-<時間>-<session id>.jsonl`)逐行解析成訊息(行為規格 §4.2,raychiutw/purrdr.host#137)。
 //!
 //! 規則與 app 的 `CodexTranscriptParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。
-//! 只有 `response_item` 成為訊息;`event_msg` 是同一輪的重複，只取圖片生成結束的存檔路徑。
+//! 只有 `response_item` 成為訊息;`event_msg` 是同一輪的重複，只取圖片生成結束的存檔路徑與使用者以 `!` 執行的指令。
 //! 訊息中認不得的內容區塊保留原文(`Unrecognized`,只適用主機服務，purrdr.ios#ADR-0018)。
 
 use serde_json::{Map, Value};
 
 use crate::claude_transcript::{
-    AgentFileOrigin, AgentFileReference, INPUT_PREVIEW_LIMIT, Role, TranscriptMessage, TranscriptPart, file_path, input_preview, is_absolute,
+    AgentFileOrigin, AgentFileReference, INPUT_PREVIEW_LIMIT, Role, TranscriptMessage, TranscriptPart, file_path, input_preview, is_absolute, shell_text,
     tool_result_excerpt, unrecognized,
 };
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
@@ -45,6 +45,7 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
     let call_id = || string(payload, "call_id").map(str::to_owned);
     match (string(&object, "type"), kind) {
         (Some("event_msg"), "image_generation_end") => message(Role::Assistant, false, generated_image(payload).into_iter().collect()),
+        (Some("event_msg"), "item_completed") => message(Role::User, false, user_shell_parts(payload.get("item"))),
         (Some("response_item"), "message") => {
             if string(payload, "channel") == Some("analysis") {
                 return Vec::new();
@@ -52,7 +53,7 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
             match string(payload, "role") {
                 Some("user") => match question_reply_parts(payload.get("content")) {
                     Some(parts) => message(Role::User, false, parts),
-                    None => message(Role::User, false, user_parts(payload.get("content"))),
+                    None => message(Role::User, false, user_parts(payload)),
                 },
                 Some("assistant") => message(Role::Assistant, false, assistant_parts(payload.get("content"))),
                 _ => Vec::new(),
@@ -314,11 +315,62 @@ fn question_item_call_id(item_id: &str) -> Option<String> {
         .flatten()
 }
 
+/// 使用者以 `!` 執行的指令。Codex 另外寫給模型看的 `<user_shell_command>` 是同一次的重複，也可能截斷過，不用。
+fn user_shell_parts(item: Option<&Value>) -> Vec<TranscriptPart> {
+    let Some(item) = item.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if string(item, "type") != Some("CommandExecution") || string(item, "source") != Some("user_shell") {
+        return Vec::new();
+    }
+    let argv = strings(item.get("command")).unwrap_or_default();
+    let Some(command) = argv.last().map(|command| command.trim()).filter(|command| !command.is_empty()) else {
+        return Vec::new();
+    };
+    let (stdout, is_truncated) = shell_text(string(item, "aggregated_output").unwrap_or_default());
+    vec![
+        TranscriptPart::ShellInput { command: command.to_owned() },
+        TranscriptPart::ShellOutput {
+            stdout,
+            stderr: String::new(),
+            is_truncated,
+            exit_code: item.get("exit_code").and_then(Value::as_i64),
+        },
+    ]
+}
+
+/// Codex 記明是使用者打的(`user.text`)`<user_shell_command>` 文字，不是它自己加的標記。
+fn typed_shell_markers(payload: &Map<String, Value>) -> Vec<&str> {
+    let kinds = payload
+        .get("internal_chat_message_metadata_passthrough")
+        .and_then(|metadata| strings(metadata.get("content_item_kinds")))
+        .unwrap_or_default();
+    object_array(payload.get("content"))
+        .into_iter()
+        .zip(kinds)
+        .filter(|(_, kind)| *kind == "user.text")
+        .filter_map(|(block, _)| string(block, "text"))
+        .filter(|text| text.trim_start().starts_with("<user_shell_command>"))
+        .collect()
+}
+
 /// 使用者訊息：文字合成一段，接著認不得的區塊(保留原文),圖片數最後。
-fn user_parts(content: Option<&Value>) -> Vec<TranscriptPart> {
+fn user_parts(payload: &Map<String, Value>) -> Vec<TranscriptPart> {
+    let content = payload.get("content");
     let blocks = object_array(content);
     let images = blocks.iter().filter(|block| string(block, "type") == Some("input_image")).count();
-    let text = texts(content).into_iter().filter_map(user_text).collect::<Vec<_>>().join("\n\n");
+    let typed = typed_shell_markers(payload);
+    let text = texts(content)
+        .into_iter()
+        .filter_map(|text| {
+            if typed.contains(&text) {
+                Some(text.trim().to_owned())
+            } else {
+                user_text(text)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let mut parts = Vec::new();
     if !text.is_empty() {
         parts.push(TranscriptPart::Text { text });
