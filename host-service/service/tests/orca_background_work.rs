@@ -202,16 +202,47 @@ async fn the_tool_in_use_is_shown_only_while_the_turn_runs() {
 }
 
 #[tokio::test]
-async fn an_agent_in_a_terminal_has_neither() {
+async fn a_lead_agent_that_rests_shows_no_tool_while_its_subagent_works() {
+    let orca = orca_with_a_chat().await;
+    let (_service, mut client) = app(&orca).await;
+    orca.change_summary(SESSION, json!({ "toolName": "Bash", "toolInput": "cargo test" }));
+
+    orca.run_in_background(SESSION, tasks(&[child("a", "agent", "working")]));
+
+    let agent = work_becomes(&mut client, &counts(1, 0, 0)).await;
+    assert_eq!((&agent["status"], agent.get("activity")), (&json!("working"), None), "{agent}");
+}
+
+#[tokio::test]
+async fn a_stop_after_which_the_work_can_no_longer_be_read_does_not_say_none_stopped() {
+    let orca = orca_with_a_chat().await;
+    let (_service, mut client) = app(&orca).await;
+    orca.run_in_background(SESSION, tasks(&[child("a", "agent", "working")]));
+    orca.begin_turn(SESSION);
+    work_becomes(&mut client, &counts(1, 0, 0)).await;
+    orca.lose_history_at_rest_after(SESSION, 2);
+
+    let reply = stop(&mut client).await;
+
+    assert_eq!(reply["outcome"], "stopped", "{reply}");
+    assert_eq!(reply.get("stopped_background"), None, "{reply}");
+}
+
+#[tokio::test]
+async fn an_agent_in_a_terminal_shows_its_tool_and_no_background_work() {
     let orca = orca_with_a_chat().await;
     let pane = "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc";
+    let shown = "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da";
     orca.open_agent_terminal(pane, "root-t", "codex", "");
+    orca.name_conversation(pane);
+    orca.change_row("root-t", json!({ "state": "working" }));
+    orca.change_agent_status(pane, json!({ "toolName": "shell", "toolInput": "cargo test" }));
     let (_service, mut client) = app(&orca).await;
 
-    let agent = pane_until(&mut client, "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da", |agent| {
-        agent["pane_id"].is_string()
-    })
-    .await;
+    let agent = pane_until(&mut client, shown, |agent| agent["activity"].is_object()).await;
 
-    assert_eq!((agent.get("background_work"), agent.get("activity")), (None, None), "{agent}");
+    assert_eq!(agent["activity"], json!({ "tool": "shell", "detail": "cargo test" }));
+    assert_eq!(agent.get("background_work"), None, "{agent}");
+    orca.change_row("root-t", json!({ "state": "done" }));
+    pane_until(&mut client, shown, |agent| agent["status"] == "done" && agent.get("activity").is_none()).await;
 }

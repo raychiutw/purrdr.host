@@ -103,6 +103,8 @@ struct Journal {
     /// `None` 是舊版 Orca 沒有的欄位。
     background: Option<Value>,
     background_after_stop: Option<Value>,
+    /// 沒有在進行的一輪時還會回幾次對話內容,之後都失敗。
+    pages_at_rest: Option<usize>,
 }
 
 impl Journal {
@@ -1468,6 +1470,10 @@ impl FakeOrca {
         });
     }
 
+    pub fn lose_history_at_rest_after(&self, session: &str, pages: usize) {
+        self.change_chats(|chats| chats.journals.get_mut(session).unwrap().pages_at_rest = Some(pages));
+    }
+
     /// 停止這一輪之後剩下的背景工作。
     pub fn leave_in_background_after_stop(&self, session: &str, tasks: Value) {
         self.change_chats(|chats| chats.journals.get_mut(session).unwrap().background_after_stop = Some(tasks));
@@ -1701,7 +1707,12 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             Ok(naming_snapshot())
         }
         "agentSession.history" => {
-            let journal = chats.journals.get(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?;
+            let journal = chats.journals.get_mut(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?;
+            if !journal.is_working()
+                && let Some(left) = &mut journal.pages_at_rest
+            {
+                *left = left.checked_sub(1).ok_or("runtime_error")?;
+            }
             let mut history = journal.history(params);
             if let Some(background) = &journal.background {
                 history["page"]["backgroundTasks"] = shown_background(background, capabilities);

@@ -314,3 +314,16 @@ async fn a_group_whose_members_cannot_be_counted_says_nothing() {
 
     assert_eq!(agent.get("group_member_count"), None, "{agent}");
 }
+
+#[tokio::test]
+async fn a_member_count_that_can_no_longer_be_read_is_not_kept() {
+    let orca = orca_with_a_group().await;
+    let (_service, mut client) = app(&orca).await;
+    agent_until(&mut client, |agent| agent["group_member_count"].is_number()).await;
+
+    orca.refuse_with("bots.groups.list", "runtime_error");
+    orca.open_chat("chat-later", "session-later");
+
+    let agent = agent_until(&mut client, |agent| agent.get("group_member_count").is_none()).await;
+    assert_eq!(agent["group_name"], "種子小組");
+}
