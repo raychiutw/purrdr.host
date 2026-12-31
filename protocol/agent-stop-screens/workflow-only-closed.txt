@@ -1,0 +1,34 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · API Usage Billing
+ ▝▝   ▝▝   ~/Projects/demo
+
+
+❯ Only check the links
+
+⏺ Workflow(Check every link)
+  ⎿  ✘ Stopped in 8s · 2 agents · 47.1k tokens · /workflows to resume
+
+⏺ OK
+
+✻ Waiting for 1 dynamic workflow to finish
+
+∷ Workflow "link-check" saved its finished agents' results · Claude can resume it (some agents may run
+  again)
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)
+
+  ◯ link-check  ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱  1/2 · 8s · ↓ 47.1k tokens

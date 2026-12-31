@@ -73,9 +73,9 @@ use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
     AdeStatusResult, Agent, AgentActionOutcome, AgentBackgroundResult, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome,
     AgentStopResult, AgentStopTarget, AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult,
-    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, ErrorReason, EventsEnded, EventsSubscribe, EventsSubscribeResult,
-    EventsUnsubscribeResult, FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult,
-    FileUploadStart, FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
+    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult,
+    FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
+    FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
     FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
     HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, HerdrUpdateResult, HerdrUpdateStatusResult, PROTOCOL_VERSION, PairedDevice,
     PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
@@ -170,6 +170,8 @@ const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 const FEATURE_AGENT_CONTROLS_SWITCH_WORKING: &str = "agent_controls_switch_working";
 const FEATURE_AGENT_STOP: &str = "agent_stop";
 const FEATURE_AGENT_STOP_ONE: &str = "agent_stop_one";
+const FEATURE_WORKFLOW_STOP: &str = "workflow_stop";
+const FEATURE_RUNNING_TOOL_OUTPUT: &str = "running_tool_output";
 const FEATURE_ADE_STATUS: &str = "ade_status";
 const FEATURE_ADE_CREATES: &str = "ade_creates";
 const FEATURE_GIT_RENAMES: &str = "git_renames";
@@ -192,6 +194,8 @@ const FEATURE_AGENT_TERMINAL_FIT: &str = "agent_terminal_fit";
 const FEATURE_AGENT_SOURCE_USAGE: &str = "agent_source_usage";
 const FEATURE_AGENT_SOURCE_CONTROLS: &str = "agent_source_controls";
 const FEATURE_AGENT_SOURCE_CREATE: &str = "agent_source_create";
+const FEATURE_AGENT_SOURCE_CREATE_CHAT: &str = "agent_source_create_chat";
+const FEATURE_AGENT_BACKGROUND_WORK: &str = "agent_background_work";
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
@@ -1283,7 +1287,11 @@ impl SharedHandlers {
                         let created = self.source_creation().create(request, new, &key).await;
                         creation_reply(request_id, created, ServerMessage::AgentSourceCreateResult)
                     }
-                    (None, _) => error(Some(request_id), ErrorCode::InvalidMessage, "give exactly one of project, bot and bot_group"),
+                    (None, _) => error(
+                        Some(request_id),
+                        ErrorCode::InvalidMessage,
+                        "give exactly one of chat, project, bot and bot_group",
+                    ),
                     (_, None) => error(Some(request_id), ErrorCode::InternalError, "cannot create a request key"),
                 }
             }
@@ -1534,6 +1542,7 @@ impl SharedHandlers {
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
             | ClientMessage::ConversationToolOutput(_)
+            | ClientMessage::ConversationRunningOutput(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -1605,6 +1614,7 @@ impl ClientConnection {
             ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
             ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
             ClientMessage::ConversationToolOutput(request) => self.transcripts.conversation_tool_output(request).await,
+            ClientMessage::ConversationRunningOutput(request) => self.transcripts.conversation_running_output(request).await,
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
@@ -2411,7 +2421,7 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 target: request.target,
                 outcome: match outcome {
-                    Outcome::Confirmed => AgentStopOutcome::Stopped,
+                    Outcome::Confirmed | Outcome::StoppedWith(_) => AgentStopOutcome::Stopped,
                     Outcome::Accepted => AgentStopOutcome::Accepted,
                     Outcome::Unproven => AgentStopOutcome::NotStopped,
                 },
@@ -2419,6 +2429,10 @@ impl SharedHandlers {
                 background_shells: None,
                 leaves_shells: None,
                 is_left_on_agent: None,
+                stopped_background: match outcome {
+                    Outcome::StoppedWith(work) => Some(work.to_protocol()),
+                    _ => None,
+                },
             }),
             Err(failure) => act_error(Some(request.request_id), failure),
         }
@@ -2794,11 +2808,19 @@ impl ClientConnection {
             Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
         };
         self.audit_file_access(device, "file.stat", &request.path, status_name(located.status()), located.size());
+        let can_download = match located.status() {
+            FileStatus::File | FileStatus::TooLarge => {
+                let (location, path) = (FilesLocation::of(&self.files), request.path);
+                Some(blocking(move || crate::files_download::can_download(&location.load(), &path)).await)
+            }
+            _ => None,
+        };
         ServerMessage::FileStatResult(FileStatResult {
             request_id: request.request_id,
             status: located.status(),
             version: located.version().map(str::to_owned),
             size: located.size().map(|size| size as i64),
+            can_download,
         })
     }
 
@@ -2977,9 +2999,9 @@ impl ClientConnection {
         match scoped {
             Ok(Some(resolved)) => declaration.folder = resolved.to_string_lossy().into_owned(),
             Ok(None) => {}
-            Err((code, message)) => {
-                self.audit_files_upload(device, request.folder, size, files_api::code_name(code));
-                return error(Some(request.request_id), code, message);
+            Err(refusal) => {
+                self.audit_files_upload(device, request.folder, size, files_api::code_name(refusal.0));
+                return ServerMessage::ErrorMessage(file_replacement::refusal_message(request.request_id, refusal));
             }
         }
         let started = blocking(move || {
@@ -3118,12 +3140,8 @@ impl ClientConnection {
                 })
             }
             Err(refusal) => {
-                let (code, message) = refusal;
-                self.audit_folder_replacement(device, Path::new(&request.folder).join(&request.name), Some(code), None);
-                ServerMessage::ErrorMessage(ErrorMessage {
-                    reason: (refusal == file_replacement::UNUSABLE_NAME).then_some(ErrorReason::NameNotAllowed),
-                    ..error_message(Some(request.request_id), code, message)
-                })
+                self.audit_folder_replacement(device, Path::new(&request.folder).join(&request.name), Some(refusal.0), None);
+                ServerMessage::ErrorMessage(file_replacement::refusal_message(request.request_id, refusal))
             }
         }
     }
@@ -3240,7 +3258,7 @@ impl SharedHandlers {
         let (outcome, actual_option, message_delivered) = match self.agent_sessions.answer_permission(&device.device_id, &request).await {
             Ok(answered) => {
                 let outcome = match answered.outcome {
-                    Outcome::Confirmed => PermissionAnswerOutcome::Delivered,
+                    Outcome::Confirmed | Outcome::StoppedWith(_) => PermissionAnswerOutcome::Delivered,
                     Outcome::Accepted => PermissionAnswerOutcome::Accepted,
                     Outcome::Unproven => PermissionAnswerOutcome::Unconfirmed,
                 };
@@ -3283,7 +3301,7 @@ impl SharedHandlers {
         let (outcome, actual_answers) = match self.agent_sessions.answer_question(&device.device_id, &request).await {
             Ok(answered) => {
                 let outcome = match answered.outcome {
-                    Outcome::Confirmed => QuestionOutcome::Adopted,
+                    Outcome::Confirmed | Outcome::StoppedWith(_) => QuestionOutcome::Adopted,
                     Outcome::Accepted => QuestionOutcome::Accepted,
                     Outcome::Unproven => QuestionOutcome::Unconfirmed,
                 };
@@ -3409,6 +3427,8 @@ impl SharedHandlers {
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
             FEATURE_AGENT_STOP_ONE.to_owned(),
+            FEATURE_WORKFLOW_STOP.to_owned(),
+            FEATURE_RUNNING_TOOL_OUTPUT.to_owned(),
             FEATURE_ADE_STATUS.to_owned(),
             FEATURE_ADE_CREATES.to_owned(),
             FEATURE_GIT_RENAMES.to_owned(),
@@ -3453,6 +3473,8 @@ impl SharedHandlers {
             features.push(FEATURE_AGENT_TERMINAL_FIT.to_owned());
             features.push(FEATURE_AGENT_SOURCE_USAGE.to_owned());
             features.push(FEATURE_AGENT_SOURCE_CREATE.to_owned());
+            features.push(FEATURE_AGENT_SOURCE_CREATE_CHAT.to_owned());
+            features.push(FEATURE_AGENT_BACKGROUND_WORK.to_owned());
         }
         if self.agent_sessions.reads_source_controls() {
             features.push(FEATURE_AGENT_SOURCE_CONTROLS.to_owned());
@@ -3660,6 +3682,9 @@ pub(crate) fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, s
                 session_title: title.session_title,
                 chat_kind: None,
                 group_name: None,
+                group_member_count: None,
+                background_work: None,
+                activity: None,
                 cwd: agent.cwd.clone(),
                 session: agent.complete_session(),
                 source: None,
@@ -3739,7 +3764,7 @@ fn creation_reply<T>(request_id: String, result: Result<T, ActFailure>, reply: i
 
 fn action_outcome(outcome: Outcome) -> AgentActionOutcome {
     match outcome {
-        Outcome::Confirmed => AgentActionOutcome::Confirmed,
+        Outcome::Confirmed | Outcome::StoppedWith(_) => AgentActionOutcome::Confirmed,
         Outcome::Accepted => AgentActionOutcome::Accepted,
         Outcome::Unproven => AgentActionOutcome::Unproven,
     }
@@ -3920,6 +3945,7 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
     match failure {
         FolderUploadFailure::TooLarge(message) => error(Some(request_id), ErrorCode::UploadTooLarge, &message),
         FolderUploadFailure::Invalid(message) => error(Some(request_id), ErrorCode::InvalidMessage, &message),
+        FolderUploadFailure::UnusableName => ServerMessage::ErrorMessage(file_replacement::refusal_message(request_id, file_replacement::UNUSABLE_NAME)),
         FolderUploadFailure::NotFound => error(Some(request_id), ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"),
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
         FolderUploadFailure::KindMismatch => error(Some(request_id), ErrorCode::FilesKindMismatch, "a folder with the same name is there"),

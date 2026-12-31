@@ -94,8 +94,10 @@ fn is_posix_system(segments: &[String]) -> bool {
 /// 檔名不合格的原因。
 #[derive(Debug, PartialEq, Eq)]
 pub enum NameProblem {
-    /// 含路徑分隔、`..`、控制字元、空、太長，或(Windows)不能用的名稱。
+    /// 含路徑分隔、`..` 或空的。
     Invalid,
+    /// 主機的系統不收:控制字元、太長，或(Windows)不能用的名稱。
+    Unusable,
     /// 檔名本身是敏感檔(排除清單、登入時會執行的 rc 檔等)。
     Sensitive,
 }
@@ -105,14 +107,13 @@ pub const MAXIMUM_NAME_BYTES: usize = 200;
 
 /// 檢查檔名;`folder` 是已解析的目標資料夾(`.git/config` 這類要連資料夾一起看)。
 pub fn check_file_name(folder: &str, name: &str, windows: bool) -> Result<(), NameProblem> {
-    if name.is_empty()
-        || name.len() > MAXIMUM_NAME_BYTES
-        || name.contains(['/', '\\'])
-        || name.contains("..")
-        || name == "."
-        || name.chars().any(char::is_control)
-        || (windows && !is_windows_file_name(name))
-    {
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Err(NameProblem::Invalid);
+    }
+    if name.len() > MAXIMUM_NAME_BYTES || !is_usable_name(name, windows) {
+        return Err(NameProblem::Unusable);
+    }
+    if name.contains("..") {
         return Err(NameProblem::Invalid);
     }
     let folded_name = folded(name);
@@ -124,7 +125,7 @@ pub fn check_file_name(folder: &str, name: &str, windows: bool) -> Result<(), Na
 
 /// 主機的系統收不收這個名稱;各系統都不收的(空的、含 `/`)另外看。
 pub(crate) fn is_usable_name(name: &str, windows: bool) -> bool {
-    !windows || is_windows_file_name(name)
+    !name.chars().any(char::is_control) && (!windows || is_windows_file_name(name))
 }
 
 /// 同 [`is_usable_name`] 的相反,但不管結尾的點與空白。
@@ -138,8 +139,11 @@ fn is_windows_file_name(name: &str) -> bool {
         return false;
     }
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
-    let is_numbered = |prefix: &str| stem.strip_prefix(prefix).is_some_and(|digit| matches!(digit.as_bytes(), [b'1'..=b'9']));
-    !(matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") || is_numbered("com") || is_numbered("lpt"))
+    let is_numbered = |prefix: &str| {
+        let mut rest = stem.strip_prefix(prefix).unwrap_or_default().chars();
+        matches!((rest.next(), rest.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
+    };
+    !(matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$") || is_numbered("com") || is_numbered("lpt"))
 }
 
 #[cfg(test)]
@@ -320,8 +324,11 @@ mod tests {
             too_long.as_str(),
         ];
         for name in invalid {
-            assert_eq!(check_file_name("/Users/ray/Documents", name, false), Err(NameProblem::Invalid), "{name:?}");
-            assert_eq!(check_file_name(r"C:\Users\ray\Documents", name, true), Err(NameProblem::Invalid), "{name:?}");
+            let is_unusable = name == too_long || name.chars().any(char::is_control);
+            let problem = if is_unusable { NameProblem::Unusable } else { NameProblem::Invalid };
+            assert_eq!(check_file_name("/Users/ray/Documents", name, false).as_ref(), Err(&problem), "{name:?}");
+            let on_windows = if name == "..." { NameProblem::Unusable } else { problem };
+            assert_eq!(check_file_name(r"C:\Users\ray\Documents", name, true), Err(on_windows), "{name:?}");
         }
         assert_eq!(check_file_name("/Users/ray", &"x".repeat(MAXIMUM_NAME_BYTES), false), Ok(()));
     }
@@ -335,10 +342,15 @@ mod tests {
             "aux",
             "COM1",
             "lpt9.log",
+            "COM¹",
+            "lpt³.log",
+            "CONIN$",
+            "conout$.txt",
             "a:b",
             "a:stream",
             "trailing.",
             "trailing ",
+            "trailing..",
             "a<b",
             "a>b",
             "a|b",
@@ -346,7 +358,7 @@ mod tests {
             "a*b",
             "a\"b",
         ] {
-            assert_eq!(check_file_name(r"C:\Users\ray", name, true), Err(NameProblem::Invalid), "{name}");
+            assert_eq!(check_file_name(r"C:\Users\ray", name, true), Err(NameProblem::Unusable), "{name}");
         }
         // POSIX 上這些都是合法檔名。
         for name in ["CON", "con.txt", "a:b", "trailing.", "a<b"] {

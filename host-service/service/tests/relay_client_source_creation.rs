@@ -5,13 +5,14 @@ use std::sync::Arc;
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::agent_source::{AddEnd, CreateEnd, CreateOptions, NewInSource, Unavailable};
 use purrdr_host_service::protocol::{
-    AdeCreatableKind, AgentSourceAgent, AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceModel,
-    AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat, AgentSourceOpening, AgentSourceProject, AgentSourceWorkspace,
+    AdeCreatableKind, AgentSourceAgent, AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateField, AgentSourceCreateFieldName, AgentSourceCreateReason,
+    AgentSourceFirstMessage, AgentSourceModel, AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat, AgentSourceNewPlainChat, AgentSourceOpening,
+    AgentSourceProject, AgentSourceWorkspace,
 };
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
-    AgentFor, AgentKind, BotChat, BotId, Capability, ChatOpening, ChatPlace, Connection, Error, FirstMessage, NewBot, NewBotGroup, NewSourceChat,
-    PermissionMode, ProjectId, ProjectWorkspaceId, SourceChatOutcome, SourceId,
+    AgentFor, AgentKind, BotChat, BotId, Capability, ChatOpening, ChatPlace, Connection, Error, FirstMessage, NewBot, NewBotGroup, NewPlainChat, NewSourceChat,
+    PermissionMode, PlainChatFieldName, ProjectId, ProjectWorkspaceId, SourceChatOutcome, SourceId,
 };
 
 use crate::relay_client_file_management::Disk;
@@ -61,10 +62,19 @@ fn creation() -> Creation {
                 bot("c", "另一個", None),
                 bot("d", "空白", Some("")),
             ]),
+            fields: Some(vec![
+                field(AgentSourceCreateFieldName::Agent, true),
+                field(AgentSourceCreateFieldName::Model, false),
+                field(AgentSourceCreateFieldName::FirstMessage, false),
+            ]),
         },
         add: AddEnd::Added { project: "added".to_owned() },
         create: created(None),
     }
+}
+
+fn field(name: AgentSourceCreateFieldName, is_required: bool) -> AgentSourceCreateField {
+    AgentSourceCreateField { name, is_required }
 }
 
 fn bot(id: &str, name: &str, project: Option<&str>) -> AgentSourceBot {
@@ -254,6 +264,69 @@ async fn a_new_chat_can_be_opened_and_is_not_made_twice(way: Way) {
     );
 }
 
+async fn a_plain_chat_needs_no_project_and_is_not_made_twice(way: Way) {
+    let fixture = Fixture::start(way).await;
+    let (connection, source) = (&fixture.connection, &fixture.source);
+    assert!(connection.supports(Capability::PlainChatCreation));
+    let form = within(connection.plain_chat_form(source)).await.unwrap();
+    let fields: Vec<_> = form.fields.iter().map(|field| (field.name, field.is_required)).collect();
+    assert_eq!(
+        fields,
+        [
+            (PlainChatFieldName::Agent, true),
+            (PlainChatFieldName::Model, false),
+            (PlainChatFieldName::FirstMessage, false)
+        ]
+    );
+    assert_eq!(form.agents.agents.len(), 2);
+    let choices = within(connection.plain_chat_choices(source, &claude())).await.unwrap();
+    assert!(fixture.tool.asked_options().iter().all(|(kind, _, _)| *kind == AdeCreatableKind::Chat));
+    fixture.ends(CreateEnd::Created {
+        session: Some("chat-1".to_owned()),
+        workspace: None,
+        first_message: Some(AgentSourceFirstMessage::Delivered),
+    });
+    let new = NewPlainChat::new(source, &claude(), ChatOpening::Chat).unwrap();
+    let new = new.with_options(Some(&choices.models.unwrap()[0]), Some("low")).unwrap();
+    let new = new.with_first_message("幫我想晚餐").unwrap();
+
+    let first = within(connection.create_plain_chat(&new)).await.unwrap();
+    let again = within(connection.create_plain_chat(&new)).await.unwrap();
+
+    let listed = within(connection.other_chats()).await.unwrap();
+    assert_eq!(first.chat.as_ref(), Some(&listed.chats[0].id));
+    assert_eq!(first.first_message, Some(FirstMessage::Delivered));
+    assert_eq!(again, first);
+    assert_eq!(
+        fixture.tool.created(),
+        [NewInSource::PlainChat(AgentSourceNewPlainChat {
+            agent: "claude".to_owned(),
+            opening: AgentSourceOpening::Chat,
+            model: Some("m-large".to_owned()),
+            effort: Some("low".to_owned()),
+            first_message: Some("幫我想晚餐".to_owned()),
+        })]
+    );
+}
+
+async fn a_plain_chat_that_was_not_made_is_told_apart_from_one_that_may_be(way: Way) {
+    let fixture = Fixture::start(way).await;
+    let new = || NewPlainChat::new(&fixture.source, &claude(), ChatOpening::Chat).unwrap();
+    fixture.ends(CreateEnd::Refused(AgentSourceCreateReason::AgentNotInstalled));
+    assert_eq!(within(fixture.connection.create_plain_chat(&new())).await, Err(Error::AgentNotInstalled));
+
+    fixture.ends(CreateEnd::Unproven { workspace: None });
+    let unproven = new();
+    assert_eq!(within(fixture.connection.create_plain_chat(&unproven)).await, Err(Error::OutcomeUnknown));
+    fixture.ends(created(None));
+    assert_eq!(
+        within(fixture.connection.create_plain_chat(&unproven)).await,
+        Err(Error::OutcomeUnknown),
+        "同一個不會再建立"
+    );
+    assert_eq!(fixture.tool.created().len(), 2);
+}
+
 async fn a_workspace_whose_agent_did_not_start_is_told_apart(way: Way) {
     let fixture = Fixture::start(way).await;
     fixture.ends(CreateEnd::WorkspaceOnly {
@@ -373,6 +446,9 @@ async fn a_read_only_device_and_an_old_host_are_not_asked(way: Way) {
     let reader = fixture.host.connect_read_only_including_other_sources(way).await;
     assert_eq!(within(reader.source_projects(source)).await.unwrap().len(), 1);
     assert_eq!(within(reader.create_source_chat(&fixture.chat(in_workspace()))).await, Err(Error::ReadOnly));
+    let plain_chat = NewPlainChat::new(source, &claude(), ChatOpening::Chat).unwrap();
+    assert!(within(reader.plain_chat_form(source)).await.is_ok());
+    assert_eq!(within(reader.create_plain_chat(&plain_chat)).await, Err(Error::ReadOnly));
     assert_eq!(within(reader.create_bot(&bot)).await, Err(Error::ReadOnly));
     assert_eq!(within(reader.create_bot_group(&group)).await, Err(Error::ReadOnly));
     assert_eq!(within(reader.add_project(source, &fixture.disk.path("app"))).await, Err(Error::ReadOnly));
@@ -382,6 +458,8 @@ async fn a_read_only_device_and_an_old_host_are_not_asked(way: Way) {
     assert_eq!(within(plain.source_bots(source)).await, Err(Error::HostTooOld));
     assert_eq!(within(plain.source_agents(source, AgentFor::Bot)).await, Err(Error::HostTooOld));
     assert_eq!(within(plain.create_source_chat(&fixture.chat(in_workspace()))).await, Err(Error::HostTooOld));
+    assert_eq!(within(plain.plain_chat_form(source)).await, Err(Error::HostTooOld));
+    assert_eq!(within(plain.create_plain_chat(&plain_chat)).await, Err(Error::HostTooOld));
     assert_eq!(within(plain.create_bot(&bot)).await, Err(Error::HostTooOld));
     assert_eq!(within(plain.add_project(source, &fixture.disk.path("app"))).await, Err(Error::HostTooOld));
     assert!(fixture.tool.created().is_empty() && fixture.tool.added().is_empty());
@@ -391,6 +469,8 @@ crate::each_way! {
     what_can_be_chosen_is_what_the_host_says
     a_folder_on_the_host_becomes_a_project
     a_new_chat_can_be_opened_and_is_not_made_twice
+    a_plain_chat_needs_no_project_and_is_not_made_twice
+    a_plain_chat_that_was_not_made_is_told_apart_from_one_that_may_be
     a_workspace_whose_agent_did_not_start_is_told_apart
     a_bot_and_a_group_open_a_chat
     why_nothing_was_created_reaches_the_caller

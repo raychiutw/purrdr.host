@@ -6,7 +6,7 @@
       "situation": "herdr 正在執行,Orca 已連接",
       "ades": [
         { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
-        { "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project", "bot", "bot_group"], "setup": "not_needed" }
+        { "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["chat", "project", "bot", "bot_group"], "setup": "not_needed" }
       ]
     },
     {
@@ -22,7 +22,7 @@
       "situation": "沒有安裝 herdr,Orca 已連接",
       "ades": [
         { "id": "herdr", "name": "herdr", "state": "not_installed", "setup": "by_purrdr" },
-        { "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project", "bot", "bot_group"], "setup": "not_needed" }
+        { "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["chat", "project", "bot", "bot_group"], "setup": "not_needed" }
       ]
     },
     {
@@ -48,7 +48,7 @@
       "ades": [
         { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
         {
-          "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project"],
+          "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["chat", "project"],
           "cannot_create": [{ "kind": "bot", "reason": "turned_off" }, { "kind": "bot_group", "reason": "turned_off" }],
           "setup": "not_needed"
         }
@@ -62,6 +62,7 @@
         {
           "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": [],
           "cannot_create": [
+            { "kind": "chat", "reason": "outdated" },
             { "kind": "project", "reason": "outdated" },
             { "kind": "bot", "reason": "outdated" },
             { "kind": "bot_group", "reason": "outdated" }
@@ -76,10 +77,26 @@
       "ades": [
         { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
         {
-          "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project"],
+          "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["chat", "project"],
           "cannot_create": [{ "kind": "bot", "reason": "unknown" }, { "kind": "bot_group", "reason": "unknown" }],
           "setup": "not_needed"
         }
+      ]
+    },
+    {
+      "name": "plain_chats_turned_off",
+      "situation": "兩個都能用,Orca 關閉了不屬於專案的聊天",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
+        { "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project", "bot", "bot_group"], "cannot_create": [{ "kind": "chat", "reason": "turned_off" }], "setup": "not_needed" }
+      ]
+    },
+    {
+      "name": "plain_chats_unsupported",
+      "situation": "兩個都能用,Orca 的版本還不能新增不屬於專案的聊天",
+      "ades": [
+        { "id": "herdr", "name": "herdr", "state": "available", "version": "0.9.5", "creates": ["chat"], "setup": "not_needed" },
+        { "id": "orca", "name": "Orca", "state": "available", "version": "1.4.319", "creates": ["project", "bot", "bot_group"], "cannot_create": [{ "kind": "chat", "reason": "outdated" }], "setup": "not_needed" }
       ]
     }
   ]

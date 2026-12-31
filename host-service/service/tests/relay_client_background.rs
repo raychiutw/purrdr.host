@@ -3,14 +3,14 @@
 use std::time::Duration;
 
 use purrdr_relay_client::{
-    Capability, ConversationChange, DelegatedState, DelegationKind, Error, Message, OutputId, Part, StopOneOutcome, StopOutcome, StopReport,
-    WorkflowAgentState, WorkflowProgress, WorkflowUpdates, delegated,
+    Capability, ConversationChange, DelegatedState, DelegationKind, Error, Message, OutputId, Part, RunningOutput, RunningOutputUpdates, StopOneOutcome,
+    StopOutcome, StopReport, WorkflowAgentState, WorkflowProgress, WorkflowUpdates, delegated,
 };
 use serde_json::{Value, json};
 
 use crate::relay_client_operations::{Home, first_chat, herdr_for_stopping, host_with_conversation, ids, newer, open_first, panes, replaced, sent_keys, user};
 use crate::support::relay_host::{RelayHost, Way, within};
-use crate::support::{CODEX_ALPHA, append_line, codex_rollout, launch_codex_agents};
+use crate::support::{CODEX_ALPHA, append_line, codex_rollout, launch_codex_agents, quiet_window};
 
 impl Home {
     fn session_file(&self, relative: &str, text: &str) {
@@ -135,6 +135,116 @@ async fn a_workflow_is_followed_until_it_ends(way: Way) {
     };
     assert_eq!((workflow.name.as_deref(), workflow.is_running), (Some("audit"), false));
     assert_eq!(workflow.duration, Some(Duration::from_millis(1500)));
+}
+
+async fn one_workflow_tells_its_phase_and_is_stopped_while_the_others_go_on(way: Way) {
+    let home = Home::new();
+    let launch = |number: usize, name: &str| {
+        let call = format!("call-{number}");
+        let told = format!("Workflow launched in background. Task ID: w{number}\nRun ID: wf_{number}\n");
+        let mut launched: Value = serde_json::from_str(&answers(&format!("u{number}"), &call, &told)).unwrap();
+        launched["toolUseResult"] = json!({"status": "async_launched", "taskId": format!("w{number}"), "taskType": "local_workflow",
+            "workflowName": name, "runId": format!("wf_{number}")});
+        asks(&format!("a{number}"), &call, "Workflow", json!({"script": "x"})) + &format!("{launched}\n")
+    };
+    home.write(&(launch(1, "release-check") + &launch(2, "link-check")));
+    for run in ["wf_1", "wf_2"] {
+        let started = json!({"type": "started", "agentId": "a1", "label": "links", "phase": "Verify"});
+        home.session_file(&format!("subagents/workflows/{run}/journal.jsonl"), &format!("{started}\n"));
+    }
+    let script = "export const meta = {name:'release-check',phases:[{title:'Collect'},{title:'Verify'},{title:'Report'}]}";
+    home.session_file("workflows/scripts/release-check-wf_1.js", script);
+    let screens = [
+        "workflow-waiting",
+        "workflow-typed",
+        "workflow-list",
+        "workflow-list-on-target",
+        "workflow-detail",
+        "workflow-stopped",
+        "workflow-list-after",
+        "workflow-closed",
+    ];
+    let host = host_with_agents(&home, "claude", &screens).await;
+    let connection = host.connect(way).await;
+    assert!(connection.supports(Capability::StopWorkflow));
+    let chat = first_chat(&connection).await;
+    let conversation = chat.conversation.clone().unwrap();
+    let (messages, _) = replaced(&mut connection.conversation(&conversation)).await;
+    let run = delegated(&messages).remove(0).workflow.expect("主機說了是哪一次");
+    let mut updates = connection.workflow(&conversation, &run);
+    let WorkflowProgress::Known(workflow) = next_progress(&mut updates).await else {
+        panic!()
+    };
+    assert_eq!((workflow.current_phase, workflow.phase_count), (Some(2), Some(3)));
+    assert!(workflow.can_stop);
+
+    let watcher = host.connect_read_only(way).await;
+    assert_eq!(within(watcher.stop_workflow(&chat, &run)).await, Err(Error::ReadOnly));
+    assert_eq!(sent_keys(&host.herdr), Vec::<Value>::new());
+
+    let ending = async {
+        host.herdr.wait_until(|herdr| sent_keys(herdr).contains(&json!(["x"]))).await;
+        home.append(&told_to_have_ended("w1", "killed"));
+    };
+    let (stopped, ()) = tokio::join!(within(connection.stop_workflow(&chat, &run)), ending);
+    assert_eq!(stopped, Ok(StopOneOutcome::Stopped));
+    let WorkflowProgress::Known(workflow) = next_progress(&mut updates).await else {
+        panic!()
+    };
+    assert!(!workflow.can_stop, "紀錄還沒換成結束的樣子,也知道不能再停");
+    assert_eq!(within(connection.stop_workflow(&chat, &run)).await, Ok(StopOneOutcome::Gone));
+}
+
+async fn next_output(updates: &mut RunningOutputUpdates) -> RunningOutput {
+    within(updates.next()).await.expect("還連著").unwrap()
+}
+
+async fn a_running_command_is_watched_until_its_result_is_in(way: Way) {
+    let home = Home::new();
+    let running = |call: &str| {
+        let mut line: Value = serde_json::from_str(&asks(&format!("a-{call}"), call, "Bash", json!({"command": "make"}))).unwrap();
+        line["message"]["id"] = json!("m1");
+        line["timestamp"] = json!("2020-01-01T00:00:00.000Z");
+        format!("{line}\n")
+    };
+    home.write(&running("call-1"));
+    let tasks = home.path().join("claude-tmp/-Users-demo-Projects-ledger/session-w1-p1/tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    let output = tasks.join("b1.output");
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect_read_only(way).await;
+    assert!(connection.supports(Capability::RunningOutput));
+    let conversation = within(connection.chats()).await.unwrap().remove(0).conversation.unwrap();
+
+    let mut updates = connection.running_output(&conversation, "call-1");
+    assert_eq!(next_output(&mut updates).await, RunningOutput::Unsupported, "還沒有輸出的檔案");
+    std::fs::write(&output, "line 1\n").unwrap();
+    let RunningOutput::Running(shown) = next_output(&mut updates).await else {
+        panic!()
+    };
+    assert_eq!(
+        (shown.text.as_str(), shown.is_partial, shown.lines, shown.total_bytes),
+        ("line 1\n", false, Some(1), 7)
+    );
+    std::fs::write(&output, "line 1\nline 2\n").unwrap();
+    let RunningOutput::Running(shown) = next_output(&mut updates).await else {
+        panic!()
+    };
+    assert_eq!((shown.text.as_str(), shown.lines), ("line 1\nline 2\n", Some(2)));
+
+    std::fs::remove_file(&output).unwrap();
+    home.write(&(running("call-1") + &answers("u1", "call-1", "line 1\nline 2\nline 3")));
+    assert_eq!(next_output(&mut updates).await, RunningOutput::Finished(None));
+    let (messages, _) = replaced(&mut connection.conversation(&conversation)).await;
+    let result = messages.iter().flat_map(|message| &message.parts).find_map(|part| match part {
+        Part::ToolResult { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(result, Some("line 1\nline 2\nline 3"), "完整結果在對話裡");
+    assert!(
+        tokio::time::timeout(quiet_window(Duration::from_secs(3)), updates.next()).await.is_err(),
+        "結束之後沒有別的變化"
+    );
 }
 
 fn excerpts(messages: &[Message]) -> Vec<OutputId> {
@@ -406,7 +516,9 @@ crate::each_way! {
     stopping_one_with_an_unknown_outcome_is_not_repeated
     an_agent_working_for_another_is_listed_and_its_conversation_is_read_like_any_other
     a_workflow_is_followed_until_it_ends
+    one_workflow_tells_its_phase_and_is_stopped_while_the_others_go_on
     a_long_tool_output_is_read_a_page_at_a_time
+    a_running_command_is_watched_until_its_result_is_in
     background_agents_are_stopped_and_what_cannot_be_stopped_is_told
     stopping_the_background_with_an_unknown_outcome_is_not_repeated
 }

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use crate::protocol::{TranscriptWorkflowKind, WorkflowAgent, WorkflowAgentState, WorkflowPhase, WorkflowRun};
+use crate::workflow_script::declared_phases;
 
 /// journal 裡認得的行種類;一行都沒有就是認不得。
 const JOURNAL_TYPES: [&str; 3] = ["launched", "started", "result"];
@@ -17,6 +18,19 @@ pub fn parse(source: TranscriptWorkflowKind, content: &str) -> Option<WorkflowRu
         TranscriptWorkflowKind::Journal => parse_journal(content),
         TranscriptWorkflowKind::Unrecognized => None,
     }
+}
+
+/// 補上是第幾個階段與總數。總數看腳本宣告的;執行中是已經開始的階段裡宣告順序最後的那一個,有沒宣告過的就不知道。
+pub fn with_phase_position(mut run: WorkflowRun, script: Option<&str>) -> WorkflowRun {
+    let Some(declared) = script.and_then(declared_phases) else {
+        return run;
+    };
+    let position = |phase: &WorkflowPhase| declared.iter().position(|title| *title == phase.title);
+    let started: Option<Vec<usize>> = run.phases.iter().map(position).collect();
+    let current = started.filter(|_| run.is_running).and_then(|started| started.into_iter().max());
+    run.current_phase = current.and_then(|current| i64::try_from(current + 1).ok());
+    run.phase_count = i64::try_from(declared.len()).ok();
+    run
 }
 
 /// run 檔(寬鬆解析):不是完整的 JSON 物件(例如寫一半)就是認不得。
@@ -94,6 +108,8 @@ fn parse_run_file(content: &str) -> Option<WorkflowRun> {
         duration_ms: integer(object.get("durationMs")),
         agent_count: integer(object.get("agentCount")),
         total_tokens: integer(object.get("totalTokens")),
+        current_phase: None,
+        phase_count: None,
     })
 }
 
@@ -170,6 +186,8 @@ fn parse_journal(content: &str) -> Option<WorkflowRun> {
         duration_ms: None,
         agent_count: None,
         total_tokens: None,
+        current_phase: None,
+        phase_count: None,
     })
 }
 

@@ -144,7 +144,7 @@ fn run_version(environment: HostEnvironment) -> ExitCode {
         Ok(latest) if check.update_available() => println!("latest: {latest} (update available, run: {update_command})"),
         Ok(latest) if check.installed.is_some() => println!("latest: {latest} (up to date)"),
         Ok(latest) => println!("latest: {latest}"),
-        Err(UpdateError::Network(message)) => println!("latest: unknown ({message})"),
+        Err(UpdateError::Network(message) | UpdateError::RateLimited(message)) => println!("latest: unknown ({message})"),
         Err(error) => println!("latest: unknown ({error})"),
     }
     if check.installed.is_some() {

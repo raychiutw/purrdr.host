@@ -341,6 +341,8 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "agent_controls_ultracode",
             "agent_stop",
             "agent_stop_one",
+            "workflow_stop",
+            "running_tool_output",
             "ade_status",
             "ade_creates",
             "git_renames",

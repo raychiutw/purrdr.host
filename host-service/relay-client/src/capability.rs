@@ -19,6 +19,8 @@ pub enum Capability {
     Stop,
     /// 列出聊天還在跑的背景 Agent,只停其中一個。
     StopOne,
+    /// 只停一個 workflow。
+    StopWorkflow,
     /// 對 Agent 送 Ctrl-C。
     ForceStop,
     /// 接收與回答核准。
@@ -69,6 +71,10 @@ pub enum Capability {
     Creations,
     /// 在其他來源列出專案與選項,新增專案對話、Bot 與 Bot 群組;連線時要求了其他來源才會有。現在能不能新增看 [`Connection::creations`](crate::Connection::creations)。
     SourceCreation,
+    /// 在其他來源新增不屬於專案的一般聊天,見 [`Connection::create_plain_chat`](crate::Connection::create_plain_chat);連線時要求了其他來源才會有。
+    PlainChatCreation,
+    /// 其他來源的聊天會說有幾個背景工作、正在用什麼工具,停止時也會說一起停了幾個;連線時要求了其他來源才會有。
+    OtherBackgroundWork,
     /// 列出權限模式,並在啟動 Agent 時指定。
     PermissionModes,
     /// 讀取執行中的 Agent 現在的模型、推理強度與權限模式。
@@ -85,6 +91,8 @@ pub enum Capability {
     Workflows,
     /// 讀取只有摘錄的工具結果的全文。
     ToolOutput,
+    /// 讀取工具執行中的輸出。
+    RunningOutput,
     /// 讀取工作資料夾裡改過的檔案與差異。
     Changes,
     /// 認出改名的檔案;沒有的話是一個刪除加一個新檔。
@@ -152,6 +160,7 @@ impl Capability {
             Capability::Suggestions => Sign::Feature("pane_screen_state", (0, 27, 0)),
             Capability::Stop => Sign::Feature("agent_stop", (0, 30, 0)),
             Capability::StopOne => Sign::Feature("agent_stop_one", (0, 31, 0)),
+            Capability::StopWorkflow => Sign::Feature("workflow_stop", (0, 31, 0)),
             Capability::ForceStop => Sign::Since((0, 7, 0)),
             Capability::Approvals => Sign::Feature("agent_requests", (0, 20, 0)),
             Capability::ApprovalCompleteness => Sign::Feature("approval_completeness", (0, 31, 0)),
@@ -177,6 +186,8 @@ impl Capability {
             Capability::Ades => Sign::Feature("ade_status", (0, 31, 0)),
             Capability::Creations => Sign::Feature("ade_creates", (0, 31, 0)),
             Capability::SourceCreation => Sign::Feature("agent_source_create", (0, 31, 0)),
+            Capability::PlainChatCreation => Sign::Feature("agent_source_create_chat", (0, 31, 0)),
+            Capability::OtherBackgroundWork => Sign::Feature("agent_background_work", (0, 31, 0)),
             Capability::PermissionModes => Sign::Feature("launch_permission_modes", (0, 31, 0)),
             Capability::Controls => Sign::Feature("agent_controls", (0, 27, 0)),
             Capability::SwitchControls => Sign::Feature("agent_controls_switch", (0, 27, 0)),
@@ -185,6 +196,7 @@ impl Capability {
             Capability::Usage => Sign::Since((0, 19, 0)),
             Capability::Workflows => Sign::Feature("workflow_parsed", (0, 22, 0)),
             Capability::ToolOutput => Sign::Feature("paged_tool_output", (0, 23, 0)),
+            Capability::RunningOutput => Sign::Feature("running_tool_output", (0, 31, 0)),
             Capability::Changes => Sign::Since((0, 7, 0)),
             Capability::Renames => Sign::Feature("git_renames", (0, 31, 0)),
             Capability::SlashCommands => Sign::Feature("slash_list_agents", (0, 29, 1)),
@@ -223,7 +235,12 @@ impl Capability {
     fn is_only_on_request(self) -> bool {
         matches!(
             self,
-            Capability::OtherTerminalSizes | Capability::OtherControls | Capability::OtherUsage | Capability::SourceCreation
+            Capability::OtherTerminalSizes
+                | Capability::OtherControls
+                | Capability::OtherUsage
+                | Capability::SourceCreation
+                | Capability::PlainChatCreation
+                | Capability::OtherBackgroundWork
         )
     }
 }

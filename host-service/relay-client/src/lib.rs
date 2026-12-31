@@ -50,6 +50,7 @@ mod relay_setup_code;
 mod relay_usage;
 mod requests;
 mod resume;
+mod running_output;
 mod screen;
 mod secure_wire;
 mod send;
@@ -105,23 +106,25 @@ pub use error::Error;
 pub use file_management::{
     AllowedRoot, AllowedRoots, FileCount, FileEntry, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName, SameNameOutcome,
 };
-pub use files::{FILE_LIMIT, HostFile};
+pub use files::{FILE_LIMIT, FileDetails, HostFile};
 pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
 pub use herdr_setup::{HerdrSetup, HerdrSetupFailure, HerdrSetupPhase, HerdrState};
 pub use herdr_update::{HerdrByCommand, HerdrUpdateFailure, HerdrUpdateProgress, HerdrUpdateWay, HerdrVersions, NewestHerdr};
-pub use host_service::{HostServiceStatus, HostServiceUpdate, LastUpdate, StartedUpdate, UpdateChannel, UpdateProgress};
+pub use host_service::{HostServiceStatus, HostServiceUpdate, LastUpdate, StartedUpdate, UpdateChannel, UpdateFailure, UpdateOutcome, UpdateProgress};
 pub use host_setup::{
     HostChange, HostInstall, HostRemoval, HostServicePresence, HostServiceRelease, HostSetupError, InstallStage, InstalledHostService, RELEASES, SshHost,
     SshLook,
 };
 pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
-pub use message::{AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, Message, OutputId, Part, Role, TaskId, WorkflowId};
+pub use message::{
+    AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, ImageSource, Message, OutputId, Part, Role, TaskId, WorkflowId,
+};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
 pub use new_devices::{NewDevice, NewDeviceAnswer, NewDeviceChange, NewDeviceEnd, NewDeviceId, NewDevices};
 pub use notes::{Note, NoteAction};
-pub use other_sources::{Ability, ChatSource, OtherChat, OtherChatUpdates, OtherChats, SourceId, SourceState};
+pub use other_sources::{Ability, Activity, BackgroundWork, ChatSource, OtherChat, OtherChatUpdates, OtherChats, SourceId, SourceState};
 pub use pairing::{Cancelled, Pairing, Stage};
 pub use refresh::Refresher;
 pub use relay_service::{RelayDeploy, RelayDeployStep, RelayDeployed, RelayDeployment, RelayServiceChange, RelayServiceStatus, relay_service_version};
@@ -131,20 +134,22 @@ pub use requests::{
     AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Completeness, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question,
     QuestionOption, QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
 };
+pub use running_output::{OutputSoFar, RunningOutput, RunningOutputUpdates};
 pub use send::{Delivery, OutgoingMessage};
 pub use sessions::{PastSession, PastSessions, SessionId};
 pub use shells::{OpenedShell, Shell, ShellId};
 pub use slash_commands::{CommandSource, SlashCommand, SlashCommands};
 pub use source_creation::{
-    AgentChoices, AgentFor, BotChat, BotId, ChatOpening, ChatPlace, FirstMessage, NewBot, NewBotGroup, NewSourceChat, ProjectId, ProjectWorkspace,
-    ProjectWorkspaceId, SourceAgent, SourceAgents, SourceBot, SourceChatOutcome, SourceModel, SourceProject,
+    AgentChoices, AgentFor, BotChat, BotId, ChatOpening, ChatPlace, FirstMessage, NewBot, NewBotGroup, NewPlainChat, NewSourceChat, PlainChatCreated,
+    PlainChatField, PlainChatFieldName, PlainChatForm, ProjectId, ProjectWorkspace, ProjectWorkspaceId, SourceAgent, SourceAgents, SourceBot,
+    SourceChatOutcome, SourceModel, SourceProject,
 };
 pub use ssh::{SshJoin, SshSettings};
 pub use ssh_destination::SshDestination;
 pub use ssh_host_key::SshHostKey;
 pub use status::{ConnectionStatus, ConnectionStatuses};
 pub use status_bar::StatusBar;
-pub use stop::{BackgroundAgent, ForceStopOutcome, OtherStopOutcome, StopOneOutcome, StopOutcome, StopReport};
+pub use stop::{BackgroundAgent, ForceStopOutcome, OtherStopOutcome, OtherStopReport, StopOneOutcome, StopOutcome, StopReport};
 pub use suggestions::{SuggestionChange, Suggestions};
 pub use tailscale_sign_in::{TailscaleSignIn, TailscaleSignIns};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalOpening, TerminalSize};

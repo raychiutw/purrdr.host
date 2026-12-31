@@ -9,7 +9,7 @@ use super::system::{HostSystem, spawn_update_helper};
 use super::{HostEnvironment, InstallError, InstallPlatform, InstallRecord, ServiceLayout, autostart, read_install_record, service_arguments};
 use crate::running_service;
 use crate::text_format::rfc3339;
-use crate::update::{Clock, InstallLocation, UpdateError, UpdateEvent, UpdateLauncher, UpdateLock, UpdateRecord, Version, system_clock};
+use crate::update::{Clock, InstallLocation, UpdateDetails, UpdateError, UpdateEvent, UpdateLauncher, UpdateLock, UpdateRecord, Version, system_clock};
 use crate::update_push::{HttpPushTransport, PushTransport, UpdateEventPush};
 
 /// 替換時留下的舊執行檔副檔名。
@@ -26,6 +26,8 @@ const FAILED_SUFFIX: &str = ".failed";
 static NEXT_STAGING: AtomicU64 = AtomicU64::new(0);
 /// 立即更新的占位多久沒被更新程序接手就失效。
 const LAUNCH_RESERVATION_DURATION: Duration = Duration::from_secs(2 * 60);
+/// `update.json` 裡可以判讀的結果。
+const DETAILS: &str = "details";
 /// `update.json` 裡占位時間的欄位。
 const LAUNCH_RESERVED_AT: &str = "launch_reserved_at";
 
@@ -265,6 +267,11 @@ impl<S: HostSystem> InstallLocation for InstalledService<S> {
         let mut status = self.update_status();
         status.insert("checked_at".into(), checked_at.clone().into());
         status.insert("result".into(), record.result.clone().into());
+        let details = record.details.clone().map(|details| DetailsOf {
+            checked_at: checked_at.clone(),
+            details,
+        });
+        status.insert(DETAILS.into(), serde_json::to_value(details).expect("可序列化"));
         self.write_update_status(&status);
         let log = self.layout().log_file().with_file_name("update.log");
         if let Some(directory) = log.parent() {
@@ -281,6 +288,7 @@ impl<S: HostSystem> InstallLocation for InstalledService<S> {
         Some(UpdateRecord {
             checked_at: humantime::parse_rfc3339(status["checked_at"].as_str()?).ok()?,
             result: status["result"].as_str()?.to_owned(),
+            details: DetailsOf::read(&status),
         })
     }
 
@@ -395,6 +403,21 @@ fn install_failure(error: InstallError) -> UpdateError {
     match error {
         InstallError::Autostart(message) | InstallError::Io(message) => UpdateError::Io(message),
         other => UpdateError::Io(other.to_string().lines().next().unwrap_or_default().to_owned()),
+    }
+}
+
+/// `update.json` 裡可以判讀的結果,附上它說的是哪一次:較舊的主機服務改寫結果時會把這一欄原樣留著。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DetailsOf {
+    checked_at: String,
+    #[serde(flatten)]
+    details: UpdateDetails,
+}
+
+impl DetailsOf {
+    fn read(status: &serde_json::Value) -> Option<UpdateDetails> {
+        let written: DetailsOf = serde_json::from_value(status.get(DETAILS)?.clone()).ok()?;
+        (status["checked_at"] == written.checked_at.as_str()).then_some(written.details)
     }
 }
 

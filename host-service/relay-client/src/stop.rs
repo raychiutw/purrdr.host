@@ -10,8 +10,8 @@ use crate::capability::Capability;
 use crate::chats::{self, Chat, ChatId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
-use crate::message::TaskId;
-use crate::other_sources::{Ability, OtherChat};
+use crate::message::{TaskId, WorkflowId};
+use crate::other_sources::{Ability, BackgroundWork, OtherChat};
 
 /// 主機要在 Agent 的清單裡一步一步找到它,每一步都等畫面。
 const STOP_ONE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -77,6 +77,15 @@ pub enum StopOneOutcome {
     NeedsAnswer,
     /// 主機在終端機上找不到它;到終端機處理。
     NotStopped,
+}
+
+/// 要求停止 herdr 以外的聊天的結果,連同一起停了什麼。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OtherStopReport {
+    pub outcome: OtherStopOutcome,
+    /// 跟著停掉的背景工作;主機不知道或太舊時是空的,不要當成沒有。
+    pub stopped_background: Option<BackgroundWork>,
 }
 
 /// 要求停止 herdr 以外的聊天的結果。
@@ -146,51 +155,72 @@ pub(crate) async fn stop_one(host: &Host, chat: &Chat, task: &TaskId) -> Result<
     if result.is_left_on_agent == Some(true) {
         return Ok(StopOneOutcome::TerminalLeftOnIt);
     }
-    Ok(match result.outcome {
-        AgentStopOutcome::Stopped if result.leaves_shells == Some(true) => match report(&result).background_commands {
+    if result.outcome == AgentStopOutcome::Stopped && result.leaves_shells == Some(true) {
+        return Ok(match report(&result).background_commands {
             Some(0) => StopOneOutcome::Stopped,
             left => StopOneOutcome::StoppedLeavingCommands(left),
-        },
-        AgentStopOutcome::Stopped => StopOneOutcome::Stopped,
-        AgentStopOutcome::Gone => StopOneOutcome::Gone,
-        AgentStopOutcome::Unsupported => StopOneOutcome::Unsupported,
-        AgentStopOutcome::Ambiguous => StopOneOutcome::CannotTellApart,
-        AgentStopOutcome::InputNotEmpty => StopOneOutcome::HasDraft,
-        AgentStopOutcome::Blocked => StopOneOutcome::NeedsAnswer,
-        AgentStopOutcome::Unreadable => StopOneOutcome::NotStopped,
+        });
+    }
+    outcome_of_one(result.outcome)
+}
+
+pub(crate) async fn stop_workflow(host: &Host, chat: &Chat, workflow: &WorkflowId) -> Result<StopOneOutcome, Error> {
+    let ask = asking(&chat.id, chat.session(), AgentStopTarget::Workflow, Some(workflow.0.clone()));
+    let result = stop_behind(host, chat, Capability::StopWorkflow, STOP_ONE_TIMEOUT, ask).await?;
+    outcome_of_one(result.outcome)
+}
+
+fn outcome_of_one(outcome: AgentStopOutcome) -> Result<StopOneOutcome, Error> {
+    match outcome {
+        AgentStopOutcome::Stopped => Ok(StopOneOutcome::Stopped),
+        AgentStopOutcome::Gone => Ok(StopOneOutcome::Gone),
+        AgentStopOutcome::Unsupported => Ok(StopOneOutcome::Unsupported),
+        AgentStopOutcome::Ambiguous => Ok(StopOneOutcome::CannotTellApart),
+        AgentStopOutcome::InputNotEmpty => Ok(StopOneOutcome::HasDraft),
+        AgentStopOutcome::Blocked => Ok(StopOneOutcome::NeedsAnswer),
+        AgentStopOutcome::Unreadable => Ok(StopOneOutcome::NotStopped),
         AgentStopOutcome::NotStopped
         | AgentStopOutcome::Accepted
         | AgentStopOutcome::NothingRunning
         | AgentStopOutcome::BackgroundOnly
-        | AgentStopOutcome::Unrecognized => {
-            return Err(Error::OutcomeUnknown);
-        }
-    })
+        | AgentStopOutcome::Unrecognized => Err(Error::OutcomeUnknown),
+    }
 }
 
-pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherStopOutcome, Error> {
+pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherStopReport, Error> {
     host.may_write()?;
     host.require(Capability::OtherSources)?;
     chat.require(Ability::Stop)?;
     let ask = asking(&chat.id, chat.session.clone(), AgentStopTarget::Turn, None);
     match host.change(Capability::OtherSources, REQUEST_TIMEOUT, Error::HostTooOld, ask).await? {
-        ServerMessage::AgentStopResult(result) => match result.outcome {
-            AgentStopOutcome::Stopped => Ok(OtherStopOutcome::Stopped),
-            AgentStopOutcome::Accepted => Ok(OtherStopOutcome::Requested),
-            _ => Err(Error::OutcomeUnknown),
-        },
+        ServerMessage::AgentStopResult(result) => {
+            let outcome = match result.outcome {
+                AgentStopOutcome::Stopped => OtherStopOutcome::Stopped,
+                AgentStopOutcome::Accepted => OtherStopOutcome::Requested,
+                _ => return Err(Error::OutcomeUnknown),
+            };
+            Ok(OtherStopReport {
+                outcome,
+                stopped_background: result.stopped_background.as_ref().and_then(BackgroundWork::of),
+            })
+        }
         _ => Err(Error::OutcomeUnknown),
     }
 }
 
-fn asking(chat: &ChatId, expected_session: Option<String>, target: AgentStopTarget, agent_id: Option<String>) -> impl FnOnce(String) -> ClientMessage {
+fn asking(chat: &ChatId, expected_session: Option<String>, target: AgentStopTarget, which: Option<String>) -> impl FnOnce(String) -> ClientMessage {
     let pane_id = chat.0.clone();
+    let (agent_id, run_id) = match target {
+        AgentStopTarget::Workflow => (None, which),
+        _ => (which, None),
+    };
     move |request_id| {
         ClientMessage::AgentStop(AgentStop {
             request_id,
             pane_id,
             target,
             agent_id,
+            run_id,
             expected_session,
         })
     }

@@ -26,7 +26,7 @@ use crate::deadline::Deadline;
 use crate::devices::{self, DeviceId, PairedDevice};
 use crate::error::Error;
 use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName};
-use crate::files::{self, HostFile};
+use crate::files::{self, FileDetails, HostFile};
 use crate::folders::{self, FolderListing};
 use crate::herdr_setup::{self, HerdrSetup};
 use crate::herdr_update::{self, HerdrUpdateProgress, HerdrVersions};
@@ -42,16 +42,18 @@ use crate::relay_credentials;
 use crate::relay_usage::{self, HostRelay};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
+use crate::running_output::RunningOutputUpdates;
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::sessions::{self, PastSessions};
 use crate::shells::{self, OpenedShell, Shell, ShellId};
 use crate::slash_commands::{self, SlashCommands};
 use crate::source_creation::{
-    self, AgentChoices, AgentFor, BotChat, NewBot, NewBotGroup, NewSourceChat, ProjectId, SourceAgents, SourceBot, SourceChatOutcome, SourceProject,
+    self, AgentChoices, AgentFor, BotChat, NewBot, NewBotGroup, NewPlainChat, NewSourceChat, PlainChatCreated, PlainChatForm, ProjectId, SourceAgents,
+    SourceBot, SourceChatOutcome, SourceProject,
 };
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::status_bar::{self, StatusBar};
-use crate::stop::{self, BackgroundAgent, ForceStopOutcome, OtherStopOutcome, StopOneOutcome, StopReport};
+use crate::stop::{self, BackgroundAgent, ForceStopOutcome, OtherStopOutcome, OtherStopReport, StopOneOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalOpening, TerminalSize};
 use crate::text_files::{self, TextFile, TextSave, TextVersion};
@@ -248,6 +250,23 @@ impl Connection {
         source_creation::create_chat(&self.host, new).await
     }
 
+    /// 新增不屬於專案的一般聊天時要填什麼、可以選哪些 Agent;每次都重新問。需要 [`Capability::PlainChatCreation`]。
+    /// 選了 Agent 之後用 [`Connection::plain_chat_choices`] 看它的模型。
+    pub async fn plain_chat_form(&self, source: &SourceId) -> Result<PlainChatForm, Error> {
+        source_creation::plain_chat_form(&self.host, source).await
+    }
+
+    /// 同 [`Connection::agent_choices`],用在一般聊天。
+    pub async fn plain_chat_choices(&self, source: &SourceId, agent: &AgentKind) -> Result<AgentChoices, Error> {
+        source_creation::plain_chat_choices(&self.host, source, agent).await
+    }
+
+    /// 在來源新增一段不屬於專案的一般聊天,可能要一兩分鐘;資料夾由來源決定。說明原因的錯誤都是什麼都沒建立。
+    /// 重送同 [`Connection::create_source_chat`]。
+    pub async fn create_plain_chat(&self, new: &NewPlainChat) -> Result<PlainChatCreated, Error> {
+        source_creation::create_plain_chat(&self.host, new).await
+    }
+
     /// 新增 Bot 並替它開一段聊天。重送同 [`Connection::create_source_chat`]。
     /// 名稱重複是 [`Error::NameTaken`],不能用是 [`Error::InvalidName`],Bot 功能關閉是 [`Error::FeatureTurnedOff`]。
     pub async fn create_bot(&self, new: &NewBot) -> Result<BotChat, Error> {
@@ -377,6 +396,11 @@ impl Connection {
     /// 停止 herdr 以外的聊天;沒有 [`Ability::Stop`](crate::Ability::Stop) 時是 [`Error::ActionUnsupported`]。和 [`Connection::stop`] 不同,背景工作可能會一起停:
     /// 有的工具只能結束整個 Agent,主機不說是哪一種,停之前先告訴使用者。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn stop_other(&self, chat: &OtherChat) -> Result<OtherStopOutcome, Error> {
+        Ok(stop::stop_other(&self.host, chat).await?.outcome)
+    }
+
+    /// 同 [`Connection::stop_other`],另外說有幾個背景工作跟著停了。
+    pub async fn stop_other_and_report(&self, chat: &OtherChat) -> Result<OtherStopReport, Error> {
         stop::stop_other(&self.host, chat).await
     }
 
@@ -397,6 +421,12 @@ impl Connection {
         stop::stop_one(&self.host, chat, task).await
     }
 
+    /// 只停一個 workflow,Agent 這一輪、其他 workflow、背景 Agent 與背景指令照常;`workflow` 是啟動它的那個 [`DelegationResult::WorkflowStarted`](crate::DelegationResult::WorkflowStarted) 說的。需要 [`Capability::StopWorkflow`],能不能停看 [`Workflow::can_stop`](crate::Workflow::can_stop)。
+    /// 已經結束是 [`StopOneOutcome::Gone`],在終端機上找不到是 [`StopOneOutcome::NotStopped`],要求停止了但主機沒看到它停下來是 [`Error::OutcomeUnknown`],不自動重送。
+    pub async fn stop_workflow(&self, chat: &Chat, workflow: &WorkflowId) -> Result<StopOneOutcome, Error> {
+        stop::stop_workflow(&self.host, chat, workflow).await
+    }
+
     /// 聊天的 Agent 工作資料夾裡改過的檔案,和最後一次 commit 比;資料夾是 Git 專案的子資料夾時只有它底下的。不在 Git 專案裡是 [`Error::NotGitProject`]。
     pub async fn changes(&self, chat: &Chat) -> Result<Changes, Error> {
         changes::list(&self.host, chat).await
@@ -415,6 +445,12 @@ impl Connection {
     /// 跟著對話裡啟動的一個 workflow 的進度。`conversation` 是啟動它的那個對話。
     pub fn workflow(&self, conversation: &ConversationId, workflow: &WorkflowId) -> WorkflowUpdates {
         WorkflowUpdates::start(self.host.clone(), conversation.clone(), workflow.clone())
+    }
+
+    /// 看著一個工具呼叫執行中的輸出;`call` 是 [`Part::ToolCall`](crate::Part::ToolCall) 的,`conversation` 是有它的那個對話。需要 [`Capability::RunningOutput`]。
+    /// 每兩秒問一次主機,只在有人看的時候開著,不看就放掉。
+    pub fn running_output(&self, conversation: &ConversationId, call: &str) -> RunningOutputUpdates {
+        RunningOutputUpdates::start(self.host.clone(), conversation.clone(), call.to_owned())
     }
 
     /// 讀一頁工具結果的全文,`from` 先給 0,之後給 [`OutputPage::next`]。`conversation` 是有這個結果的那個對話。
@@ -440,6 +476,11 @@ impl Connection {
     /// 直接連線斷掉重連後,主機不記得開過哪些對話:後一種要先重新開啟對話,不然是 [`Error::FileNotAllowed`]。
     pub async fn find_file(&self, path: &str) -> Result<HostFile, Error> {
         files::find(&self.host, path).await
+    }
+
+    /// 查詢主機上的一個檔案有多大、能不能直接讀、能不能存到這台電腦;太大而不能直接讀的也查得到,其他的錯誤與能查的範圍同 [`Connection::find_file`]。
+    pub async fn file_details(&self, path: &str) -> Result<FileDetails, Error> {
+        files::details(&self.host, path).await
     }
 
     /// 讀取查詢到的檔案的內容,每讀完一塊以已經讀了幾 bytes 呼叫 `progress`。查詢之後檔案被改過就是 [`Error::FileChanged`],不會拼出兩個版本。可以取消。
@@ -1164,7 +1205,7 @@ mod tests {
     use crate::todos::{Todo, TodoStatus, Todos};
     use crate::{
         AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, HostRelayState, LastConnected, NewDeviceChange, NewDeviceEnd,
-        PermissionMode, RequestChange, RequestContent, SwitchOutcome, UpdateProgress,
+        PermissionMode, RequestChange, RequestContent, SwitchOutcome, UpdateFailure, UpdateOutcome, UpdateProgress,
     };
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
@@ -2249,6 +2290,21 @@ mod tests {
         let results: Vec<_> = deleted.unwrap().into_iter().map(|item| item.result).collect();
         assert_eq!(results, [Ok(()), Err(Error::OutcomeUnknown), Err(Error::OutcomeUnknown)]);
 
+        let counting = async {
+            let asked = host.request().await;
+            let results = json!([
+                {"path": "/a", "ok": false, "error_code": "files_in_use", "deleted": {"files": 4, "directories": 1}, "remaining": {"files": 2, "directories": 3}},
+                {"path": "/b", "ok": false, "error_code": "files_permission_denied", "deleted": {"files": 0, "directories": 0}},
+                {"path": "/c", "ok": false, "error_code": "files_in_use"}
+            ]);
+            host.reply(json!({"type": "files.delete.result", "request_id": asked["request_id"], "results": results}))
+                .await;
+        };
+        let (deleted, ()) = tokio::join!(connection.delete_files(&paths), counting);
+        let told = |count: Option<crate::FileCount>| count.map(|count| (count.files, count.folders));
+        let counts: Vec<_> = deleted.unwrap().iter().map(|item| (told(item.deleted), told(item.remaining))).collect();
+        assert_eq!(counts, [(Some((4, 1)), Some((2, 3))), (Some((0, 0)), None), (None, None)]);
+
         for counts in [false, true] {
             let lost = async {
                 assert_eq!(host.request().await["type"], "files.delete");
@@ -2741,6 +2797,54 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_last_update_says_what_happened_and_an_old_host_only_has_words() {
+        let (_relay, connection, mut host) = connected().await;
+        let words = json!({"checked_at": "2026-12-30T01:00:00Z", "result": "update failed: no route"});
+        let failed = |failure: &str| json!({"id": "f1", "outcome": "failed", "to_version": "0.31.0", "failure": failure});
+        let cases = [
+            (json!({}), None, None),
+            (
+                json!({"id": "u1", "outcome": "updated", "to_version": "0.31.0"}),
+                Some(UpdateOutcome::Updated),
+                Some("u1"),
+            ),
+            (json!({"id": "u1", "outcome": "up_to_date"}), Some(UpdateOutcome::UpToDate), Some("u1")),
+            (json!({"id": "u1", "outcome": "deferred"}), Some(UpdateOutcome::Deferred), Some("u1")),
+            (json!({"id": "u1", "outcome": "skipped"}), Some(UpdateOutcome::Skipped), Some("u1")),
+            (json!({"id": "u1", "outcome": "started"}), Some(UpdateOutcome::Started), Some("u1")),
+            (json!({"id": "u1", "outcome": "from_a_newer_host"}), None, Some("u1")),
+            (failed("check_failed"), Some(UpdateOutcome::Failed(Some(UpdateFailure::Check))), Some("f1")),
+            (
+                failed("rate_limited"),
+                Some(UpdateOutcome::Failed(Some(UpdateFailure::RateLimited))),
+                Some("f1"),
+            ),
+            (
+                failed("download_failed"),
+                Some(UpdateOutcome::Failed(Some(UpdateFailure::Download))),
+                Some("f1"),
+            ),
+            (failed("verify_failed"), Some(UpdateOutcome::Failed(Some(UpdateFailure::Verify))), Some("f1")),
+            (failed("install_failed"), Some(UpdateOutcome::Failed(Some(UpdateFailure::Install))), Some("f1")),
+            (failed("start_failed"), Some(UpdateOutcome::Failed(Some(UpdateFailure::Start))), Some("f1")),
+            (failed("from_a_newer_host"), Some(UpdateOutcome::Failed(None)), Some("f1")),
+        ];
+        for (more, outcome, id) in cases {
+            let mut last_update = words.clone();
+            last_update.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let answering = async {
+                let asked = host.request().await;
+                host.reply(host_service_status(&asked, &json!({"last_update": last_update}))).await;
+            };
+            let (status, ()) = tokio::join!(connection.host_service(), answering);
+            let last = status.unwrap().last_update.unwrap();
+            assert_eq!((last.outcome, last.id.as_deref()), (outcome, id), "{more}");
+            assert_eq!(last.to.as_deref(), more["to_version"].as_str(), "{more}");
+            assert_eq!(last.result, "update failed: no route");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_update_asked_for_after_the_host_already_changed_versions_is_not_taken_as_done() {
         let (mut relay, connection, host) = connected().await;
         host.relay_closes(None).await;
@@ -3149,6 +3253,8 @@ mod tests {
         assert_eq!(full, Err(Error::HostTooOld));
         let mut progress = connection.workflow(&conversation, &WorkflowId("w".to_owned()));
         assert_eq!(progress.next().await, Some(Err(Error::HostTooOld)));
+        let mut output = connection.running_output(&conversation, "call-1");
+        assert_eq!(output.next().await, Some(Err(Error::HostTooOld)));
 
         nothing_was_sent(&connection, &mut host).await;
     }
@@ -3200,6 +3306,45 @@ mod tests {
                 };
                 let (stopped, ()) = tokio::join!(connection.stop_one(&chat, &task), answering);
                 assert_eq!(stopped, expected, "{outcome} {more}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_one_workflow_is_only_asked_of_a_host_that_can_and_says_what_happened() {
+        let workflow = WorkflowId("wf_1".to_owned());
+        for features in [&["agent_stop", "agent_stop_one"][..], &["agent_stop", "workflow_stop"]] {
+            let (_relay, connection, mut host) = connected_with("0.30.0", features).await;
+            let listing = list(&connection);
+            let asked = host.request().await;
+            let mut listed = agents(&asked, "working");
+            listed["agents"][0]["session"] = json!({"source": "herdr:claude", "agent": "claude", "kind": "id", "value": "s"});
+            host.reply(listed).await;
+            let chat = listing.await.unwrap().unwrap().remove(0);
+            if !features.contains(&"workflow_stop") {
+                assert_eq!(connection.stop_workflow(&chat, &workflow).await, Err(Error::HostTooOld));
+                nothing_was_sent(&connection, &mut host).await;
+                continue;
+            }
+            for (outcome, expected) in [
+                ("stopped", Ok(StopOneOutcome::Stopped)),
+                ("gone", Ok(StopOneOutcome::Gone)),
+                ("ambiguous", Ok(StopOneOutcome::CannotTellApart)),
+                ("unsupported", Ok(StopOneOutcome::Unsupported)),
+                ("unreadable", Ok(StopOneOutcome::NotStopped)),
+                ("not_stopped", Err(Error::OutcomeUnknown)),
+            ] {
+                let answering = async {
+                    let asked = host.request().await;
+                    assert_eq!(
+                        (&asked["target"], &asked["run_id"], &asked["expected_session"], asked.get("agent_id")),
+                        (&json!("workflow"), &json!("wf_1"), &json!("s"), None)
+                    );
+                    host.reply(json!({"type": "agent.stop.result", "request_id": asked["request_id"], "target": "workflow", "outcome": outcome}))
+                        .await;
+                };
+                let (stopped, ()) = tokio::join!(connection.stop_workflow(&chat, &workflow), answering);
+                assert_eq!(stopped, expected, "{outcome}");
             }
         }
     }

@@ -136,6 +136,9 @@ pub enum TranscriptPart {
         stdout: String,
         stderr: String,
         is_truncated: bool,
+        /// 紀錄寫明的結束代碼;沒有寫就是不知道,不從輸出的文字猜。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i64>,
     },
     AgentFile(AgentFileReference),
     /// 認不得的內容區塊：保留原文(JSON),超過上限截斷。
@@ -594,10 +597,18 @@ fn shell_output(text: &str) -> TranscriptPart {
         stdout,
         stderr,
         is_truncated: stdout_truncated || stderr_truncated,
+        exit_code: exit_code(text),
     }
 }
 
-/// 「(Bash completed with no output)」視為空;HTML 跳脫只解一次,`<persisted-output>` 內不解;去 ANSI 與前後換行。
+/// `<bash-exit-code>` 接在兩段輸出之後、整段的最後;輸出裡長得一樣的字不算。
+fn exit_code(text: &str) -> Option<i64> {
+    let (output, code) = text.trim_end().strip_suffix("</bash-exit-code>")?.rsplit_once("<bash-exit-code>")?;
+    let follows_output = ["</bash-stdout>", "</bash-stderr>"].iter().any(|close| output.trim_end().ends_with(close));
+    follows_output.then(|| code.trim().parse().ok()).flatten()
+}
+
+/// 「(Bash completed with no output)」視為空;HTML 跳脫只解一次,`<persisted-output>` 內不解。
 fn shell_stream(raw: &str) -> (String, bool) {
     if raw.trim() == "(Bash completed with no output)" {
         return (String::new(), false);
@@ -614,7 +625,12 @@ fn shell_stream(raw: &str) -> (String, bool) {
         rest = &rest[body_start + close + "</persisted-output>".len()..];
     }
     decoded += &unescape_html(rest);
-    let text = strip_ansi(&decoded).trim_matches(['\r', '\n']).to_owned();
+    shell_text(&decoded)
+}
+
+/// 去 ANSI 與前後換行，超過上限截斷。
+pub(crate) fn shell_text(raw: &str) -> (String, bool) {
+    let text = strip_ansi(raw).trim_matches(['\r', '\n']).to_owned();
     if grapheme_count(&text) <= SHELL_OUTPUT_LIMIT {
         return (text, false);
     }

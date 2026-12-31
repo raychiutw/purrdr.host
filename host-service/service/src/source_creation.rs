@@ -1,4 +1,4 @@
-//! 在其他 Agent 來源新增專案對話、Bot 與 Bot 群組:`agent_source.*`。
+//! 在其他 Agent 來源新增一般聊天、專案對話、Bot 與 Bot 群組:`agent_source.*`。
 //!
 //! 能選什麼、名稱的規則與怎麼建立都由來源決定;這裡只管主機自己的限制:允許的資料夾,與使用者有沒有關掉略過權限。
 
@@ -23,10 +23,11 @@ pub(crate) struct SourceCreation<'a> {
 
 /// 請求要新增的那一個;不是剛好一個時是 `None`。
 pub(crate) fn requested(request: &AgentSourceCreate) -> Option<NewInSource> {
-    match (&request.project, &request.bot, &request.bot_group) {
-        (Some(chat), None, None) if chat.workspace_id.is_some() != chat.new_workspace_name.is_some() => Some(NewInSource::Chat(chat.clone())),
-        (None, Some(bot), None) => Some(NewInSource::Bot(bot.clone())),
-        (None, None, Some(group)) => Some(NewInSource::BotGroup(group.clone())),
+    match (&request.chat, &request.project, &request.bot, &request.bot_group) {
+        (Some(chat), None, None, None) => Some(NewInSource::PlainChat(chat.clone())),
+        (None, Some(chat), None, None) if chat.workspace_id.is_some() != chat.new_workspace_name.is_some() => Some(NewInSource::Chat(chat.clone())),
+        (None, None, Some(bot), None) => Some(NewInSource::Bot(bot.clone())),
+        (None, None, None, Some(group)) => Some(NewInSource::BotGroup(group.clone())),
         _ => None,
     }
 }
@@ -53,6 +54,7 @@ impl SourceCreation<'_> {
             default_agent: options.default_agent,
             choices: options.choices,
             bots: options.bots,
+            fields: options.fields,
         })
     }
 

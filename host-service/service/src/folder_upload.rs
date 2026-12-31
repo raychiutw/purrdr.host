@@ -38,6 +38,8 @@ pub(crate) enum FolderUploadFailure {
     TooLarge(String),
     /// 參數不合格、offset 不連續、gzip 損壞或內容與宣告的大小不符。
     Invalid(String),
+    /// 主機不收這個檔名。
+    UnusableName,
     /// 資料夾不存在或不是資料夾(不自動建立)。
     NotFound,
     /// 存取規則不允許(系統目錄、排除清單、敏感位置、敏感檔名,或資料夾在上傳途中被換掉)。
@@ -52,7 +54,7 @@ impl FolderUploadFailure {
     pub fn audit_result(&self) -> &'static str {
         match self {
             FolderUploadFailure::TooLarge(_) => "too_large",
-            FolderUploadFailure::Invalid(_) => "invalid",
+            FolderUploadFailure::Invalid(_) | FolderUploadFailure::UnusableName => "invalid",
             FolderUploadFailure::NotFound => "not_found",
             FolderUploadFailure::NotAllowed(_) => "denied",
             FolderUploadFailure::KindMismatch => "files_kind_mismatch",
@@ -140,6 +142,7 @@ fn is_forbidden(folder: &Path, state_directory: &Path) -> bool {
 
 fn name_failure(problem: NameProblem) -> FolderUploadFailure {
     match problem {
+        NameProblem::Unusable => FolderUploadFailure::UnusableName,
         NameProblem::Invalid => FolderUploadFailure::Invalid("name must be a plain file name without path separators or ..".to_owned()),
         NameProblem::Sensitive => FolderUploadFailure::NotAllowed("this file name is not allowed"),
     }

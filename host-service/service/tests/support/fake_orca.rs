@@ -100,6 +100,11 @@ struct Journal {
     suggestion: Value,
     /// Orca 結束過幾次這個對話的訂閱。
     ended: usize,
+    /// `None` 是舊版 Orca 沒有的欄位。
+    background: Option<Value>,
+    background_after_stop: Option<Value>,
+    /// 沒有在進行的一輪時還會回幾次對話內容,之後都失敗。
+    pages_at_rest: Option<usize>,
 }
 
 impl Journal {
@@ -675,6 +680,9 @@ impl Chats {
             let reaches = turn.map_or(journal.is_working(), |turn| journal.running_turn() == turn.as_str());
             if reaches && !journal.ignores_stops {
                 journal.end_turn();
+                if let Some(left) = journal.background_after_stop.take() {
+                    journal.background = Some(left);
+                }
             }
             let answer = |cancelled: bool| {
                 let mut value = json!({ "cancelled": cancelled });
@@ -900,7 +908,11 @@ impl FakeOrca {
                 confirms_after: Mutex::new(None),
                 first: Mutex::new(None),
                 behavior: Mutex::new(Behavior::Normal),
-                status: Mutex::new(recorded_status()),
+                status: Mutex::new({
+                    let mut status = recorded_status();
+                    status["floatingWorkspaceEnabled"] = json!(true);
+                    status
+                }),
                 paired: Mutex::new(true),
                 refused_once: Mutex::new(None),
                 held_method: Mutex::new(None),
@@ -1439,6 +1451,34 @@ impl FakeOrca {
         });
     }
 
+    /// 對話的背景工作換成這一份;狀態事件只帶還在跑的,沒有時不帶。
+    pub fn run_in_background(&self, session: &str, tasks: Value) {
+        self.change_chats(|chats| {
+            let live: Vec<Value> = tasks["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|child| child["membership"] == "live")
+                .cloned()
+                .collect();
+            let summary = chats.summaries.get_mut(session).unwrap().as_object_mut().unwrap();
+            match live.is_empty() {
+                true => _ = summary.remove("children"),
+                false => _ = summary.insert("children".to_owned(), json!(live)),
+            }
+            chats.journals.get_mut(session).unwrap().background = Some(tasks);
+        });
+    }
+
+    pub fn lose_history_at_rest_after(&self, session: &str, pages: usize) {
+        self.change_chats(|chats| chats.journals.get_mut(session).unwrap().pages_at_rest = Some(pages));
+    }
+
+    /// 停止這一輪之後剩下的背景工作。
+    pub fn leave_in_background_after_stop(&self, session: &str, tasks: Value) {
+        self.change_chats(|chats| chats.journals.get_mut(session).unwrap().background_after_stop = Some(tasks));
+    }
+
     pub fn wait_for_a_turn(&self, session: &str) {
         self.change_chats(|chats| {
             chats.journals.get_mut(session).unwrap().is_between_turns = true;
@@ -1568,6 +1608,19 @@ const GROUP_POST: &str = "bots.groups.send";
 const STRUCTURED: &str = "agent-session.structured.v1";
 pub const SUGGESTIONS: &str = "agent-session.prompt-suggestions.v1";
 
+/// 連線沒說看得懂的背景工作,Orca 不給:不能逐一停的整份變成沒有,個別的清單拿掉。
+fn shown_background(background: &Value, capabilities: &[Value]) -> Value {
+    let knows = |name: &str| capabilities.contains(&json!(format!("agent-session.background-task-{name}.v1")));
+    if !knows("stop") || !knows("row-stop") {
+        return Value::Null;
+    }
+    let mut shown = background.clone();
+    if let Some(shown) = shown.as_object_mut().filter(|_| !knows("child-views")) {
+        shown.remove("children");
+    }
+    shown
+}
+
 fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptions: &mut HashMap<String, Subscribed>) -> Result<Value, &'static str> {
     let method = request["method"].as_str().unwrap();
     let id = request["id"].as_str().unwrap().to_owned();
@@ -1654,8 +1707,17 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             Ok(naming_snapshot())
         }
         "agentSession.history" => {
-            let journal = chats.journals.get(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?;
-            Ok(journal.history(params))
+            let journal = chats.journals.get_mut(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?;
+            if !journal.is_working()
+                && let Some(left) = &mut journal.pages_at_rest
+            {
+                *left = left.checked_sub(1).ok_or("runtime_error")?;
+            }
+            let mut history = journal.history(params);
+            if let Some(background) = &journal.background {
+                history["page"]["backgroundTasks"] = shown_background(background, capabilities);
+            }
+            Ok(history)
         }
         "agentSession.subscribe" => {
             let known = &shared.status.lock().unwrap()["capabilities"];

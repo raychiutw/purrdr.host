@@ -142,6 +142,11 @@ impl Host {
         self.requests.upgrade().is_none_or(|requests| requests.is_closed())
     }
 
+    /// 等到連線不在了。
+    pub(crate) async fn gone(&self) {
+        self.leaving.closed().await;
+    }
+
     pub(crate) async fn request(&self, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
         self.ask(REQUEST_TIMEOUT, &Arc::default(), message).await
     }

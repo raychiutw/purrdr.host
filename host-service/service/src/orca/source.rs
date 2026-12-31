@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use super::actions;
 use super::answers;
+use super::background::{self, Background};
 use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
 use super::chats::{AwaitingAnswer, Chats, FolderChats, is_naming_only, is_terminal};
 use super::controls;
@@ -88,38 +89,54 @@ enum Found {
     Terminal(TerminalConversation),
 }
 
-type RequestsRead = (String, Option<Vec<SourceRequest>>);
-
-#[derive(Default)]
-struct RequestReads {
-    running: JoinSet<RequestsRead>,
+/// 在背景逐一問對話的某一樣東西,同一段對話同時只有一個在途。
+struct Reads<T> {
+    running: JoinSet<(String, T)>,
     /// 值是讀的途中又有變化,要再讀一次。
     sessions: HashMap<String, bool>,
 }
 
-impl RequestReads {
-    fn start(&mut self, calls: &OrcaCalls, session_id: String, awaited: Option<String>) {
+impl<T: Send + 'static> Reads<T> {
+    fn new() -> Self {
+        Reads {
+            running: JoinSet::new(),
+            sessions: HashMap::new(),
+        }
+    }
+
+    fn start<F: Future<Output = T> + Send + 'static>(&mut self, session_id: String, read: impl FnOnce(String) -> F) {
         if let Some(is_outdated) = self.sessions.get_mut(&session_id) {
             *is_outdated = true;
             return;
         }
         self.sessions.insert(session_id.clone(), false);
-        let calls = calls.clone();
-        self.running.spawn(async move {
-            let shown = requests::read(&calls, &session_id, awaited.as_deref()).await.ok();
-            (session_id, shown)
-        });
+        let reading = read(session_id.clone());
+        self.running.spawn(async move { (session_id, reading.await) });
     }
 
-    async fn next(&mut self) -> RequestsRead {
+    /// 第二項是讀的途中有沒有變。
+    async fn next(&mut self) -> (String, bool, T) {
         loop {
             match self.running.join_next().await {
-                Some(Ok(read)) => return read,
+                Some(Ok((session_id, read))) => {
+                    let is_outdated = self.sessions.remove(&session_id) == Some(true);
+                    return (session_id, is_outdated, read);
+                }
                 Some(Err(_)) => {}
                 None => std::future::pending().await,
             }
         }
     }
+}
+
+fn read_requests(calls: &OrcaCalls, session_id: String, awaited: Option<String>) -> impl Future<Output = Option<Vec<SourceRequest>>> + Send + use<> {
+    let calls = calls.clone();
+    async move { requests::read(&calls, &session_id, awaited.as_deref()).await.ok() }
+}
+
+fn read_background(calls: &OrcaCalls, session_id: String) -> impl Future<Output = Background> + Send + use<> {
+    let calls = calls.clone();
+    async move { background::read(&calls, &session_id).await }
 }
 
 type BotsRead = (Instant, FolderChats, Result<Value, CallFailure>);
@@ -311,7 +328,8 @@ impl OrcaSource {
         let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
         let mut listed_at = Instant::now();
         let mut list_again_at = listed_at + interval;
-        let mut reads = RequestReads::default();
+        let mut reads = Reads::new();
+        let mut backgrounds = Reads::new();
         let mut read_again = tokio::time::interval(REQUESTS_INTERVAL);
         let mut asking: Vec<String> = Vec::new();
         let mut prompts = PromptWatchers::new(calls.clone(), self.terminals.clone(), self.turns.clone());
@@ -346,11 +364,17 @@ impl OrcaSource {
                         bots.start_if_due(calls, &chats, Duration::MAX, self.control.bots_timeout());
                     }
                 }
-                (session_id, requests) = reads.next() => {
-                    if reads.sessions.remove(&session_id) == Some(true) {
+                (session_id, is_outdated, requests) = reads.next() => {
+                    if is_outdated {
                         changed = Some(session_id.clone());
                     }
                     chats.set_requests(session_id, requests);
+                }
+                (session_id, is_outdated, background) = backgrounds.next() => {
+                    chats.set_background(&session_id, background);
+                    if is_outdated {
+                        backgrounds.start(session_id, |id| read_background(calls, id));
+                    }
                 }
                 (pane_key, prompt) = prompts.next() => {
                     if prompt == TerminalPrompt::Reading {
@@ -366,8 +390,12 @@ impl OrcaSource {
             let awaiting = chats.awaiting_answer();
             for session_id in &still_asking {
                 if is_time_to_read || changed.as_ref() == Some(session_id) || !asking.contains(session_id) {
-                    reads.start(calls, session_id.clone(), awaiting.get(session_id).cloned().flatten());
+                    let awaited = awaiting.get(session_id).cloned().flatten();
+                    reads.start(session_id.clone(), |id| read_requests(calls, id, awaited));
                 }
+            }
+            for session_id in chats.backgrounds_due(is_time_to_read) {
+                backgrounds.start(session_id, |id| read_background(calls, id));
             }
             asking = still_asking;
             prompts.watch_only(&chats.asking_terminals());
@@ -598,7 +626,7 @@ pub(super) async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), Cal
     // 問不到群組只影響群組發言;其他對話照常。
     match groups::rooms(calls).await {
         Ok(rooms) => chats.set_rooms(rooms),
-        Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => {}
+        Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => chats.forget_member_counts(),
         Err(failure @ (CallFailure::NotSent | CallFailure::Disconnected)) => return Err(failure),
     }
     Ok(())
@@ -739,7 +767,11 @@ impl AgentCreating for OrcaSource {
 
     fn options(&self, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> BoxFuture<'static, Result<CreateOptions, ActFailure>> {
         let connected = self.connected();
-        async move { creating::options(&connected?.0, kind, agent, workspace).await }.boxed()
+        async move {
+            let (calls, features) = connected?;
+            creating::options(&calls, features, kind, agent, workspace).await
+        }
+        .boxed()
     }
 
     fn add_project(&self, folder: &Path) -> BoxFuture<'static, Result<AddEnd, ActFailure>> {

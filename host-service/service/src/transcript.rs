@@ -28,6 +28,8 @@ pub struct TranscriptEnvironment {
     pub claude_managed_settings: Option<PathBuf>,
     /// herdr 的 config.toml(`HERDR_CONFIG_PATH`、`XDG_CONFIG_HOME`、平台預設，規則同快捷鍵安裝)。
     pub herdr_config_file: Option<PathBuf>,
+    /// Claude Code 放執行中指令輸出的資料夾(底下是專案、session、`tasks`);沒有指定時讀不到。
+    pub claude_task_directory: Option<PathBuf>,
 }
 
 impl TranscriptEnvironment {
@@ -57,7 +59,20 @@ impl TranscriptEnvironment {
             grok_home: path(&environment.grok_home),
             claude_managed_settings: Some(default_claude_managed_settings(platform)),
             herdr_config_file,
+            claude_task_directory: Some(default_claude_task_directory()),
         }
+    }
+}
+
+/// Claude Code 2.1.358 的預設位置;使用者設了 `CLAUDE_CODE_TMPDIR` 時不在這裡。
+fn default_claude_task_directory() -> PathBuf {
+    #[cfg(unix)]
+    {
+        PathBuf::from(format!("/tmp/claude-{}", rustix::process::geteuid().as_raw()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().join("claude")
     }
 }
 

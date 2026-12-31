@@ -152,17 +152,19 @@ pub(crate) fn home_relative(path: &str, home: &Path) -> String {
     }
 }
 
+/// 家目錄換成 `~`。
+pub(crate) fn hide_home(text: &str, home: &Path) -> String {
+    let home = home.to_string_lossy();
+    let home = home.trim_end_matches(['/', '\\']);
+    if home.is_empty() {
+        return text.to_owned();
+    }
+    text.replace(home, "~").replace(&home.replace('\\', "/"), "~")
+}
+
 /// 給 app 看的 herdr 輸出摘要:去掉控制字元、家目錄換成 `~`、各行以 ` / ` 連起來、最多 400 字元。
 pub(crate) fn summarize(text: &str, home: Option<&Path>) -> String {
-    let mut text = text.to_owned();
-    if let Some(home) = home {
-        let home = home.to_string_lossy();
-        let home = home.trim_end_matches(['/', '\\']);
-        if !home.is_empty() {
-            text = text.replace(home, "~");
-            text = text.replace(&home.replace('\\', "/"), "~");
-        }
-    }
+    let text = home.map_or_else(|| text.to_owned(), |home| hide_home(text, home));
     let lines: Vec<String> = text
         .lines()
         .map(|line| line.chars().filter(|character| !character.is_control()).collect::<String>().trim().to_owned())

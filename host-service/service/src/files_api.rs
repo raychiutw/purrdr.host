@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::audit_log::{AuditEvent, AuditLog};
@@ -72,12 +72,12 @@ pub(crate) fn error(request_id: Option<String>, code: ErrorCode, message: &str) 
 
 pub(crate) const UNUSABLE_NAME: &str = "this name cannot be used on this host";
 
-/// 絕對路徑最後一段的名稱;不是絕對路徑、含控制字元,或最後一段是 `.`、`..` 時沒有。Windows 的 `C:\x\a:b` 也算,名稱是 `a:b`。
+/// 絕對路徑最後一段的名稱;不是絕對路徑,或最後一段是 `.`、`..` 時沒有。Windows 的 `C:\x\a:b` 也算,名稱是 `a:b`。
 fn last_name(requested: &str, windows: bool) -> Option<&str> {
     let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
     let requested = requested.trim_end_matches(separators);
     let (folder, name) = requested.split_at(requested.rfind(separators)? + 1);
-    let is_name = !matches!(name, "." | "..") && !name.chars().any(char::is_control);
+    let is_name = !matches!(name, "." | "..");
     (is_name && host_files::is_absolute_form_on(folder, windows)).then_some(name)
 }
 
@@ -108,6 +108,12 @@ pub(crate) fn blame_name(code: ErrorCode, requested: &str) -> ErrorCode {
 pub(crate) fn reason(code: ErrorCode, requested: &[&str]) -> Option<ErrorReason> {
     let is_path = |path: &&str| file_scope::normalize(path).is_some() || last_name(path, cfg!(windows)).is_some();
     (code == ErrorCode::InvalidMessage && requested.iter().all(is_path)).then_some(ErrorReason::NameNotAllowed)
+}
+
+/// 同 [`reason`],但 `requested` 是已經有的項目:控制字元的名稱是主機不處理,不是系統不收。
+pub(crate) fn reason_about_existing(code: ErrorCode, requested: &[&str]) -> Option<ErrorReason> {
+    let has_control = requested.iter().any(|path| path.chars().any(char::is_control));
+    reason(code, requested).filter(|_| !has_control)
 }
 
 /// 對 `requested` 做的事失敗了;名稱不能用時說明原因。
@@ -198,6 +204,7 @@ pub fn record_action(
 }
 
 /// 資料夾內容的數量(不含資料夾本身)。
+#[derive(Clone, Copy)]
 pub struct TreeCounts {
     pub files: i64,
     pub directories: i64,
@@ -213,6 +220,20 @@ pub fn scan_tree(scope: &FileScope, directory: &Path, relocated: Option<&Path>) 
 /// 同 [`scan_tree`],有受保護的項目時回 `protected`。
 pub(crate) fn scan_tree_or(scope: &FileScope, directory: &Path, relocated: Option<&Path>, protected: ErrorCode) -> Result<TreeCounts, ErrorCode> {
     let mut counts = TreeCounts { files: 0, directories: 0 };
+    walk_tree(scope, directory, relocated, protected, &mut |_, is_directory| {
+        *(if is_directory { &mut counts.directories } else { &mut counts.files }) += 1;
+    })?;
+    Ok(counts)
+}
+
+/// 同 [`scan_tree_or`],每個項目交給 `found`(位置,是不是資料夾)。
+pub(crate) fn walk_tree(
+    scope: &FileScope,
+    directory: &Path,
+    relocated: Option<&Path>,
+    protected: ErrorCode,
+    found: &mut dyn FnMut(PathBuf, bool),
+) -> Result<(), ErrorCode> {
     for child in fs::read_dir(directory).map_err(|error| io_code(&error))? {
         let child = child.map_err(|error| io_code(&error))?;
         let new_child = relocated.map(|base| base.join(child.file_name()));
@@ -220,14 +241,13 @@ pub(crate) fn scan_tree_or(scope: &FileScope, directory: &Path, relocated: Optio
             return Err(protected);
         }
         if child.file_type().map_err(|error| io_code(&error))?.is_dir() {
-            let inner = scan_tree_or(scope, &child.path(), new_child.as_deref(), protected)?;
-            counts.files += inner.files;
-            counts.directories += inner.directories + 1;
+            walk_tree(scope, &child.path(), new_child.as_deref(), protected, found)?;
+            found(child.path(), true);
         } else {
-            counts.files += 1;
+            found(child.path(), false);
         }
     }
-    Ok(counts)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -275,7 +295,7 @@ mod tests {
             assert!(!has_impossible_name_on(path, true), "{path}");
         }
         assert_eq!(last_name(r"C:\home/a:b\", true), Some("a:b"));
-        assert_eq!(last_name("/home/a\nb", false), None);
+        assert_eq!(last_name("/home/a\nb", false), Some("a\nb"));
     }
 
     #[test]

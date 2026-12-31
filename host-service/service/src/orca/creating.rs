@@ -1,4 +1,4 @@
-//! 在 Orca 新增專案對話、Bot 與 Bot 群組,以及新增前要選的項目。
+//! 在 Orca 新增一般聊天、專案對話、Bot 與 Bot 群組,以及新增前要選的項目。
 //!
 //! 新的工作區分兩步:先 `worktree.create`,再對它 `agent.launchReplay`。一次做完的 `create-worktree` 在 Agent
 //! 沒有啟動時不說工作區有沒有建好。兩步都帶同一個識別碼,重送時 Orca 回原來的結果。
@@ -13,14 +13,16 @@ use super::actions::operation_id;
 use super::calls::{CALL_TIMEOUT, CallFailure, OrcaCalls, Reply};
 use super::chats::{Chats, text};
 use super::controls::{self, CLAUDE};
+use super::creation::plain_chats_trouble;
 use super::link::OrcaFeatures;
 use super::source;
 use super::terminals::UNDECIDED;
 use crate::agent_source::{ActFailure, AddEnd, CreateEnd, CreateOptions, NewInSource};
 use crate::http::blocking;
 use crate::protocol::{
-    AdeCreatableKind, AgentSourceAgent, AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceModel,
-    AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat, AgentSourceOpening, AgentSourceProject, AgentSourceWorkspace,
+    AdeCannotCreateReason, AdeCreatableKind, AgentSourceAgent, AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateField, AgentSourceCreateFieldName,
+    AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceModel, AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat, AgentSourceNewPlainChat,
+    AgentSourceOpening, AgentSourceProject, AgentSourceWorkspace,
 };
 use crate::running_service::unix_millis;
 
@@ -37,6 +39,8 @@ const EVERY_WORKSPACE: usize = 100_000;
 const NAME_LIMIT: usize = 64;
 const GROUP_LIMIT: usize = 32;
 const LOCAL_HOST: &str = "local";
+/// Orca 裡不屬於任何專案的工作區,每台都是這個 id;資料夾由使用者在 Orca 設定。
+const PLAIN_CHATS: &str = "global-floating-terminal";
 const AUTO: &str = "auto";
 const UNKNOWN_RESULT: &str = "agent_session_operation_unknown";
 
@@ -90,9 +94,18 @@ fn workspace(row: &Value) -> Option<AgentSourceWorkspace> {
     })
 }
 
-pub(super) async fn options(calls: &OrcaCalls, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> Result<CreateOptions, ActFailure> {
+pub(super) async fn options(
+    calls: &OrcaCalls,
+    features: OrcaFeatures,
+    kind: AdeCreatableKind,
+    agent: Option<String>,
+    workspace: Option<String>,
+) -> Result<CreateOptions, ActFailure> {
+    if kind == AdeCreatableKind::Chat {
+        require_plain_chats(calls, features).await?;
+    }
     let (agents, default_agent) = match kind {
-        AdeCreatableKind::Project => agents_for_chats(calls, workspace.as_deref()).await?,
+        AdeCreatableKind::Chat | AdeCreatableKind::Project => agents_for_chats(calls, workspace.as_deref()).await?,
         AdeCreatableKind::Bot => agents_for_bots(calls).await?,
         AdeCreatableKind::BotGroup => {
             return Ok(CreateOptions {
@@ -100,7 +113,7 @@ pub(super) async fn options(calls: &OrcaCalls, kind: AdeCreatableKind, agent: Op
                 ..CreateOptions::default()
             });
         }
-        AdeCreatableKind::Chat | AdeCreatableKind::Unrecognized => return Err(ActFailure::Unsupported),
+        AdeCreatableKind::Unrecognized => return Err(ActFailure::Unsupported),
     };
     let choices = match agent {
         Some(agent) => {
@@ -116,7 +129,27 @@ pub(super) async fn options(calls: &OrcaCalls, kind: AdeCreatableKind, agent: Op
         default_agent,
         choices,
         bots: None,
+        fields: (kind == AdeCreatableKind::Chat).then(plain_chat_fields),
     })
+}
+
+fn plain_chat_fields() -> Vec<AgentSourceCreateField> {
+    let fields = [
+        (AgentSourceCreateFieldName::Agent, true),
+        (AgentSourceCreateFieldName::Opening, true),
+        (AgentSourceCreateFieldName::Model, false),
+        (AgentSourceCreateFieldName::Effort, false),
+        (AgentSourceCreateFieldName::FirstMessage, false),
+    ];
+    fields.map(|(name, is_required)| AgentSourceCreateField { name, is_required }).to_vec()
+}
+
+async fn require_plain_chats(calls: &OrcaCalls, features: OrcaFeatures) -> Result<(), ActFailure> {
+    match plain_chats_trouble(calls, features).await {
+        None => Ok(()),
+        Some(AdeCannotCreateReason::Unknown) => Err(ActFailure::Unavailable),
+        Some(_) => Err(ActFailure::Unsupported),
+    }
 }
 
 async fn agents_for_chats(calls: &OrcaCalls, workspace: Option<&str>) -> Result<(Vec<AgentSourceAgent>, Option<String>), ActFailure> {
@@ -316,7 +349,7 @@ fn failed(failure: CallFailure, reason_of: impl FnOnce(&str) -> Option<AgentSour
 
 pub(super) async fn create(calls: &OrcaCalls, features: OrcaFeatures, new: NewInSource, key: &str) -> Result<CreateEnd, ActFailure> {
     let is_offered = match &new {
-        NewInSource::Chat(_) => features.launches,
+        NewInSource::PlainChat(_) | NewInSource::Chat(_) => features.launches,
         NewInSource::Bot(_) => features.creates_bots,
         NewInSource::BotGroup(_) => features.groups,
     };
@@ -324,28 +357,53 @@ pub(super) async fn create(calls: &OrcaCalls, features: OrcaFeatures, new: NewIn
         return Err(ActFailure::Unsupported);
     }
     match new {
+        NewInSource::PlainChat(chat) => create_plain_chat(calls, features, &chat, key).await,
         NewInSource::Chat(chat) => create_chat(calls, features, &chat, key).await,
         NewInSource::Bot(bot) => create_bot(calls, features, &bot, key).await,
         NewInSource::BotGroup(group) => create_group(calls, features, &group, key).await,
     }
 }
 
-async fn create_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSourceNewChat, key: &str) -> Result<CreateEnd, ActFailure> {
-    let (agents, _) = agents_for_chats(calls, chat.workspace_id.as_deref()).await?;
-    let Some(agent) = agents.iter().find(|offered| offered.agent == chat.agent) else {
-        return Ok(CreateEnd::Refused(AgentSourceCreateReason::AgentNotInstalled));
+/// 開不起來的原因;`workspace` 是 `None` 時看這台電腦預設的。
+async fn launch_refusal(calls: &OrcaCalls, new: &AgentSourceNewPlainChat, workspace: Option<&str>) -> Result<Option<AgentSourceCreateReason>, ActFailure> {
+    let (agents, _) = agents_for_chats(calls, workspace).await?;
+    let Some(agent) = agents.iter().find(|offered| offered.agent == new.agent) else {
+        return Ok(Some(AgentSourceCreateReason::AgentNotInstalled));
     };
-    if !agent.opens.contains(&chat.opening) {
-        return Ok(CreateEnd::Refused(AgentSourceCreateReason::ChatUnavailable));
+    if !agent.opens.contains(&new.opening) {
+        return Ok(Some(AgentSourceCreateReason::ChatUnavailable));
     }
     let picked = Picked {
-        model: chat.model.as_ref(),
-        effort: chat.effort.as_ref(),
+        model: new.model.as_ref(),
+        effort: new.effort.as_ref(),
         mode: None,
-        is_chat: chat.opening == AgentSourceOpening::Chat,
+        is_chat: new.opening == AgentSourceOpening::Chat,
     };
-    if !offers(calls, &chat.agent, chat.workspace_id.as_deref(), picked).await? {
-        return Ok(CreateEnd::Refused(AgentSourceCreateReason::OptionUnavailable));
+    let has_options = offers(calls, &new.agent, workspace, picked).await?;
+    Ok((!has_options).then_some(AgentSourceCreateReason::OptionUnavailable))
+}
+
+async fn create_plain_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSourceNewPlainChat, key: &str) -> Result<CreateEnd, ActFailure> {
+    require_plain_chats(calls, features).await?;
+    if let Some(reason) = launch_refusal(calls, chat, None).await? {
+        return Ok(CreateEnd::Refused(reason));
+    }
+    match launch(calls, chat, PLAIN_CHATS, key).await {
+        Ok(launched) => Ok(created(calls, features, chat, &launched, None).await),
+        Err(failed) => failed.before_anything(),
+    }
+}
+
+async fn create_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSourceNewChat, key: &str) -> Result<CreateEnd, ActFailure> {
+    let new = &AgentSourceNewPlainChat {
+        agent: chat.agent.clone(),
+        opening: chat.opening,
+        model: chat.model.clone(),
+        effort: chat.effort.clone(),
+        first_message: chat.first_message.clone(),
+    };
+    if let Some(reason) = launch_refusal(calls, new, chat.workspace_id.as_deref()).await? {
+        return Ok(CreateEnd::Refused(reason));
     }
     let (workspace, is_new) = match (&chat.workspace_id, &chat.new_workspace_name) {
         (Some(workspace), _) => (workspace.clone(), false),
@@ -354,7 +412,7 @@ async fn create_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSour
             Err(failed) => return failed.before_anything(),
         },
     };
-    let launched = match launch(calls, chat, &workspace, key).await {
+    let launched = match launch(calls, new, &workspace, key).await {
         Ok(launched) => launched,
         Err(Failed::Unknown) => return Ok(CreateEnd::Unproven { workspace: Some(workspace) }),
         Err(failed) if !is_new => return failed.before_anything(),
@@ -366,7 +424,11 @@ async fn create_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSour
             });
         }
     };
-    let first_message = chat.first_message.as_ref().map(|_| match launched["prompt"]["outcome"].as_str() {
+    Ok(created(calls, features, new, &launched, Some(workspace)).await)
+}
+
+async fn created(calls: &OrcaCalls, features: OrcaFeatures, new: &AgentSourceNewPlainChat, launched: &Value, workspace: Option<String>) -> CreateEnd {
+    let first_message = new.first_message.as_ref().map(|_| match launched["prompt"]["outcome"].as_str() {
         Some("journaled" | "handed-to-terminal") => AgentSourceFirstMessage::Delivered,
         Some("not-delivered") => AgentSourceFirstMessage::NotDelivered,
         _ => AgentSourceFirstMessage::Unknown,
@@ -377,11 +439,11 @@ async fn create_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSour
         (None, Some(pane_key)) => listed(calls, features, |chats| chats.key_of_terminal(pane_key)).await,
         (None, None) => None,
     };
-    Ok(CreateEnd::Created {
+    CreateEnd::Created {
         session,
-        workspace: Some(workspace),
+        workspace,
         first_message,
-    })
+    }
 }
 
 async fn create_workspace(calls: &OrcaCalls, project: &str, name: &str, key: &str) -> Result<String, Failed> {
@@ -409,15 +471,15 @@ async fn asks_about_setup(calls: &OrcaCalls, project: &str) -> bool {
     hooks["setupRunPolicy"] == "ask" && text(&hooks["hooks"]["scripts"], "setup").is_some()
 }
 
-async fn launch(calls: &OrcaCalls, chat: &AgentSourceNewChat, workspace: &str, key: &str) -> Result<Value, Failed> {
+async fn launch(calls: &OrcaCalls, new: &AgentSourceNewPlainChat, workspace: &str, key: &str) -> Result<Value, Failed> {
     let mut params = json!({
         "operationId": operation_id(key, unix_millis(SystemTime::now())),
-        "agent": chat.agent,
+        "agent": new.agent,
         "target": { "kind": "existing", "worktree": selector(workspace) },
-        "surface": if chat.opening == AgentSourceOpening::Chat { "chat" } else { "terminal" },
+        "surface": if new.opening == AgentSourceOpening::Chat { "chat" } else { "terminal" },
         "presentation": "background",
     });
-    let picked = [("model", &chat.model), ("effort", &chat.effort)];
+    let picked = [("model", &new.model), ("effort", &new.effort)];
     let picked: serde_json::Map<String, Value> = picked
         .into_iter()
         .filter_map(|(option, value)| Some((option.to_owned(), json!(value.as_ref()?))))
@@ -425,7 +487,7 @@ async fn launch(calls: &OrcaCalls, chat: &AgentSourceNewChat, workspace: &str, k
     if !picked.is_empty() {
         params["sessionOptions"] = Value::Object(picked);
     }
-    if let Some(message) = &chat.first_message {
+    if let Some(message) = &new.first_message {
         params["prompt"] = json!({ "text": message, "delivery": "submit" });
     }
     calls.call_within("agent.launchReplay", params, LAUNCH_TIMEOUT).await.map_err(|failure| {

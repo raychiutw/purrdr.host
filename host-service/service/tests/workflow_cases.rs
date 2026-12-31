@@ -29,3 +29,18 @@ fn every_shared_case_parses_to_the_expected_run() {
         assert_eq!(actual, case["run"], "{name}");
     }
 }
+
+#[test]
+fn which_phase_it_is_in_comes_from_what_the_script_declares() {
+    let vectors: Value = serde_json::from_str(include_str!("../../../protocol/workflow-cases.json")).unwrap();
+    for case in vectors["phase_cases"].as_array().unwrap() {
+        let parsed = workflow_run::parse(source_of(case), case["content"].as_str().unwrap()).unwrap();
+        let run = workflow_run::with_phase_position(parsed, case["script"].as_str());
+        assert_eq!(
+            (run.current_phase, run.phase_count),
+            (case["current_phase"].as_i64(), case["phase_count"].as_i64()),
+            "{}",
+            case["name"]
+        );
+    }
+}

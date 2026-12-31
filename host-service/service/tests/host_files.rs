@@ -194,7 +194,7 @@ async fn stat_reports_the_version_and_size_of_a_file_under_an_agent_working_dire
 
     assert_eq!(
         reply,
-        json!({"type": "file.stat.result", "request_id": "s1", "status": "file", "version": HELLO_VERSION, "size": 5})
+        json!({"type": "file.stat.result", "request_id": "s1", "status": "file", "version": HELLO_VERSION, "size": 5, "can_download": true})
     );
 }
 

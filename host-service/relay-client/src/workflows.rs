@@ -29,6 +29,12 @@ pub struct Workflow {
     pub summary: Option<String>,
     /// 假的就是結束了;有沒有做成看各個 Agent。
     pub is_running: bool,
+    /// 能不能以 [`Connection::stop_workflow`](crate::Connection::stop_workflow) 只停這一個;主機較舊時一律是假的。
+    pub can_stop: bool,
+    /// 現在是第幾個階段,從 1 起;結束了或主機不知道時是空的。
+    pub current_phase: Option<u64>,
+    /// 一共幾個階段;主機不知道時是空的。`phases` 執行中只有已經開始的,不能拿來數。
+    pub phase_count: Option<u64>,
     pub phases: Vec<WorkflowPhase>,
     pub logs: Vec<String>,
     pub duration: Option<Duration>,
@@ -78,7 +84,7 @@ fn duration(milliseconds: Option<i64>) -> Option<Duration> {
 }
 
 impl Workflow {
-    fn of(run: WorkflowRun) -> Self {
+    fn of(run: WorkflowRun, can_stop: bool) -> Self {
         let phases = run.phases.into_iter().map(|phase| WorkflowPhase {
             title: phase.title,
             detail: phase.detail,
@@ -88,6 +94,9 @@ impl Workflow {
             name: run.name,
             summary: run.summary,
             is_running: run.is_running,
+            can_stop,
+            current_phase: count(run.current_phase),
+            phase_count: count(run.phase_count),
             phases: phases.collect(),
             logs: run.logs,
             duration: duration(run.duration_ms),
@@ -144,6 +153,7 @@ impl Follow for Reader {
         let mut path = locate_path(host, &self.conversation).await?;
         let mut is_just_located = true;
         let mut known = None;
+        let mut shown: Option<Workflow> = None;
         loop {
             let ask = |request_id| {
                 ClientMessage::TranscriptWorkflowRun(TranscriptWorkflowRun {
@@ -165,10 +175,22 @@ impl Follow for Reader {
             };
             is_just_located = false;
             known = Some(read.checksum);
+            let can_stop = read.can_stop == Some(true);
             match (read.run, read.content) {
-                (Some(run), _) => outlet.publish(WorkflowProgress::Known(Workflow::of(run))).await,
-                (None, Some(raw)) => outlet.publish(WorkflowProgress::Raw(raw)).await,
-                (None, None) => {}
+                (Some(run), _) => {
+                    let workflow = shown.insert(Workflow::of(run, can_stop));
+                    outlet.publish(WorkflowProgress::Known(workflow.clone())).await;
+                }
+                (None, Some(raw)) => {
+                    shown = None;
+                    outlet.publish(WorkflowProgress::Raw(raw)).await;
+                }
+                (None, None) => {
+                    if let Some(workflow) = shown.as_mut().filter(|workflow| workflow.can_stop != can_stop) {
+                        workflow.can_stop = can_stop;
+                        outlet.publish(WorkflowProgress::Known(workflow.clone())).await;
+                    }
+                }
             }
             sleep(POLL).await;
         }

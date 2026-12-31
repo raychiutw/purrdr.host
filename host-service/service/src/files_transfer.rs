@@ -110,10 +110,14 @@ pub fn handle(transfer: Transfer, scope: &FileScope, audit: &AuditLog, device_id
                 .then(|| outcome.destination.map(|path| path.to_string_lossy().into_owned()))
                 .flatten(),
             error_code: outcome.error,
-            error_reason: outcome.error.and_then(|code| files_api::reason(code, &[&outcome.path, &destination_directory])),
+            error_reason: outcome
+                .error
+                .and_then(|code| files_api::reason_about_existing(code, &[&outcome.path, &destination_directory])),
             files: None,
             directories: None,
             conflict: outcome.conflict,
+            deleted: None,
+            remaining: None,
             path: outcome.path,
         })
         .collect();

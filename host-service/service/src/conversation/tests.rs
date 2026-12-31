@@ -1149,3 +1149,42 @@ fn only_the_main_agents_last_reply_says_there_is_nothing_to_say() {
     assert!(is_quiet(&[reply("text", false), reply("quiet", false), reply("text", true)]));
     assert!(!is_quiet(&[reply("text", false), reply("quiet", true)]));
 }
+
+#[test]
+fn a_page_never_separates_a_codex_command_from_its_output() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rollout.jsonl");
+    let ran = |second: u32, command: &str| {
+        let item = json!({
+            "type": "CommandExecution", "source": "user_shell", "command": ["/bin/zsh", "-lc", command],
+            "aggregated_output": format!("{command} 的輸出"), "exit_code": 0,
+        });
+        json!({
+            "timestamp": format!("2026-12-31T12:30:{second:02}.000Z"), "type": "event_msg",
+            "payload": {"type": "item_completed", "item": item},
+        })
+        .to_string()
+    };
+    std::fs::write(&path, format!("{}\n{}\n", ran(1, "first"), ran(2, "second"))).unwrap();
+    let kinds = |page: &ConversationPage| -> Vec<String> {
+        let parts = page
+            .messages
+            .iter()
+            .map(|message| serde_json::from_str::<Value>(message).unwrap()["parts"][0].clone());
+        parts
+            .map(|part| {
+                format!(
+                    "{} {}",
+                    part["type"].as_str().unwrap(),
+                    part["command"].as_str().or(part["stdout"].as_str()).unwrap()
+                )
+            })
+            .collect()
+    };
+
+    let (latest, _) = snapshot(&path, AgentKind::Codex, 1, None).unwrap();
+    assert_eq!(kinds(&latest), ["shellInput second", "shellOutput second 的輸出"]);
+
+    let earlier = older(&path, AgentKind::Codex, latest.older_cursor.as_deref().unwrap(), 1, None).unwrap();
+    assert_eq!(kinds(&earlier), ["shellInput first", "shellOutput first 的輸出"]);
+}

@@ -52,7 +52,8 @@ purrdr.ios 要讓使用者在手機上像 SSH/SFTP 一樣管理主機檔案(瀏�
 
 - 太大的檔案與文字檔帶實際大小(`file_size`)。
 - 太大的差異帶增加與刪除的行數;檔案大到不讀內容時算不出來,帶 `lines_unknown` 與大小。
-- 主機的系統不收的名稱是 `invalid_message` 加 `name_not_allowed`,Windows 以檔名規則判斷(保留名稱、`<>:"|?*`、結尾的點與空白),各系統太長的名稱也算。路徑不是絕對路徑等其他 `invalid_message` 沒有這個原因。排除清單的項目換一種寫法(Windows 忽略結尾的點與空白)仍然回 `files_not_found`,不說是名稱的問題。
+- 主機的系統不收的名稱是 `invalid_message` 加 `name_not_allowed`,Windows 以檔名規則判斷(保留名稱,包括 `CONIN$`、`CONOUT$` 與上標數字的 `COM¹`;`<>:"|?*`;結尾的點與空白),控制字元,各系統太長的名稱也算。路徑不是絕對路徑等其他 `invalid_message` 沒有這個原因。排除清單的項目換一種寫法(Windows 忽略結尾的點與空白)仍然回 `files_not_found`,不說是名稱的問題。
+- 刪除沒有刪完的項目帶已刪除(`deleted`)與還留著(`remaining`)的檔案數與資料夾數,不含資料夾自己。數量由刪除前後各走一次資料夾比對,不跟隨連結;走不完或裡面有受保護的項目時不帶,不用估計值。
 - 主機沒有安裝 git 而不能新增 worktree 是原本的錯誤加 `git_not_installed`。看變更與差異不需要安裝 git。
 
 ## 為什麼預設關由 app 端負責

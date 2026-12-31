@@ -16,6 +16,9 @@ use crate::transcript_reads::{is_safe_delegation_id, subagents_folder};
 /// 子 Agent 這一輪做完、自己開的背景工作還在跑時,通知裡的字樣(2.1.358);狀態寫的是 `completed`。
 const STILL_WAITING: &str = "stopped with background work of its own still running";
 
+/// Agent 以 TaskStop 停掉背景工作的結果(2.1.358);停的是背景指令或 workflow 時沒有結束通知。
+const STOPPED_BY_AGENT: &str = "Successfully stopped task: ";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Running {
     pub id: String,
@@ -30,10 +33,8 @@ pub(crate) struct Running {
 impl Running {
     /// 在畫面上認它要看的東西;分不出是哪一個時沒有。
     pub fn target(&self) -> Option<Target> {
-        self.can_be_told_apart.then(|| Target {
-            name: self.name.clone(),
-            kind: self.kind.clone().unwrap_or_default(),
-        })
+        self.can_be_told_apart
+            .then(|| Target::agent(&self.name, self.kind.as_deref().unwrap_or_default()))
     }
 }
 
@@ -110,15 +111,18 @@ pub(crate) fn running(transcript: &Path) -> Result<Vec<Running>, TranscriptFailu
         .collect())
 }
 
-enum Event {
+pub(crate) enum Event {
     Launched { id: String, name: String },
     Resumed(String),
     Told { id: String, fate: Fate },
 }
 
-fn event(line: &[u8]) -> Option<Event> {
+/// 一行說了哪個背景工作怎麼了;背景指令與 workflow 的結束也是同樣的寫法,識別碼是它們的 task id。
+pub(crate) fn event(line: &[u8]) -> Option<Event> {
     let line = std::str::from_utf8(line).ok()?;
-    let is_result = line.contains("\"async_launched\"") || line.contains("\"resumedAgentId\"");
+    let is_result = ["\"async_launched\"", "\"resumedAgentId\"", STOPPED_BY_AGENT]
+        .iter()
+        .any(|sign| line.contains(sign));
     if !is_result && !line.contains("<task-id>") {
         return None;
     }
@@ -133,6 +137,10 @@ fn event(line: &[u8]) -> Option<Event> {
     }
     if let Some(id) = id(&result["resumedAgentId"]) {
         return Some(Event::Resumed(id));
+    }
+    if result["message"].as_str().is_some_and(|message| message.starts_with(STOPPED_BY_AGENT)) {
+        let (id, fate) = (id(&result["task_id"])?, Fate::Killed);
+        return Some(Event::Told { id, fate });
     }
     let told = match record["type"].as_str()? {
         "queue-operation" if record["operation"] == "enqueue" => record["content"].as_str(),
