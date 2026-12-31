@@ -145,8 +145,9 @@ async fn waiting_and_finishing_are_pushed_once_with_the_existing_shape_and_mutes
     assert_eq!(setup.pushes(2).await, [blocked, done]);
 }
 
+/// 只有安靜回覆的那一輪不通知;同一段對話之後需要使用者、或真的有話要說時照常通知。
 #[tokio::test]
-async fn a_turn_that_ends_with_nothing_to_say_does_not_show_an_older_reply() {
+async fn a_turn_that_ends_with_nothing_to_say_is_not_pushed() {
     let setup = Setup::start(LONG, |orca| {
         orca.say("session-a", "assistant", "都好了");
         orca.say("session-a", "assistant", "NO_REPLY");
@@ -155,9 +156,16 @@ async fn a_turn_that_ends_with_nothing_to_say_does_not_show_an_older_reply() {
 
     setup.becomes(json!({"status": "working"}), "working").await;
     setup.becomes(json!({"status": "idle", "turnOutcome": "success"}), "done").await;
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "attention"}), "blocked").await;
+    let blocked = json!({"workspace": "seed-list", "status": "blocked", "pane": "orca:chat-a", "tab": "claude"});
+    assert_eq!(setup.pushes(1).await, std::slice::from_ref(&blocked));
 
-    let done = json!({"workspace": "seed-list", "status": "done", "pane": "orca:chat-a", "tab": "claude"});
-    assert_eq!(setup.pushes(1).await, [done]);
+    setup.orca.say("session-a", "assistant", "測試修好了");
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "idle", "turnOutcome": "success"}), "done").await;
+    let done = json!({"workspace": "seed-list", "status": "done", "pane": "orca:chat-a", "tab": "claude", "preview": "測試修好了"});
+    assert_eq!(setup.pushes(2).await, [blocked, done]);
 }
 
 /// 主機完全沒裝 herdr(本檔的主機服務本來就是),Orca 的通知由主機服務直接送。
