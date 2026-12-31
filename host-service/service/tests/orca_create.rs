@@ -111,6 +111,14 @@ fn chat(fields: Value) -> Value {
     json!({"type": "agent_source.create", "idempotency_key": "key-1", "project": project})
 }
 
+fn plain_chat(fields: Value) -> Value {
+    let mut chat = json!({"agent": "claude", "opening": "chat"});
+    for (field, value) in fields.as_object().unwrap() {
+        chat[field] = value.clone();
+    }
+    json!({"type": "agent_source.create", "idempotency_key": "key-1", "chat": chat})
+}
+
 fn bot(fields: Value) -> Value {
     let mut bot = json!({"name": "小幫手", "agent": "claude"});
     for (field, value) in fields.as_object().unwrap() {
@@ -631,6 +639,11 @@ async fn a_request_names_exactly_one_thing_and_one_workspace() {
         json!({"type": "agent_source.create", "idempotency_key": "k"}),
         both,
         chat(json!({})),
+        {
+            let mut both = plain_chat(json!({}));
+            both["bot"] = json!({"name": "a", "agent": "claude"});
+            both
+        },
         chat(json!({"workspace_id": WORKSPACE, "new_workspace_name": "fix"})),
     ] {
         assert_eq!(ask(&mut client, wrong.clone()).await["code"], "invalid_message", "{wrong}");
@@ -658,6 +671,118 @@ async fn an_orca_that_cannot_create_is_not_asked_to() {
     );
     assert_eq!(ask(&mut client, bot(json!({}))).await["code"], "agent_action_unsupported");
     assert!(orca.requests("agent.launchReplay").is_empty() && orca.requests("bots.create").is_empty());
+}
+
+#[tokio::test]
+async fn a_plain_chat_opens_in_the_folder_orca_picks_and_only_once() {
+    let orca = orca().await;
+    let (_service, mut client) = app(&orca, None).await;
+    let new = plain_chat(json!({"model": "opus", "effort": "ultra", "first_message": "幫我想晚餐"}));
+
+    let first = ask(&mut client, new.clone()).await;
+    let again = ask(&mut client, new).await;
+
+    assert_eq!(
+        first,
+        json!({"type": "agent_source.create.result", "request_id": "r", "outcome": "created", "conversation": "orca:chat-new", "first_message": "delivered"})
+    );
+    assert_eq!(again, first);
+    let launched = orca.requests("agent.launchReplay");
+    assert_eq!(launched.len(), 1);
+    let sent = &launched[0]["params"];
+    assert_eq!(sent["target"], json!({"kind": "existing", "worktree": "id:global-floating-terminal"}));
+    assert_eq!((&sent["agent"], &sent["surface"]), (&json!("claude"), &json!("chat")));
+    assert!(orca.requests("worktree.create").is_empty());
+}
+
+#[tokio::test]
+async fn a_plain_chat_says_what_to_fill_in() {
+    let orca = orca().await;
+    let (_service, mut client) = app(&orca, None).await;
+
+    let reply = ask(&mut client, json!({"type": "agent_source.create_options", "kind": "chat", "agent": "claude"})).await;
+
+    assert_eq!(
+        reply["fields"],
+        json!([
+            {"name": "agent", "is_required": true},
+            {"name": "opening", "is_required": true},
+            {"name": "model", "is_required": false},
+            {"name": "effort", "is_required": false},
+            {"name": "first_message", "is_required": false},
+        ]),
+        "{reply}"
+    );
+    assert_eq!(reply["agents"][0], json!({"agent": "claude", "opens": ["chat", "terminal"]}));
+    assert_eq!(reply["choices"]["models"][0]["value"], "opus");
+    let project = ask(&mut client, json!({"type": "agent_source.create_options", "kind": "project"})).await;
+    assert_eq!(project.get("fields"), None, "{project}");
+}
+
+#[tokio::test]
+async fn a_plain_chat_with_an_unknown_result_is_unconfirmed_and_not_tried_again() {
+    let orca = orca().await;
+    orca.refuse_with("agent.launchReplay", "agent_session_operation_unknown");
+    let (_service, mut client) = app(&orca, None).await;
+
+    let first = ask(&mut client, plain_chat(json!({}))).await;
+    let again = ask(&mut client, plain_chat(json!({}))).await;
+
+    assert_eq!(
+        first,
+        json!({"type": "agent_source.create.result", "request_id": "r", "outcome": "unconfirmed"})
+    );
+    assert_eq!(again, first);
+    assert_eq!(orca.requests("agent.launchReplay").len(), 1);
+}
+
+#[tokio::test]
+async fn a_plain_chat_that_cannot_open_is_refused_with_the_reason() {
+    for (fields, reason) in [
+        (json!({"agent": "amp"}), "agent_not_installed"),
+        (json!({"agent": "codex"}), "chat_unavailable"),
+        (json!({"model": "gone"}), "option_unavailable"),
+    ] {
+        let orca = orca().await;
+        let (_service, mut client) = app(&orca, None).await;
+        assert_eq!(refusal(&ask(&mut client, plain_chat(fields)).await), reason);
+        assert!(orca.requests("agent.launchReplay").is_empty());
+    }
+    let orca = orca().await;
+    orca.refuse_with("agent.launchReplay", "agent_launch_surface_unavailable");
+    let (_service, mut client) = app(&orca, None).await;
+    assert_eq!(refusal(&ask(&mut client, plain_chat(json!({}))).await), "chat_unavailable");
+}
+
+#[tokio::test]
+async fn an_orca_without_a_place_for_plain_chats_is_not_asked_to_open_one() {
+    for is_enabled in [json!(false), Value::Null] {
+        let orca = orca().await;
+        let (_service, mut client) = app(&orca, None).await;
+        orca.set_status(|status| status["floatingWorkspaceEnabled"] = is_enabled);
+
+        assert_eq!(ask(&mut client, plain_chat(json!({}))).await["code"], "agent_action_unsupported");
+        let options = json!({"type": "agent_source.create_options", "kind": "chat"});
+        assert_eq!(ask(&mut client, options).await["code"], "agent_action_unsupported");
+        assert!(orca.requests("agent.launchReplay").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_plain_chat_is_not_opened_when_orca_does_not_say_whether_it_can() {
+    let orca = orca().await;
+    let (_service, mut client) = app(&orca, None).await;
+    orca.refuse(Some("status.get"));
+
+    let status = client.request(json!({"type": "ade.status", "request_id": "ade"})).await;
+
+    let ades = status["ades"].as_array().unwrap();
+    let ade = ades.iter().find(|ade| ade["id"] == "orca").unwrap();
+    assert_eq!(ade["creates"], json!(["project", "bot", "bot_group"]), "{ade}");
+    assert_eq!(ade["cannot_create"], json!([{"kind": "chat", "reason": "unknown"}]));
+    let reply = ask(&mut client, plain_chat(json!({}))).await;
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert!(orca.requests("agent.launchReplay").is_empty());
 }
 
 #[cfg(target_os = "linux")]

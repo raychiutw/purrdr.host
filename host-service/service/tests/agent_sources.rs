@@ -195,6 +195,8 @@ async fn with_no_other_source_configured_the_flag_only_adds_the_feature_name() {
         "agent_source_usage",
         "agent_source_controls",
         "agent_source_create",
+        "agent_source_create_chat",
+        "agent_background_work",
     ];
     assert!(added.iter().all(|name| features.contains(&json!(name))));
     features.retain(|feature| !added.iter().any(|name| feature == name));
