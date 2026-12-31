@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::relay_client_operations::{Home, first_chat, herdr_for_stopping, host_with_conversation, ids, newer, open_first, panes, replaced, sent_keys, user};
 use crate::support::relay_host::{RelayHost, Way, within};
-use crate::support::{CODEX_ALPHA, append_line, codex_rollout, launch_codex_agents};
+use crate::support::{CODEX_ALPHA, append_line, codex_rollout, launch_codex_agents, quiet_window};
 
 impl Home {
     fn session_file(&self, relative: &str, text: &str) {
@@ -242,7 +242,7 @@ async fn a_running_command_is_watched_until_its_result_is_in(way: Way) {
     });
     assert_eq!(result, Some("line 1\nline 2\nline 3"), "完整結果在對話裡");
     assert!(
-        tokio::time::timeout(Duration::from_secs(3), updates.next()).await.is_err(),
+        tokio::time::timeout(quiet_window(Duration::from_secs(3)), updates.next()).await.is_err(),
         "結束之後沒有別的變化"
     );
 }
