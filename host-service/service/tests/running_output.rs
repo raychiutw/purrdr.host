@@ -209,6 +209,28 @@ async fn a_background_command_is_read_by_its_own_id_and_its_output_stays() {
     assert_eq!((&ended["state"], &ended["text"]), (&json!("finished"), &json!("back 1\nback 2\n")), "{ended}");
 }
 
+/// 背景指令的檔案跑完還在;開它的子 Agent 結束了也不能當成是別的指令的。
+#[tokio::test]
+async fn what_an_agent_that_ended_left_behind_is_not_taken_for_a_command_that_is_waiting() {
+    let fixture = Fixture::start("claude").await;
+    let told = "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>";
+    fixture.records(&[
+        json!({"type": "user", "toolUseResult": {"status": "async_launched", "agentId": "a1", "description": "Review"}}),
+        calls("m1", "call-1", "Bash", LONG_AGO),
+        json!({"type": "queue-operation", "operation": "enqueue", "content": told}),
+    ]);
+    let mut started = answers("call-3", "Command running in background with ID: bsub");
+    started["toolUseResult"] = json!({"stdout": "", "stderr": "", "backgroundTaskId": "bsub"});
+    let agent = fixture.transcript.with_extension("").join("subagents").join("agent-a1.jsonl");
+    write(&agent, text_of(&[calls("s1", "call-3", "Bash", LONG_AGO), started]).as_bytes());
+    write(&fixture.task("bsub"), b"theirs\n");
+    let mut client = fixture.client().await;
+
+    assert_eq!(fixture.ask(&mut client, "call-1", None).await, unsupported(), "還在等核准,沒有輸出");
+    write(&fixture.task("bfront"), b"mine\n");
+    assert_eq!(fixture.ask(&mut client, "call-1", None).await["text"], "mine\n");
+}
+
 /// 使用者可以把 Claude Code 的暫存資料夾改到別的地方;紀錄寫的位置要是這段對話的才讀。
 #[tokio::test]
 async fn a_background_command_is_read_where_the_transcript_says_and_ends_when_the_agent_stops_it() {
