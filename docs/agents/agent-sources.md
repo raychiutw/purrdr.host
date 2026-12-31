@@ -98,7 +98,7 @@
   - 週期種類依長度:不到一天 `five_hour`、6–8 天 `week`、28–31 天 `month`,其他長度不回報;由短到長排序(herdr 的讀法同一條規則)。用量推播不帶週期種類,`month` 跨過門檻照樣通知。
   - Orca 管理的帳號一律不沿用本機讀法(email 相同也一樣)。Codex 終端機在 Orca 有管理帳號時分不出用哪一個,回報沒有。
   - Orca 回報的用量不發用量推播。
-- 主機不存轉換後的訊息。app 把讀過的訊息與游標留在記憶體,所以兩種 Orca 對話的游標都帶主機版本(`paging.rs`):別的版本給的游標當成失效,整頁重讀,舊訊息才會換成新的樣子。herdr 對話的游標(`conversation.rs`)沒有帶版本。
+- 主機不存轉換後的訊息。app 把讀過的訊息與游標留在記憶體,所以 herdr 與 Orca 對話的游標都帶主機版本(`conversation.rs` 的 `versioned_cursor`):別的版本給的游標當成失效,整頁重讀,舊訊息才會換成新的樣子。
 - Agent 訊息與安靜回覆(#567,`orca/agent_mail.rs`;讀 1.4.326 原始碼,1.4.327 的格式相同):
   - 是不是 Agent 寄的只看 journal 的 `from`,不看文字;使用者打的假信封仍是使用者的話。背景回報看 `memorySource`(有 `origin` 的是使用者排定的自動化,照常顯示)。Orca 自己開始的巡視與整理、群組裡別的 Bot 點名,1.4.326 沒有欄位可看,只認 Orca 寫的固定開頭(`BACKGROUND_RUNS`、`groups::asked_by`),只留標題或名稱、不送指示;帶 `typedBy` 的一律是使用者的話。啟動、交辦與追加交代(`agent-start`、`agent-handoff`)是 `sent`。
   - 主旨與內文依 `orchestration.messages[].content` 的範圍取,以 UTF-16 計。範圍缺漏或對不上就拿掉信封、任務代碼與指示行(`ORCA_INSTRUCTIONS`),新版 Orca 多了指示要補進去。

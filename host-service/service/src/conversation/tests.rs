@@ -617,6 +617,47 @@ fn a_snapshot_prompt_whose_note_never_comes_is_settled_without_getting_stuck() {
 }
 
 #[test]
+fn a_cursor_from_another_host_version_is_read_again_from_the_start_for_every_agent() {
+    let folder = tempfile::tempdir().unwrap();
+    let recorded: Value = serde_json::from_str(include_str!("../../../../protocol/agent-transcript-cases.json")).unwrap();
+    for agent in AgentKind::ALL {
+        let dialect = match agent {
+            AgentKind::Claude => None,
+            AgentKind::Codex => Some("codex"),
+            AgentKind::Grok => Some("grok"),
+            AgentKind::Antigravity => Some("antigravity"),
+            AgentKind::Pi | AgentKind::Omp => Some("pi-journal"),
+        };
+        let content = dialect.map_or_else(
+            || linked_user_line("u1", "第一句"),
+            |dialect| {
+                let cases = recorded["cases"].as_array().unwrap();
+                lines_of(cases.iter().find(|case| case["agent"] == dialect).unwrap()).join("\n") + "\n"
+            },
+        );
+        let path = folder.path().join(format!("{agent:?}.jsonl"));
+        std::fs::write(&path, content).unwrap();
+        let (first, _) = snapshot(&path, agent, 1_000, None).unwrap();
+        assert!(!first.messages.is_empty(), "{agent:?}");
+        let cursor = first.cursor.unwrap();
+
+        let (same_version, _) = open(&path, agent, 1_000, None, Some(&cursor)).unwrap();
+        assert_eq!((same_version.reset, same_version.messages.len()), (false, 0), "{agent:?}");
+
+        let unversioned = cursor.rsplit('~').next().unwrap();
+        for earlier in [unversioned.to_owned(), format!("0.31.0-beta.121~{unversioned}")] {
+            let (opened, _) = open(&path, agent, 1_000, None, Some(&earlier)).unwrap();
+            let older = older(&path, agent, &earlier, 1_000, None).unwrap();
+
+            for page in [opened, older] {
+                assert!(page.reset, "{agent:?} {earlier}");
+                assert_eq!(page.messages, first.messages, "{agent:?} {earlier}");
+            }
+        }
+    }
+}
+
+#[test]
 fn an_older_page_never_holds_back_its_last_prompt() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("session.jsonl");
