@@ -1764,7 +1764,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// slash_list_sources(slash.list 的 pane_id 也接受其他 Agent 來源的對話,Agent 種類與工作資料夾取自那個來源,#511);herdr_setup(herdr.setup／herdr.setup.status,#432);herdr_update(herdr.update.check／herdr.update／herdr.update.status);主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。pane_terminal_close_codes(raychiutw/purrdr.host#350、purrdr.ios#1401:pane.terminal.closed 多帶 code,ending 是 closed 時主機把 herdr terminal.closed 的原文分類成 detached／taken_over／already_attached／not_found／exited,ending 是 failed 時分類成 herdr_not_installed(主機上找不到 herdr),其他沒跑起來的原因是 unknown,認不得的是 unknown 並記診斷,app 不比對 reason 與 message 的文字,見 protocol/terminal-close-cases.json)。agent_messages(hello 可帶 accepts_agent_messages,其他 Agent 來源的對話裡 Agent 互相寄的訊息是 agentMessages 片段、只回 NO_REPLY 的回覆是 quiet 片段,見 protocol/agent-message-cases.json)。conversation_suggestion(其他 Agent 來源的對話頁可以帶 suggestion,也就是 Agent 建議的下一句提示詞;herdr 的聊天照舊用 pane.screen_state)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。pane_screen_agents_status(raychiutw/purrdr.host#348、purrdr.ios#1401:pane.screen_state 的 agents_pane 與 status_bar 項目,由主機判讀 Claude Code 的背景 agents 窗格(列、狀態、token 數)與輸入框下方的狀態列警告,app 不讀畫面文字;看不懂回 state unknown 並記診斷,Agent 沒有這項回 unsupported,見 protocol/screen-agents-status-cases.json)。uploads(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的使用者訊息多帶 uploads{state,text?,image_count?,items?[{kind:image|file,path}]},主機認出 Claude 的 [Image #N] 標記、[Image: source: 路徑] 註記與上傳資料夾底下的路徑行(圖片或檔案),給拿掉這些之後的使用者文字、圖片張數與上傳清單,app 不比對 [Image #N] 與上傳路徑行;格式見 protocol/claude-transcript-cases.json 的 messageFormat 與 protocol/upload-list-cases.json,看不懂回 state unknown 並記診斷)。tool_display_name(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的 toolCall 片段多帶 displayName,mcp__X__Y 顯示為「X Y」,見 protocol/tool-display-name-cases.json)。model_display(raychiutw/purrdr.host#349、purrdr.ios#1401:有模型 id 的地方一律帶顯示名稱:agent.controls 的 model.display(來源是對話紀錄時)與委派片段的 modelDisplay,只在主機的一個函式產生,查不到原樣,見 protocol/model-display-cases.json)。title_is_default(raychiutw/purrdr.host#349、purrdr.ios#1401:agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title,主機判斷終端機標題是不是 Agent 的預設標題(Claude Code、Codex、resume 指令、session id 片段),Codex 另去掉結尾的「 | 資料夾」;app 不比對預設標題字串,見 protocol/session-title-cases.json)。approval_preview(raychiutw/purrdr.host#349、purrdr.ios#1401:agent_requests 的 permission 多帶 preview{state,kind?,text?,working_directory?},主機把工具輸入排成預覽(指令、路徑、網址、套用修改的檔案清單、原文),app 不自行排版 tool_input_json,見 protocol/approval-preview-cases.json)。slash_list_agents(raychiutw/purrdr.host#385、purrdr.ios#1509:slash.list 的請求帶 per_agent: true 且帶 pane_id、那個 Pane 是 Codex 或 Antigravity(agy)時,回那個 Agent 自己的 skill(不再回 Claude 的清單),結果多帶 agent,Codex 的項目 prefix 是 $;沒帶 per_agent(舊版 app)一律維持回 Claude 的清單;plugin 的 skill 尚無真實錄製,先不列;見 protocol/slash-list-agents-cases.json 與 fixtures 的 slash-menu 錄製)。agent_activation(raychiutw/purrdr.host#378、spec #377、ADR-0033:agent_activation.status／enable／disable／register,啟用 Agent 由主機記錄啟用裝置,第一支啟用才裝設定、最後一支停用或撤銷才還原)。agent_stop(raychiutw/purrdr.host#429、purrdr.ios#1577:agent.stop 由主機判斷並停止主回合或背景 Agent,見 AgentStop)。agent_stop_one(agent.background 列出還在跑的背景 Agent,agent.stop 的 target 可以是 agent,只停一個)。agent_controls_switch_working(raychiutw/purrdr.host#428:Claude Code 工作中也能以 agent.controls.switch 切 model、effort、ultracode)。agent_sources(raychiutw/purrdr.host#446、ADR-0042:agents.list 帶其他 Agent 來源的對話、能力清單與來源狀態,conversation.open／older／previews 可用 conversation 讀,events.subscribe 可訂 agent_sources.changed;只在 hello 帶 accepts_agent_sources 時出現)。paired_device_details(raychiutw/purrdr.host#480:devices.list 每筆的 last_connected_at 與 authorized_transport,以及 hello 的選填 device_name;有旗標而沒有 last_connected_at 就是從未連線)。git_renames(git.status 與 git.diff 的檔案帶 renamed_from)、ade_status(raychiutw/purrdr.host#509:ade.status 一次回報 herdr 與其他 ADE 的狀態與版本)。approval_completeness(raychiutw/purrdr.host#520:agent_requests 的 permission 多帶 completeness,畫面來源另帶 screen_details{question?,summary?,content?,note?},見 protocol/approval-completeness-cases.json)。launch_permission_modes(agent.launch_options.result 多帶 permission_modes 與 default_permission_mode)。agent_terminal_fit(raychiutw/purrdr.host#521:其他 Agent 來源的終端機,可輸入的 pane.terminal.open 與 pane.terminal.resize 的格數會讓終端機排成那個大小,全部離開後還原,唯讀裝置不改;pane.terminal.scroll 在程式處理捲動時(alternate screen 或開了滑鼠回報)傳給它,其他情況由 app 自己捲;只在 hello 帶 accepts_agent_sources 時出現)。agent_source_usage(raychiutw/purrdr.host#522:usage.claude 與 usage.codex 可帶 pane_id 問其他 Agent 來源的對話所用帳號的方案用量,來源的對話也有 context 用量;只在 hello 帶 accepts_agent_sources 時出現)。ade_creates(ade.status.result 的每個 ADE 帶 setup,能用的另外帶 creates 與 cannot_create)。agent_source_controls(agent.controls 與 agent.controls.switch 也接受其他 Agent 來源的 Pane,切換結果可能是 next_turn;只在 hello 帶 accepts_agent_sources 與 accepts_agent_source_controls 時出現)。agent_source_create(agent_source.projects／create_options／add_project／create,在其他 Agent 來源新增專案對話、Bot 與 Bot 群組;能新增哪些種類看 ade.status 的 creates;只在 hello 帶 accepts_agent_sources 時出現)。file_conflicts(files.move、files.copy、files.rename 與 folder.upload.start 收 on_conflict,也有 folder.replace.*;沒有這個旗標的主機會忽略 on_conflict,照原本的規則)、large_folder_upload(folder.upload.start 一個檔案最多 200 MiB;沒有這個旗標的主機最多 25 MiB)、folder_upload_staging(folder.replace.start 與 folder.replace.finish 收 on_conflict;沒有這個旗標的主機會忽略它、一律取代,所以不可以送)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// agent_background_work(其他 Agent 來源的對話在 agents.list 帶 background_work 與 activity,agent.stop 的結果帶 stopped_background,raychiutw/purrdr.host#608);agent_source_create_chat(ade.status 的 creates 有 chat 的其他來源可以用 agent_source.create 的 chat 新增一般聊天,raychiutw/purrdr.host#614);slash_list_sources(slash.list 的 pane_id 也接受其他 Agent 來源的對話,Agent 種類與工作資料夾取自那個來源,#511);herdr_setup(herdr.setup／herdr.setup.status,#432);herdr_update(herdr.update.check／herdr.update／herdr.update.status);主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。pane_terminal_close_codes(raychiutw/purrdr.host#350、purrdr.ios#1401:pane.terminal.closed 多帶 code,ending 是 closed 時主機把 herdr terminal.closed 的原文分類成 detached／taken_over／already_attached／not_found／exited,ending 是 failed 時分類成 herdr_not_installed(主機上找不到 herdr),其他沒跑起來的原因是 unknown,認不得的是 unknown 並記診斷,app 不比對 reason 與 message 的文字,見 protocol/terminal-close-cases.json)。agent_messages(hello 可帶 accepts_agent_messages,其他 Agent 來源的對話裡 Agent 互相寄的訊息是 agentMessages 片段、只回 NO_REPLY 的回覆是 quiet 片段,見 protocol/agent-message-cases.json)。conversation_suggestion(其他 Agent 來源的對話頁可以帶 suggestion,也就是 Agent 建議的下一句提示詞;herdr 的聊天照舊用 pane.screen_state)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。pane_screen_agents_status(raychiutw/purrdr.host#348、purrdr.ios#1401:pane.screen_state 的 agents_pane 與 status_bar 項目,由主機判讀 Claude Code 的背景 agents 窗格(列、狀態、token 數)與輸入框下方的狀態列警告,app 不讀畫面文字;看不懂回 state unknown 並記診斷,Agent 沒有這項回 unsupported,見 protocol/screen-agents-status-cases.json)。uploads(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的使用者訊息多帶 uploads{state,text?,image_count?,items?[{kind:image|file,path}]},主機認出 Claude 的 [Image #N] 標記、[Image: source: 路徑] 註記與上傳資料夾底下的路徑行(圖片或檔案),給拿掉這些之後的使用者文字、圖片張數與上傳清單,app 不比對 [Image #N] 與上傳路徑行;格式見 protocol/claude-transcript-cases.json 的 messageFormat 與 protocol/upload-list-cases.json,看不懂回 state unknown 並記診斷)。tool_display_name(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的 toolCall 片段多帶 displayName,mcp__X__Y 顯示為「X Y」,見 protocol/tool-display-name-cases.json)。model_display(raychiutw/purrdr.host#349、purrdr.ios#1401:有模型 id 的地方一律帶顯示名稱:agent.controls 的 model.display(來源是對話紀錄時)與委派片段的 modelDisplay,只在主機的一個函式產生,查不到原樣,見 protocol/model-display-cases.json)。title_is_default(raychiutw/purrdr.host#349、purrdr.ios#1401:agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title,主機判斷終端機標題是不是 Agent 的預設標題(Claude Code、Codex、resume 指令、session id 片段),Codex 另去掉結尾的「 | 資料夾」;app 不比對預設標題字串,見 protocol/session-title-cases.json)。approval_preview(raychiutw/purrdr.host#349、purrdr.ios#1401:agent_requests 的 permission 多帶 preview{state,kind?,text?,working_directory?},主機把工具輸入排成預覽(指令、路徑、網址、套用修改的檔案清單、原文),app 不自行排版 tool_input_json,見 protocol/approval-preview-cases.json)。slash_list_agents(raychiutw/purrdr.host#385、purrdr.ios#1509:slash.list 的請求帶 per_agent: true 且帶 pane_id、那個 Pane 是 Codex 或 Antigravity(agy)時,回那個 Agent 自己的 skill(不再回 Claude 的清單),結果多帶 agent,Codex 的項目 prefix 是 $;沒帶 per_agent(舊版 app)一律維持回 Claude 的清單;plugin 的 skill 尚無真實錄製,先不列;見 protocol/slash-list-agents-cases.json 與 fixtures 的 slash-menu 錄製)。agent_activation(raychiutw/purrdr.host#378、spec #377、ADR-0033:agent_activation.status／enable／disable／register,啟用 Agent 由主機記錄啟用裝置,第一支啟用才裝設定、最後一支停用或撤銷才還原)。agent_stop(raychiutw/purrdr.host#429、purrdr.ios#1577:agent.stop 由主機判斷並停止主回合或背景 Agent,見 AgentStop)。agent_stop_one(agent.background 列出還在跑的背景 Agent,agent.stop 的 target 可以是 agent,只停一個)。agent_controls_switch_working(raychiutw/purrdr.host#428:Claude Code 工作中也能以 agent.controls.switch 切 model、effort、ultracode)。agent_sources(raychiutw/purrdr.host#446、ADR-0042:agents.list 帶其他 Agent 來源的對話、能力清單與來源狀態,conversation.open／older／previews 可用 conversation 讀,events.subscribe 可訂 agent_sources.changed;只在 hello 帶 accepts_agent_sources 時出現)。paired_device_details(raychiutw/purrdr.host#480:devices.list 每筆的 last_connected_at 與 authorized_transport,以及 hello 的選填 device_name;有旗標而沒有 last_connected_at 就是從未連線)。git_renames(git.status 與 git.diff 的檔案帶 renamed_from)、ade_status(raychiutw/purrdr.host#509:ade.status 一次回報 herdr 與其他 ADE 的狀態與版本)。approval_completeness(raychiutw/purrdr.host#520:agent_requests 的 permission 多帶 completeness,畫面來源另帶 screen_details{question?,summary?,content?,note?},見 protocol/approval-completeness-cases.json)。launch_permission_modes(agent.launch_options.result 多帶 permission_modes 與 default_permission_mode)。agent_terminal_fit(raychiutw/purrdr.host#521:其他 Agent 來源的終端機,可輸入的 pane.terminal.open 與 pane.terminal.resize 的格數會讓終端機排成那個大小,全部離開後還原,唯讀裝置不改;pane.terminal.scroll 在程式處理捲動時(alternate screen 或開了滑鼠回報)傳給它,其他情況由 app 自己捲;只在 hello 帶 accepts_agent_sources 時出現)。agent_source_usage(raychiutw/purrdr.host#522:usage.claude 與 usage.codex 可帶 pane_id 問其他 Agent 來源的對話所用帳號的方案用量,來源的對話也有 context 用量;只在 hello 帶 accepts_agent_sources 時出現)。ade_creates(ade.status.result 的每個 ADE 帶 setup,能用的另外帶 creates 與 cannot_create)。agent_source_controls(agent.controls 與 agent.controls.switch 也接受其他 Agent 來源的 Pane,切換結果可能是 next_turn;只在 hello 帶 accepts_agent_sources 與 accepts_agent_source_controls 時出現)。agent_source_create(agent_source.projects／create_options／add_project／create,在其他 Agent 來源新增專案對話、Bot 與 Bot 群組;能新增哪些種類看 ade.status 的 creates;只在 hello 帶 accepts_agent_sources 時出現)。file_conflicts(files.move、files.copy、files.rename 與 folder.upload.start 收 on_conflict,也有 folder.replace.*;沒有這個旗標的主機會忽略 on_conflict,照原本的規則)、large_folder_upload(folder.upload.start 一個檔案最多 200 MiB;沒有這個旗標的主機最多 25 MiB)、folder_upload_staging(folder.replace.start 與 folder.replace.finish 收 on_conflict;沒有這個旗標的主機會忽略它、一律取代,所以不可以送)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
         public var hostIdentity: HostIdentity?
 
@@ -2117,10 +2117,16 @@ extension HostServiceProtocol {
         public var chatKind: AgentChatKind?
         /// 這段對話所屬群組的名稱(raychiutw/purrdr.host#499)。不能從手機在群組發言時也會帶,能不能發言只看 capabilities 的 post_to_group。
         public var groupName: String?
+        /// 這段對話所屬群組目前有幾個 Bot,包含在別台電腦上的(raychiutw/purrdr.host#611)。只有 Bot 群組的對話可能帶;群組的對話沒有這欄是不知道,app 不可當成 0,也不可自己數清單上的對話。
+        public var groupMemberCount: Int?
+        /// 這段對話還在跑的背景工作(raychiutw/purrdr.host#608)。三項都是 0 才是確定沒有;沒有這欄是不知道(來源沒提供、這次讀不完整,或 herdr 的 Agent),app 不可當成沒有。
+        public var backgroundWork: AgentBackgroundWork?
+        /// 這一輪正在用的工具(raychiutw/purrdr.host#608)。只在 status 是 working 而且來源有說時帶;沒有就不顯示,app 不從對話內容猜。
+        public var activity: AgentActivity?
         /// 讀這段對話用的不透明參照,交給 conversation.open、conversation.older、conversation.previews 的 conversation。只有 capabilities 含 read 時有。只在這條連線有效,重連後以新的 agents.list 為準;同一條連線上同一段對話的值不變。app 不解析、不保存。
         public var conversation: String?
 
-        public init(paneId: String, workspaceId: String, tabId: String, agent: String? = nil, status: AgentStatus, title: String? = nil, titleIsDefault: Bool? = nil, sessionTitle: String? = nil, cwd: String? = nil, session: AgentSession? = nil, source: String? = nil, sourceName: String? = nil, capabilities: [AgentCapability]? = nil, chatKind: AgentChatKind? = nil, groupName: String? = nil, conversation: String? = nil) {
+        public init(paneId: String, workspaceId: String, tabId: String, agent: String? = nil, status: AgentStatus, title: String? = nil, titleIsDefault: Bool? = nil, sessionTitle: String? = nil, cwd: String? = nil, session: AgentSession? = nil, source: String? = nil, sourceName: String? = nil, capabilities: [AgentCapability]? = nil, chatKind: AgentChatKind? = nil, groupName: String? = nil, groupMemberCount: Int? = nil, backgroundWork: AgentBackgroundWork? = nil, activity: AgentActivity? = nil, conversation: String? = nil) {
             self.paneId = paneId
             self.workspaceId = workspaceId
             self.tabId = tabId
@@ -2136,6 +2142,9 @@ extension HostServiceProtocol {
             self.capabilities = capabilities
             self.chatKind = chatKind
             self.groupName = groupName
+            self.groupMemberCount = groupMemberCount
+            self.backgroundWork = backgroundWork
+            self.activity = activity
             self.conversation = conversation
         }
 
@@ -2155,6 +2164,9 @@ extension HostServiceProtocol {
             case capabilities
             case chatKind = "chat_kind"
             case groupName = "group_name"
+            case groupMemberCount = "group_member_count"
+            case backgroundWork = "background_work"
+            case activity
             case conversation
         }
     }
@@ -2190,6 +2202,50 @@ extension HostServiceProtocol {
         public init(from decoder: any Decoder) throws {
             let value = try decoder.singleValueContainer().decode(String.self)
             self = AgentChatKind(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 背景工作的數量,分種類。app 只要一個總數時自己相加。
+    public struct AgentBackgroundWork: Codable, Sendable, Equatable {
+        /// 子 Agent。來源分不出主 Agent 是不是在等它,所以等著的也算。
+        public var agents: Int
+        /// 在背景跑的指令。
+        public var shells: Int
+        /// 其他背景工作,例如 workflow 與監看。
+        public var others: Int
+
+        public init(agents: Int, shells: Int, others: Int) {
+            self.agents = agents
+            self.shells = shells
+            self.others = others
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case agents
+            case shells
+            case others
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Agent 這一輪正在用的工具;兩個工具之間是剛用完的那一個。
+    public struct AgentActivity: Codable, Sendable, Equatable {
+        /// 工具名稱,來源的原文,例如 Bash。
+        public var tool: String
+        /// 工具內容的一行摘要,例如指令,已遮蔽機密;來源沒說就省略。
+        public var detail: String?
+
+        public init(tool: String, detail: String? = nil) {
+            self.tool = tool
+            self.detail = detail
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case tool
+            case detail
         }
     }
 }
@@ -4540,8 +4596,10 @@ extension HostServiceProtocol {
         public var leavesShells: Bool?
         /// 主機切到它的對話去停它,之後沒能確認切回原本的對話(只有 target agent,目前是 Codex)。之後送的訊息可能進不去,要請使用者到終端機以 /subagents 切回;沒有就是 false。
         public var isLeftOnAgent: Bool?
+        /// 跟著這一輪一起停掉的背景工作(raychiutw/purrdr.host#608)。只有其他 Agent 來源、outcome 是 stopped 時可能有;三項都是 0 是沒有任何背景工作一起停,沒有這欄是不知道,app 不可當成 0。
+        public var stoppedBackground: AgentBackgroundWork?
 
-        public init(requestId: String, target: AgentStopTarget, outcome: AgentStopOutcome, backgroundAgents: Int? = nil, backgroundShells: Int? = nil, leavesShells: Bool? = nil, isLeftOnAgent: Bool? = nil) {
+        public init(requestId: String, target: AgentStopTarget, outcome: AgentStopOutcome, backgroundAgents: Int? = nil, backgroundShells: Int? = nil, leavesShells: Bool? = nil, isLeftOnAgent: Bool? = nil, stoppedBackground: AgentBackgroundWork? = nil) {
             self.requestId = requestId
             self.target = target
             self.outcome = outcome
@@ -4549,6 +4607,7 @@ extension HostServiceProtocol {
             self.backgroundShells = backgroundShells
             self.leavesShells = leavesShells
             self.isLeftOnAgent = isLeftOnAgent
+            self.stoppedBackground = stoppedBackground
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4559,6 +4618,7 @@ extension HostServiceProtocol {
             case backgroundShells = "background_shells"
             case leavesShells = "leaves_shells"
             case isLeftOnAgent = "is_left_on_agent"
+            case stoppedBackground = "stopped_background"
         }
     }
 }
@@ -12133,7 +12193,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 能新增的種類:chat(在資料夾或 workspace 開新的聊天)、project(在專案開新的 Agent 對話,也可以加入專案)、bot(固定的助手)、bot_group(多個 bot 的群組)。
+    /// 能新增的種類:chat(herdr 是在資料夾或 workspace 開新的聊天;其他來源是不屬於任何專案的一般聊天,用 agent_source.create 的 chat 新增)、project(在專案開新的 Agent 對話,也可以加入專案)、bot(固定的助手)、bot_group(多個 bot 的群組)。
     public enum AdeCreatableKind: String, Codable, Sendable, CaseIterable {
         case chat
         case project
@@ -12295,7 +12355,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 問新增一個種類時可以選什麼(唯讀,唯讀裝置也可用)。kind 是 project 或 bot 時回 Agent;帶 agent 時另外回那個 Agent 的模型、推理強度與權限模式,第一次問可能要等來源列出模型。kind 是 bot_group 時回可以加入的 Bot。每次都重新問。錯誤同 agent_source.projects;這個種類不能新增時也是 agent_action_unsupported。
+    /// 問新增一個種類時可以選什麼(唯讀,唯讀裝置也可用)。kind 是 chat、project 或 bot 時回 Agent;帶 agent 時另外回那個 Agent 的模型、推理強度與權限模式,第一次問可能要等來源列出模型。kind 是 bot_group 時回可以加入的 Bot。kind 是 chat 時另外回要填的欄位。每次都重新問。錯誤同 agent_source.projects;這個種類不能新增時也是 agent_action_unsupported。
     public struct AgentSourceCreateOptions: Codable, Sendable, Equatable {
         public var requestId: String
         /// 來源識別碼,與 ade.status 的 Ade.id 相同。
@@ -12336,13 +12396,16 @@ extension HostServiceProtocol {
         public var choices: AgentSourceAgentChoices?
         /// 可以加入群組的 Bot。
         public var bots: [AgentSourceBot]?
+        /// 新增一般聊天可以填的欄位,照建議的顯示順序;只有 kind 是 chat 時有。沒有列的不要帶。app 略過不認得的選填欄位;有不認得的必填欄位時不能新增,請使用者更新 app。
+        public var fields: [AgentSourceCreateField]?
 
-        public init(requestId: String, agents: [AgentSourceAgent]? = nil, defaultAgent: String? = nil, choices: AgentSourceAgentChoices? = nil, bots: [AgentSourceBot]? = nil) {
+        public init(requestId: String, agents: [AgentSourceAgent]? = nil, defaultAgent: String? = nil, choices: AgentSourceAgentChoices? = nil, bots: [AgentSourceBot]? = nil, fields: [AgentSourceCreateField]? = nil) {
             self.requestId = requestId
             self.agents = agents
             self.defaultAgent = defaultAgent
             self.choices = choices
             self.bots = bots
+            self.fields = fields
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -12351,6 +12414,43 @@ extension HostServiceProtocol {
             case defaultAgent = "default_agent"
             case choices
             case bots
+            case fields
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// agent_source.create 的 chat 的一個欄位。
+    public struct AgentSourceCreateField: Codable, Sendable, Equatable {
+        public var name: AgentSourceCreateFieldName
+        public var isRequired: Bool
+
+        public init(name: AgentSourceCreateFieldName, isRequired: Bool) {
+            self.name = name
+            self.isRequired = isRequired
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name
+            case isRequired = "is_required"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 欄位名稱,與 AgentSourceNewPlainChat 的相同。
+    public enum AgentSourceCreateFieldName: String, Codable, Sendable, CaseIterable {
+        case agent
+        case opening
+        case model
+        case effort
+        case firstMessage = "first_message"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AgentSourceCreateFieldName(rawValue: value) ?? .unrecognized
         }
     }
 }
@@ -12526,7 +12626,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 在來源新增一個專案對話、Bot 或 Bot 群組。project、bot、bot_group 只能帶一個,種類要在 ade.status 的 creates 裡。標 x-write,唯讀裝置被拒。可能要一兩分鐘(建立工作區、啟動 Agent)。idempotency_key 由 app 產生,一次新增一個:規則同 agent.prompt:先回 request.accepted,同一個識別碼與相同的內容重送時主機不會再建立一份,回第一次的結果(unconfirmed 也是)。使用者看過結果、決定再試一次時才換新的識別碼。錯誤同 agent_source.projects;識別碼不合格、帶的種類不是剛好一個時是 invalid_message。
+    /// 在來源新增一段一般聊天、專案對話、Bot 或 Bot 群組。chat、project、bot、bot_group 只能帶一個,種類要在 ade.status 的 creates 裡。標 x-write,唯讀裝置被拒。可能要一兩分鐘(建立工作區、啟動 Agent)。idempotency_key 由 app 產生,一次新增一個:規則同 agent.prompt:先回 request.accepted,同一個識別碼與相同的內容重送時主機不會再建立一份,回第一次的結果(unconfirmed 也是)。使用者看過結果、決定再試一次時才換新的識別碼。錯誤同 agent_source.projects;識別碼不合格、帶的種類不是剛好一個時是 invalid_message。
     public struct AgentSourceCreate: Codable, Sendable, Equatable {
         public var requestId: String
         /// 來源識別碼,與 ade.status 的 Ade.id 相同。
@@ -12536,14 +12636,16 @@ extension HostServiceProtocol {
         public var project: AgentSourceNewChat?
         public var bot: AgentSourceNewBot?
         public var botGroup: AgentSourceNewBotGroup?
+        public var chat: AgentSourceNewPlainChat?
 
-        public init(requestId: String, source: String, idempotencyKey: String, project: AgentSourceNewChat? = nil, bot: AgentSourceNewBot? = nil, botGroup: AgentSourceNewBotGroup? = nil) {
+        public init(requestId: String, source: String, idempotencyKey: String, project: AgentSourceNewChat? = nil, bot: AgentSourceNewBot? = nil, botGroup: AgentSourceNewBotGroup? = nil, chat: AgentSourceNewPlainChat? = nil) {
             self.requestId = requestId
             self.source = source
             self.idempotencyKey = idempotencyKey
             self.project = project
             self.bot = bot
             self.botGroup = botGroup
+            self.chat = chat
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -12553,6 +12655,38 @@ extension HostServiceProtocol {
             case project
             case bot
             case botGroup = "bot_group"
+            case chat
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 開一段不屬於任何專案的一般聊天(raychiutw/purrdr.host#614;welcome.features 有 agent_source_create_chat 才能用)。開在來源自己的資料夾,app 不能指定。
+    public struct AgentSourceNewPlainChat: Codable, Sendable, Equatable {
+        /// create_options 的 agents[].agent。
+        public var agent: String
+        public var opening: AgentSourceOpening
+        /// models[].value;省略用來源的預設。
+        public var model: String?
+        /// effort_options 其中一個;省略用來源的預設。
+        public var effort: String?
+        /// 啟動後送出的第一則訊息;省略就不送。
+        public var firstMessage: String?
+
+        public init(agent: String, opening: AgentSourceOpening, model: String? = nil, effort: String? = nil, firstMessage: String? = nil) {
+            self.agent = agent
+            self.opening = opening
+            self.model = model
+            self.effort = effort
+            self.firstMessage = firstMessage
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case agent
+            case opening
+            case model
+            case effort
+            case firstMessage = "first_message"
         }
     }
 }

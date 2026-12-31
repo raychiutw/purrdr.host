@@ -192,6 +192,8 @@ const FEATURE_AGENT_TERMINAL_FIT: &str = "agent_terminal_fit";
 const FEATURE_AGENT_SOURCE_USAGE: &str = "agent_source_usage";
 const FEATURE_AGENT_SOURCE_CONTROLS: &str = "agent_source_controls";
 const FEATURE_AGENT_SOURCE_CREATE: &str = "agent_source_create";
+const FEATURE_AGENT_SOURCE_CREATE_CHAT: &str = "agent_source_create_chat";
+const FEATURE_AGENT_BACKGROUND_WORK: &str = "agent_background_work";
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
@@ -1283,7 +1285,11 @@ impl SharedHandlers {
                         let created = self.source_creation().create(request, new, &key).await;
                         creation_reply(request_id, created, ServerMessage::AgentSourceCreateResult)
                     }
-                    (None, _) => error(Some(request_id), ErrorCode::InvalidMessage, "give exactly one of project, bot and bot_group"),
+                    (None, _) => error(
+                        Some(request_id),
+                        ErrorCode::InvalidMessage,
+                        "give exactly one of chat, project, bot and bot_group",
+                    ),
                     (_, None) => error(Some(request_id), ErrorCode::InternalError, "cannot create a request key"),
                 }
             }
@@ -2411,7 +2417,7 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 target: request.target,
                 outcome: match outcome {
-                    Outcome::Confirmed => AgentStopOutcome::Stopped,
+                    Outcome::Confirmed | Outcome::StoppedWith(_) => AgentStopOutcome::Stopped,
                     Outcome::Accepted => AgentStopOutcome::Accepted,
                     Outcome::Unproven => AgentStopOutcome::NotStopped,
                 },
@@ -2419,6 +2425,10 @@ impl SharedHandlers {
                 background_shells: None,
                 leaves_shells: None,
                 is_left_on_agent: None,
+                stopped_background: match outcome {
+                    Outcome::StoppedWith(work) => Some(work.to_protocol()),
+                    _ => None,
+                },
             }),
             Err(failure) => act_error(Some(request.request_id), failure),
         }
@@ -3236,7 +3246,7 @@ impl SharedHandlers {
         let (outcome, actual_option, message_delivered) = match self.agent_sessions.answer_permission(&device.device_id, &request).await {
             Ok(answered) => {
                 let outcome = match answered.outcome {
-                    Outcome::Confirmed => PermissionAnswerOutcome::Delivered,
+                    Outcome::Confirmed | Outcome::StoppedWith(_) => PermissionAnswerOutcome::Delivered,
                     Outcome::Accepted => PermissionAnswerOutcome::Accepted,
                     Outcome::Unproven => PermissionAnswerOutcome::Unconfirmed,
                 };
@@ -3279,7 +3289,7 @@ impl SharedHandlers {
         let (outcome, actual_answers) = match self.agent_sessions.answer_question(&device.device_id, &request).await {
             Ok(answered) => {
                 let outcome = match answered.outcome {
-                    Outcome::Confirmed => QuestionOutcome::Adopted,
+                    Outcome::Confirmed | Outcome::StoppedWith(_) => QuestionOutcome::Adopted,
                     Outcome::Accepted => QuestionOutcome::Accepted,
                     Outcome::Unproven => QuestionOutcome::Unconfirmed,
                 };
@@ -3449,6 +3459,8 @@ impl SharedHandlers {
             features.push(FEATURE_AGENT_TERMINAL_FIT.to_owned());
             features.push(FEATURE_AGENT_SOURCE_USAGE.to_owned());
             features.push(FEATURE_AGENT_SOURCE_CREATE.to_owned());
+            features.push(FEATURE_AGENT_SOURCE_CREATE_CHAT.to_owned());
+            features.push(FEATURE_AGENT_BACKGROUND_WORK.to_owned());
         }
         if self.agent_sessions.reads_source_controls() {
             features.push(FEATURE_AGENT_SOURCE_CONTROLS.to_owned());
@@ -3656,6 +3668,9 @@ pub(crate) fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, s
                 session_title: title.session_title,
                 chat_kind: None,
                 group_name: None,
+                group_member_count: None,
+                background_work: None,
+                activity: None,
                 cwd: agent.cwd.clone(),
                 session: agent.complete_session(),
                 source: None,
@@ -3735,7 +3750,7 @@ fn creation_reply<T>(request_id: String, result: Result<T, ActFailure>, reply: i
 
 fn action_outcome(outcome: Outcome) -> AgentActionOutcome {
     match outcome {
-        Outcome::Confirmed => AgentActionOutcome::Confirmed,
+        Outcome::Confirmed | Outcome::StoppedWith(_) => AgentActionOutcome::Confirmed,
         Outcome::Accepted => AgentActionOutcome::Accepted,
         Outcome::Unproven => AgentActionOutcome::Unproven,
     }

@@ -1,0 +1,36 @@
+{
+  "type": "agent_source.create_options.result",
+  "request_id": "o3",
+  "agents": [
+    {
+      "agent": "claude",
+      "opens": [
+        "chat",
+        "terminal"
+      ]
+    }
+  ],
+  "default_agent": "claude",
+  "fields": [
+    {
+      "name": "agent",
+      "is_required": true
+    },
+    {
+      "name": "opening",
+      "is_required": true
+    },
+    {
+      "name": "model",
+      "is_required": false
+    },
+    {
+      "name": "effort",
+      "is_required": false
+    },
+    {
+      "name": "first_message",
+      "is_required": false
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use purrdr_protocol::{Agent, AgentCapability, AgentSourceState, AgentsListResult, ErrorCode, ServerMessage};
+use purrdr_protocol::{Agent, AgentActivity, AgentBackgroundWork, AgentCapability, AgentSourceState, AgentsListResult, ErrorCode, ServerMessage};
 
 use crate::capability::Capability;
 use crate::chats::{self, ChatId, ChatStatus, LastMessage, printable, shown};
@@ -83,6 +83,12 @@ pub struct OtherChat {
     pub abilities: Vec<Ability>,
     /// 所屬群組的名稱。
     pub group: Option<String>,
+    /// 所屬群組現在有幾個 Bot;不是群組、主機不知道或太舊時是空的,不要當成 0。
+    pub group_members: Option<u64>,
+    /// 還在跑的背景工作;主機不知道或太舊時是空的,和 [`BackgroundWork::total`] 是 0 的「確定沒有」不同。
+    pub background: Option<BackgroundWork>,
+    /// 這一輪正在用的工具;不知道時是空的。
+    pub activity: Option<Activity>,
     /// 工作資料夾的完整路徑;主機不知道,或路徑含有不能直接顯示的字元時是空的。
     pub folder: Option<String>,
     /// 用來開啟對話;沒有 [`Ability::Read`] 時是空的。只在這條連線有效,重新連線後以新的列表為準,不要存起來。
@@ -110,6 +116,53 @@ impl OtherChat {
 
     pub(crate) fn require_source(&self) -> Result<(), Error> {
         if self.is_source_available { Ok(()) } else { Err(Error::SourceUnavailable) }
+    }
+}
+
+/// 背景工作的數量,分種類。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BackgroundWork {
+    /// 子 Agent;主 Agent 正在等的也算。
+    pub agents: u64,
+    /// 在背景跑的指令。
+    pub commands: u64,
+    /// 其他的,例如 workflow 與監看。
+    pub others: u64,
+}
+
+impl BackgroundWork {
+    /// 數字不合理時當成不知道。
+    pub(crate) fn of(work: &AgentBackgroundWork) -> Option<Self> {
+        let count = |count: i64| u64::try_from(count).ok();
+        Some(BackgroundWork {
+            agents: count(work.agents)?,
+            commands: count(work.shells)?,
+            others: count(work.others)?,
+        })
+    }
+
+    pub fn total(&self) -> u64 {
+        self.agents.saturating_add(self.commands).saturating_add(self.others)
+    }
+}
+
+/// Agent 正在用的工具;兩個工具之間是剛用完的那一個。文字都是一行,已去掉控制字元。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Activity {
+    /// 工具名稱的原文。
+    pub tool: String,
+    /// 工具內容的摘要,例如指令,主機已遮蔽機密;來源沒說時是空的。
+    pub detail: Option<String>,
+}
+
+impl Activity {
+    fn of(activity: AgentActivity) -> Option<Self> {
+        Some(Activity {
+            tool: shown(Some(activity.tool))?,
+            detail: shown(activity.detail),
+        })
     }
 }
 
@@ -199,6 +252,9 @@ fn other_chat(agent: Agent, sources: &[ChatSource]) -> Option<OtherChat> {
         status: ChatStatus::of(agent.status),
         abilities: agent.capabilities.unwrap_or_default().into_iter().filter_map(Ability::of).collect(),
         group: shown(agent.group_name),
+        group_members: agent.group_member_count.and_then(|count| u64::try_from(count).ok()),
+        background: agent.background_work.and_then(|work| BackgroundWork::of(&work)),
+        activity: agent.activity.and_then(Activity::of),
         folder: agent.cwd.filter(|folder| !folder.is_empty() && printable(folder) == *folder),
         conversation: agent.conversation.map(ConversationId::of_reference),
         last_message: None,

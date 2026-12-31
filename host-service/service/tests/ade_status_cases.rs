@@ -28,7 +28,7 @@ pub(crate) fn situation(name: &str) -> Situation {
         "only_orca" => (false, true, true),
         "orca_not_paired" => (false, true, false),
         "neither" => (false, false, false),
-        "both" | "bots_turned_off" | "orca_too_old" | "bots_unknown" => (true, true, true),
+        "both" | "bots_turned_off" | "orca_too_old" | "bots_unknown" | "plain_chats_turned_off" | "plain_chats_unsupported" => (true, true, true),
         other => panic!("這個情況沒有測試:{other}"),
     };
     let prepare: fn(&FakeOrca) = match name {
@@ -40,6 +40,8 @@ pub(crate) fn situation(name: &str) -> Situation {
                 capabilities.retain(|capability| !["bots.", "agent.launch."].iter().any(|prefix| capability.as_str().unwrap().starts_with(prefix)));
             });
         },
+        "plain_chats_turned_off" => |orca| orca.set_status(|status| status["floatingWorkspaceEnabled"] = json!(false)),
+        "plain_chats_unsupported" => |orca| orca.set_status(|status| _ = status.as_object_mut().unwrap().remove("floatingWorkspaceEnabled")),
         _ => |_| {},
     };
     Situation {

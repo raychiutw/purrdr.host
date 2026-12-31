@@ -1,0 +1,13 @@
+{
+  "type": "agent_source.create",
+  "request_id": "c4",
+  "source": "orca",
+  "idempotency_key": "3f1c",
+  "chat": {
+    "agent": "claude",
+    "opening": "chat",
+    "model": "opus",
+    "effort": "high",
+    "first_message": "幫我想晚餐"
+  }
+}

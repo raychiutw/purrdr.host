@@ -11,7 +11,7 @@ use crate::chats::{self, Chat, ChatId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
 use crate::message::TaskId;
-use crate::other_sources::{Ability, OtherChat};
+use crate::other_sources::{Ability, BackgroundWork, OtherChat};
 
 /// 主機要在 Agent 的清單裡一步一步找到它,每一步都等畫面。
 const STOP_ONE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -77,6 +77,15 @@ pub enum StopOneOutcome {
     NeedsAnswer,
     /// 主機在終端機上找不到它;到終端機處理。
     NotStopped,
+}
+
+/// 要求停止 herdr 以外的聊天的結果,連同一起停了什麼。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OtherStopReport {
+    pub outcome: OtherStopOutcome,
+    /// 跟著停掉的背景工作;主機不知道或太舊時是空的,不要當成沒有。
+    pub stopped_background: Option<BackgroundWork>,
 }
 
 /// 要求停止 herdr 以外的聊天的結果。
@@ -168,17 +177,23 @@ pub(crate) async fn stop_one(host: &Host, chat: &Chat, task: &TaskId) -> Result<
     })
 }
 
-pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherStopOutcome, Error> {
+pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherStopReport, Error> {
     host.may_write()?;
     host.require(Capability::OtherSources)?;
     chat.require(Ability::Stop)?;
     let ask = asking(&chat.id, chat.session.clone(), AgentStopTarget::Turn, None);
     match host.change(Capability::OtherSources, REQUEST_TIMEOUT, Error::HostTooOld, ask).await? {
-        ServerMessage::AgentStopResult(result) => match result.outcome {
-            AgentStopOutcome::Stopped => Ok(OtherStopOutcome::Stopped),
-            AgentStopOutcome::Accepted => Ok(OtherStopOutcome::Requested),
-            _ => Err(Error::OutcomeUnknown),
-        },
+        ServerMessage::AgentStopResult(result) => {
+            let outcome = match result.outcome {
+                AgentStopOutcome::Stopped => OtherStopOutcome::Stopped,
+                AgentStopOutcome::Accepted => OtherStopOutcome::Requested,
+                _ => return Err(Error::OutcomeUnknown),
+            };
+            Ok(OtherStopReport {
+                outcome,
+                stopped_background: result.stopped_background.as_ref().and_then(BackgroundWork::of),
+            })
+        }
         _ => Err(Error::OutcomeUnknown),
     }
 }

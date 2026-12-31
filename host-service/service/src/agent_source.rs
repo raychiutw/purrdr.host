@@ -12,9 +12,10 @@ use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
 use crate::protocol::{
-    AdeCannotCreate, AdeCreatableKind, AdePairingCommands, AdeSetup, AdeState, AgentCapability, AgentChatKind, AgentControlsState, AgentSession,
-    AgentSourceAgent, AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup,
-    AgentSourceNewChat, AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
+    AdeCannotCreate, AdeCreatableKind, AdePairingCommands, AdeSetup, AdeState, AgentBackgroundWork, AgentCapability, AgentChatKind, AgentControlsState,
+    AgentSession, AgentSourceAgent, AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateField, AgentSourceCreateReason, AgentSourceFirstMessage,
+    AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat, AgentSourceNewPlainChat, AgentSourceProject, AgentStatus, AgentSwitchControl,
+    ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
 };
 use crate::transcript::TranscriptFailure;
 
@@ -121,10 +122,13 @@ pub struct CreateOptions {
     pub default_agent: Option<String>,
     pub choices: Option<AgentSourceAgentChoices>,
     pub bots: Option<Vec<AgentSourceBot>>,
+    pub fields: Option<Vec<AgentSourceCreateField>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum NewInSource {
+    /// 不屬於任何專案的一般聊天。
+    PlainChat(AgentSourceNewPlainChat),
     Chat(AgentSourceNewChat),
     Bot(AgentSourceNewBot),
     BotGroup(AgentSourceNewBotGroup),
@@ -242,6 +246,8 @@ pub struct QuestionReply {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Confirmed,
+    /// 確認停了,也知道跟著停了哪些背景工作;只有停止會有。
+    StoppedWith(BackgroundWork),
     Accepted,
     Unproven,
 }
@@ -282,6 +288,31 @@ pub enum Unavailable {
     UnsupportedVersion,
 }
 
+/// 背景工作的數量,分種類。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackgroundWork {
+    pub agents: usize,
+    pub shells: usize,
+    pub others: usize,
+}
+
+impl BackgroundWork {
+    pub(crate) fn to_protocol(self) -> AgentBackgroundWork {
+        let count = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
+        AgentBackgroundWork {
+            agents: count(self.agents),
+            shells: count(self.shells),
+            others: count(self.others),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceActivity {
+    pub tool: String,
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceSession {
     /// 這個來源內唯一且穩定。
@@ -292,7 +323,13 @@ pub struct SourceSession {
     pub status: AgentStatus,
     pub title: Option<String>,
     pub group_name: Option<String>,
+    /// 群組目前的成員數;不知道是 `None`。
+    pub group_member_count: Option<usize>,
     pub chat_kind: Option<AgentChatKind>,
+    /// 還在跑的背景工作;不知道是 `None`,不是 0。
+    pub background_work: Option<BackgroundWork>,
+    /// 這一輪正在用的工具;來源沒說是 `None`。
+    pub activity: Option<SourceActivity>,
     pub cwd: Option<String>,
     /// Agent 在這台主機上跑;在別台電腦上跑的,這台主機的檔案不是它看得到的。
     pub runs_here: bool,
