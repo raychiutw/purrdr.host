@@ -179,7 +179,7 @@ async fn delete_refuses_the_allowed_root_itself() {
 
     assert_eq!(
         reply["results"],
-        json!([{"path": text(&fixture.home), "ok": false, "error_code": "files_out_of_scope"}])
+        json!([{"path": text(&fixture.home), "ok": false, "error_code": "files_out_of_scope", "deleted": {"files": 0, "directories": 0}}])
     );
     assert!(fixture.home.join("a.txt").exists());
 }
@@ -245,10 +245,14 @@ async fn delete_reports_each_item_of_a_batch_on_its_own() {
     let results = reply["results"].as_array().unwrap();
     assert_eq!(results.len(), 5);
     assert_eq!(results[0]["ok"], true);
-    assert_eq!(results[1], json!({"path": text(&missing), "ok": false, "error_code": "files_not_found"}));
+    let nothing = json!({"files": 0, "directories": 0});
+    assert_eq!(
+        results[1],
+        json!({"path": text(&missing), "ok": false, "error_code": "files_not_found", "deleted": nothing})
+    );
     assert_eq!(
         results[2],
-        json!({"path": text(&outside_file), "ok": false, "error_code": "files_out_of_scope"})
+        json!({"path": text(&outside_file), "ok": false, "error_code": "files_out_of_scope", "deleted": nothing})
     );
     assert_eq!(results[3]["ok"], false);
     assert_eq!(results[4]["ok"], true);
@@ -292,6 +296,136 @@ async fn delete_refuses_a_folder_that_contains_a_protected_item_and_deletes_noth
     assert_eq!(reply["results"][0]["error_code"], "files_permission_denied");
     assert!(folder.join("a.txt").exists());
     assert!(folder.join(".env").exists());
+}
+
+fn count(files: usize, directories: usize) -> Value {
+    json!({"files": files, "directories": directories})
+}
+
+/// 真的還在的檔案與資料夾數,不含自己。
+fn left_in(folder: &Path) -> (usize, usize) {
+    std::fs::read_dir(folder).unwrap().fold((0, 0), |(files, folders), child| {
+        let child = child.unwrap();
+        if child.file_type().unwrap().is_dir() {
+            let inner = left_in(&child.path());
+            (files + inner.0, folders + inner.1 + 1)
+        } else {
+            (files + 1, folders)
+        }
+    })
+}
+
+/// 讓 `folder/locked/keep.txt` 刪不掉;放掉之後恢復。root 不受限時沒有。
+struct Undeletable {
+    #[cfg(unix)]
+    locked: PathBuf,
+    #[cfg(windows)]
+    _held: std::fs::File,
+}
+
+impl Undeletable {
+    fn in_folder(folder: &Path) -> Option<Self> {
+        let locked = folder.join("locked");
+        write(&locked.join("keep.txt"), "k");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let held = Undeletable { locked };
+            std::fs::File::create(held.locked.join("probe")).is_err().then_some(held)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(locked.join("keep.txt")).unwrap();
+            Some(Undeletable { _held })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Undeletable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.locked, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[tokio::test]
+async fn a_folder_deleted_only_in_part_tells_how_much_is_gone_and_how_much_is_left() {
+    let fixture = Fixture::start().await;
+    let folder = fixture.home.join("project");
+    for number in 0..20 {
+        write(&folder.join(format!("{number}.txt")), "x");
+        write(&folder.join(format!("d{number}")).join("deep").join("y.txt"), "y");
+    }
+    let Some(undeletable) = Undeletable::in_folder(&folder) else { return };
+    let good = fixture.home.join("good.txt");
+    write(&good, "g");
+    let before = left_in(&folder);
+    let mut client = fixture.client().await;
+    let request = json!({"type": "files.delete", "request_id": "d1", "paths": [text(&folder), text(&good)]});
+
+    let reply = client.request(request.clone()).await;
+
+    let item = &reply["results"][0];
+    let left = left_in(&folder);
+    assert_eq!(item["ok"], false, "{item}");
+    let reason = if cfg!(windows) { "files_in_use" } else { "files_permission_denied" };
+    assert_eq!(item["error_code"], reason, "{item}");
+    assert_eq!(item["remaining"], count(left.0, left.1), "{item}");
+    assert_eq!(item["deleted"], count(before.0 - left.0, before.1 - left.1), "{item}");
+    assert_eq!(reply["results"][1], json!({"path": text(&good), "ok": true}));
+
+    drop(undeletable);
+    let again = client.request(request).await;
+    assert_eq!(again["results"][0], json!({"path": text(&folder), "ok": true}), "再刪一次就接著刪完");
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
+async fn an_item_that_could_not_be_deleted_at_all_says_nothing_is_gone() {
+    let fixture = Fixture::start().await;
+    let Some(_undeletable) = Undeletable::in_folder(&fixture.home) else { return };
+    let guarded = fixture.home.join("guarded");
+    write(&guarded.join("a.txt"), "a");
+    write(&guarded.join(".env"), "TOKEN=1");
+    let mut client = fixture.client().await;
+    let paths = [text(&fixture.home.join("locked").join("keep.txt")), text(&guarded)];
+
+    let reply = client.request(json!({"type": "files.delete", "request_id": "d1", "paths": paths})).await;
+
+    let (file, folder) = (&reply["results"][0], &reply["results"][1]);
+    assert_eq!((&file["deleted"], &file["remaining"]), (&count(0, 0), &count(1, 0)), "{file}");
+    assert_eq!(folder["deleted"], count(0, 0), "{folder}");
+    assert_eq!(folder.get("remaining"), None, "裡面有受保護的項目時沒有數完:{folder}");
+
+    let counted = client
+        .request(json!({"type": "files.delete", "request_id": "d2", "paths": [text(&guarded)], "dry_run": true}))
+        .await;
+    assert_eq!(counted["results"][0].get("deleted"), None, "{counted}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_link_points_to_is_neither_counted_nor_deleted() {
+    let fixture = Fixture::start().await;
+    let folder = fixture.home.join("project");
+    for number in 0..3 {
+        write(&fixture.outside.join(format!("{number}.txt")), "x");
+    }
+    let Some(_undeletable) = Undeletable::in_folder(&folder) else { return };
+    std::os::unix::fs::symlink(&fixture.outside, folder.join("link")).unwrap();
+    let mut client = fixture.client().await;
+
+    let reply = client
+        .request(json!({"type": "files.delete", "request_id": "d1", "paths": [text(&folder)]}))
+        .await;
+
+    let item = &reply["results"][0];
+    let total = |what: &str| item["deleted"][what].as_u64().unwrap() + item["remaining"][what].as_u64().unwrap();
+    assert_eq!((total("files"), total("directories")), (2, 1), "{item}");
+    assert_eq!(left_in(&fixture.outside), (3, 0));
 }
 
 // ---- files.rename ----

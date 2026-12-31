@@ -50,6 +50,9 @@ type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
 /// 每個請求的路徑與標頭。
 type Headers = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
+/// 不給檔案的路徑,與它的狀態列和標頭。
+type Refusals = Arc<Mutex<BTreeMap<String, String>>>;
+
 /// 測試結束(drop)時停止的假 Release 伺服器。
 pub struct FakeReleaseServer {
     address: String,
@@ -58,6 +61,7 @@ pub struct FakeReleaseServer {
     requests: Arc<Mutex<Vec<String>>>,
     headers: Headers,
     listing: Arc<Mutex<Vec<String>>>,
+    refusals: Refusals,
 }
 
 impl FakeReleaseServer {
@@ -68,14 +72,16 @@ impl FakeReleaseServer {
         let stopped = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let headers: Headers = Arc::default();
+        let refusals: Refusals = Arc::default();
         let (thread_files, thread_stopped, thread_requests, thread_headers) = (files.clone(), stopped.clone(), requests.clone(), headers.clone());
+        let thread_refusals = refusals.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if thread_stopped.load(Ordering::SeqCst) {
                     break;
                 }
                 if let Ok(stream) = stream {
-                    respond(stream, &thread_files, &thread_requests, &thread_headers);
+                    respond(stream, &thread_files, &thread_requests, &thread_headers, &thread_refusals);
                 }
             }
         });
@@ -86,6 +92,7 @@ impl FakeReleaseServer {
             requests,
             headers,
             listing: Arc::default(),
+            refusals,
         }
     }
 
@@ -142,6 +149,16 @@ impl FakeReleaseServer {
         self.files.lock().unwrap().insert(format!("/{path}"), contents);
     }
 
+    /// `path` 一律以 `head`(狀態列與標頭)拒絕。
+    pub fn refuse(&self, path: &str, head: &str) {
+        self.refusals.lock().unwrap().insert(format!("/{path}"), head.to_owned());
+    }
+
+    /// `path` 不再拒絕。
+    pub fn allow(&self, path: &str) {
+        self.refusals.lock().unwrap().remove(&format!("/{path}"));
+    }
+
     /// 收到的請求路徑。
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
@@ -155,7 +172,7 @@ impl Drop for FakeReleaseServer {
     }
 }
 
-fn respond(mut stream: TcpStream, files: &Files, requests: &Mutex<Vec<String>>, headers: &Headers) {
+fn respond(mut stream: TcpStream, files: &Files, requests: &Mutex<Vec<String>>, headers: &Headers, refusals: &Refusals) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
@@ -179,6 +196,10 @@ fn respond(mut stream: TcpStream, files: &Files, requests: &Mutex<Vec<String>>, 
         .to_owned();
     requests.lock().unwrap().push(path.clone());
     headers.lock().unwrap().push((path.clone(), received));
+    if let Some(head) = refusals.lock().unwrap().get(&path) {
+        let _ = stream.write_all(format!("HTTP/1.1 {head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+        return;
+    }
     let response = files.lock().unwrap().get(&path).cloned();
     let (status, body) = match response {
         Some(body) => ("200 OK", body),

@@ -4,17 +4,19 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::agent_integration::hide_home;
 use crate::connection::error;
 use crate::http::blocking;
 use crate::install::system::{HostSystem, ProcessHostSystem};
 use crate::install::{HostEnvironment, InstallError, InstalledService, Installer, ServiceLayout};
 use crate::protocol::{
-    ErrorCode, HostServiceChannel, HostServiceSetAutoUpdateResult, HostServiceSetChannelResult, HostServiceStatusResult, HostServiceUpdateOutcome,
-    HostServiceUpdateRecord, HostServiceUpdateResult, ServerMessage,
+    ErrorCode, HostServiceChannel, HostServiceSetAutoUpdateResult, HostServiceSetChannelResult, HostServiceStatusResult, HostServiceUpdateFailure,
+    HostServiceUpdateOutcome, HostServiceUpdateRecord, HostServiceUpdateRecordOutcome, HostServiceUpdateResult, ServerMessage,
 };
 use crate::text_format::rfc3339;
 use crate::update::{
-    CachedReleaseSource, Channel, Clock, HttpReleaseSource, UpdateCheck, UpdateError, UpdateLaunch, UpdateLauncher, Updater, Version, system_clock,
+    CachedReleaseSource, Channel, Clock, FailedStep, HttpReleaseSource, RecordedOutcome, UpdateCheck, UpdateError, UpdateLaunch, UpdateLauncher, UpdateRecord,
+    Updater, Version, system_clock,
 };
 
 /// 狀態查詢快取「最新版本」的檔案(狀態資料夾裡)。
@@ -102,7 +104,14 @@ impl<S: HostSystem> HostServiceManagement for InstalledServiceManagement<S> {
         let release_source = CachedReleaseSource::new((self.release_source)(), cache_file, self.clock.clone());
         let mut updater = Updater::new(release_source, self.location());
         let updating = updater.is_updating();
-        let check = updater.check()?;
+        let mut check = updater.check()?;
+        let installed = check.installed;
+        check.last_result = check
+            .last_result
+            .filter(|last| !installed.is_some_and(|installed| last.is_failure_of(installed)));
+        if let Some(last) = &mut check.last_result {
+            last.result = hide_home(&last.result, &self.environment.home);
+        }
         Ok(HostServiceState {
             check,
             rolled_back: updater.rolled_back_version(),
@@ -265,14 +274,48 @@ fn status_result(request_id: String, state: HostServiceState, agents_working: bo
         update_available,
         auto_update,
         channel: Some(protocol_channel(check.channel)),
-        last_update: check.last_result.map(|record| HostServiceUpdateRecord {
-            checked_at: rfc3339(record.checked_at),
-            result: record.result,
-        }),
+        last_update: check.last_result.map(update_record),
         rolled_back: state.rolled_back.map(|version| version.to_string()),
         agents_working: Some(agents_working),
         updating: Some(state.updating),
     })
+}
+
+fn update_record(record: UpdateRecord) -> HostServiceUpdateRecord {
+    let details = record.details;
+    let (outcome, failure) = details.as_ref().map(|details| recorded_outcome(details.outcome)).unzip();
+    let (id, to_version) = details.map(|details| (details.id, details.to_version)).unzip();
+    HostServiceUpdateRecord {
+        checked_at: rfc3339(record.checked_at),
+        result: record.result,
+        id,
+        outcome,
+        to_version: to_version.flatten(),
+        failure: failure.flatten(),
+    }
+}
+
+fn recorded_outcome(outcome: RecordedOutcome) -> (HostServiceUpdateRecordOutcome, Option<HostServiceUpdateFailure>) {
+    let told = match outcome {
+        RecordedOutcome::Started => HostServiceUpdateRecordOutcome::Started,
+        RecordedOutcome::Updated => HostServiceUpdateRecordOutcome::Updated,
+        RecordedOutcome::UpToDate => HostServiceUpdateRecordOutcome::UpToDate,
+        RecordedOutcome::Deferred => HostServiceUpdateRecordOutcome::Deferred,
+        RecordedOutcome::Skipped => HostServiceUpdateRecordOutcome::Skipped,
+        RecordedOutcome::Failed(step) => return (HostServiceUpdateRecordOutcome::Failed, Some(failed_step(step))),
+    };
+    (told, None)
+}
+
+fn failed_step(step: FailedStep) -> HostServiceUpdateFailure {
+    match step {
+        FailedStep::Check => HostServiceUpdateFailure::CheckFailed,
+        FailedStep::RateLimited => HostServiceUpdateFailure::RateLimited,
+        FailedStep::Download => HostServiceUpdateFailure::DownloadFailed,
+        FailedStep::Verify => HostServiceUpdateFailure::VerifyFailed,
+        FailedStep::Install => HostServiceUpdateFailure::InstallFailed,
+        FailedStep::Start => HostServiceUpdateFailure::StartFailed,
+    }
 }
 
 fn failure(request_id: String, update_error: UpdateError) -> ServerMessage {

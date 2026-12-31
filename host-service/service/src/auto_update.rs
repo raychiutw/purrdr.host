@@ -21,7 +21,7 @@ pub fn first_check_delay(random: f64) -> Duration {
 pub fn next_check_delay(outcome: &AutomaticOutcome, random: f64) -> Duration {
     let random = random.clamp(0.0, 1.0);
     match outcome {
-        AutomaticOutcome::Failed(UpdateError::Network(_)) => HOUR + (15 * MINUTE).mul_f64(random),
+        AutomaticOutcome::Failed(UpdateError::Network(_) | UpdateError::RateLimited(_)) => HOUR + (15 * MINUTE).mul_f64(random),
         _ => 24 * HOUR + HOUR.mul_f64(random),
     }
 }

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 
 use crate::install::InstallPlatform;
+use crate::random_key::random_key;
 use crate::text_format::{hex, rfc3339};
 
 /// Release tag 的前綴(`host-service-v<版本>`)。
@@ -167,6 +168,8 @@ pub enum UpdateError {
     NotInstalled,
     /// 連不到 Release 來源，或檔案不存在。
     Network(String),
+    /// Release 來源限制查詢次數。
+    RateLimited(String),
     /// 下載的壓縮檔與 `SHA256SUMS` 不符(或沒有它的那一行)。
     ChecksumMismatch {
         file: String,
@@ -203,6 +206,10 @@ impl UpdateError {
                 "Could not get the release from GitHub: {message}\nNothing was changed.\n\
                  Next: check your network, then run again:\n  {rerun}"
             ),
+            UpdateError::RateLimited(message) => format!(
+                "GitHub is limiting how often releases can be looked up: {message}\nNothing was changed.\n\
+                 Next: wait an hour, then run again:\n  {rerun}"
+            ),
             UpdateError::ChecksumMismatch { file } => format!(
                 "{file} does not match SHA256SUMS: the download is incomplete or was altered, so nothing was replaced.\n\
                  Next: run again:\n  {rerun}\n(if it keeps failing, open an issue at {ISSUES})"
@@ -233,7 +240,7 @@ impl UpdateError {
     /// 不含下一步的一句話(放進別的訊息裡用)。
     pub fn summary(&self) -> String {
         match self {
-            UpdateError::Io(message) | UpdateError::Network(message) | UpdateError::Signature(message) => message.clone(),
+            UpdateError::Io(message) | UpdateError::Network(message) | UpdateError::RateLimited(message) | UpdateError::Signature(message) => message.clone(),
             other => other.explain("").lines().next().unwrap_or_default().to_owned(),
         }
     }
@@ -267,6 +274,62 @@ fn launch_failed(message: String) -> UpdateError {
 pub struct UpdateRecord {
     pub checked_at: SystemTime,
     pub result: String,
+    /// 較舊的主機服務寫的沒有。
+    pub details: Option<UpdateDetails>,
+}
+
+impl UpdateRecord {
+    /// 是失敗,而那個版本或更新的後來裝好了(例如重新執行安裝程式)。
+    pub(crate) fn is_failure_of(&self, installed: Version) -> bool {
+        self.details.as_ref().is_some_and(|details| {
+            let target = details.to_version.as_ref().and_then(|version| version.parse::<Version>().ok());
+            matches!(details.outcome, RecordedOutcome::Failed(_)) && target.is_some_and(|target| target <= installed)
+        })
+    }
+}
+
+/// 可以判讀的結果。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UpdateDetails {
+    /// 每一筆紀錄都不同。
+    pub id: String,
+    pub outcome: RecordedOutcome,
+    /// 想更新到的版本。
+    pub to_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordedOutcome {
+    Started,
+    Updated,
+    UpToDate,
+    Deferred,
+    Skipped,
+    Failed(FailedStep),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailedStep {
+    Check,
+    RateLimited,
+    Download,
+    Verify,
+    Install,
+    Start,
+}
+
+impl FailedStep {
+    /// `during` 是出錯時進行到的步驟;錯誤本身說得更清楚時照錯誤。
+    fn of(error: &UpdateError, during: FailedStep) -> FailedStep {
+        match error {
+            UpdateError::RateLimited(_) => FailedStep::RateLimited,
+            UpdateError::ChecksumMismatch { .. } | UpdateError::Signature(_) => FailedStep::Verify,
+            UpdateError::RolledBack { .. } | UpdateError::RollbackFailed { .. } => FailedStep::Start,
+            UpdateError::Network(_) | UpdateError::Io(_) | UpdateError::NotInstalled | UpdateError::InProgress => during,
+        }
+    }
 }
 
 /// 「檢查」的結果。
@@ -498,6 +561,15 @@ impl HttpReleaseSource {
             request = request.header("Accept", accept);
         }
         let mut response = request.call().map_err(network)?;
+        let status = response.status();
+        if status.is_client_error() || status.is_server_error() {
+            let error = ureq::Error::StatusCode(status.as_u16());
+            return Err(if is_rate_limited(status.as_u16(), response.headers()) {
+                UpdateError::RateLimited(format!("{url}: {error}"))
+            } else {
+                network(error)
+            });
+        }
         let mut body = Vec::new();
         response
             .body_mut()
@@ -509,8 +581,15 @@ impl HttpReleaseSource {
     }
 }
 
+/// GitHub 超過次數時回 429,或 403 加 `retry-after` 或剩餘次數 0。
+fn is_rate_limited(status: u16, headers: &ureq::http::HeaderMap) -> bool {
+    let has_none_left = || headers.get("x-ratelimit-remaining").is_some_and(|left| left == "0");
+    status == 429 || status == 403 && (headers.contains_key("retry-after") || has_none_left())
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(120)))
         .user_agent(concat!("purrdr-host-service/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -614,6 +693,9 @@ pub struct Updater<R: ReleaseSource, L: InstallLocation> {
     /// 這次只看這個頻道的最新版(`update --check --channel`),不改安裝紀錄。
     channel_override: Option<Channel>,
     is_by_hand: bool,
+    /// 這次想更新到的版本與進行到的步驟,失敗時記下來。
+    target: Option<Version>,
+    step: FailedStep,
 }
 
 impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
@@ -623,6 +705,8 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             location,
             channel_override: None,
             is_by_hand: false,
+            target: None,
+            step: FailedStep::Check,
         }
     }
 
@@ -643,11 +727,33 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
         &self.location
     }
 
-    fn record(&mut self, result: String) {
+    fn record(&mut self, result: String, outcome: RecordedOutcome) {
+        let details = random_key().map(|id| UpdateDetails {
+            id,
+            outcome,
+            to_version: self.target.map(|version| version.to_string()),
+        });
         self.location.record_result(&UpdateRecord {
             checked_at: SystemTime::now(),
             result,
+            details,
         });
+    }
+
+    fn failed(&self, error: &UpdateError) -> RecordedOutcome {
+        RecordedOutcome::Failed(FailedStep::of(error, self.step))
+    }
+
+    /// 已經查到要更新到 `to`。
+    fn aim_at(&mut self, to: Version) {
+        self.target = Some(to);
+        self.step = FailedStep::Install;
+    }
+
+    /// 新的一次檢查或更新。
+    fn begin(&mut self) {
+        self.target = None;
+        self.step = FailedStep::Check;
     }
 
     /// 已安裝與最新的版本。
@@ -683,15 +789,20 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
     /// 立即更新(從 app):有更大的版本就啟動更新程序(由它套用)並記下來;已有更新在進行回 `InProgress`。
     /// 不跳過退回過的版本(同手動 `update`)。
     pub fn launch(&mut self, launcher: &mut dyn UpdateLauncher) -> Result<UpdateLaunch, UpdateError> {
+        self.begin();
         let check = self.check()?;
         let (installed, latest) = check.versions()?;
         if !check.update_available() {
+            if !self.location.is_updating() {
+                self.settle(&Ok(UpdateOutcome::UpToDate { installed, latest }), None);
+            }
             return Ok(UpdateLaunch::UpToDate { installed, latest });
         }
+        self.aim_at(latest);
         // 鎖由更新程序自己拿;占位擋住它拿到鎖之前的第二次請求。
         self.location.reserve_launch()?;
         if let Err(error) = self.start(launcher, latest) {
-            self.record(format!("update failed: {}", error.summary()));
+            self.record(format!("update failed: {}", error.summary()), self.failed(&error));
             return Err(error);
         }
         Ok(UpdateLaunch::Started { from: installed, to: latest })
@@ -699,7 +810,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
 
     /// 占位之後啟動更新程序;先記「已開始」,不會蓋掉更新程序自己記的結果。啟動不了就放掉占位,由呼叫端記下原因。
     fn start(&mut self, launcher: &mut dyn UpdateLauncher, to: Version) -> Result<(), UpdateError> {
-        self.record(format!("update to {to} started"));
+        self.record(format!("update to {to} started"), RecordedOutcome::Started);
         launcher.launch().map_err(|message| {
             self.location.release_launch();
             launch_failed(message)
@@ -713,7 +824,12 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             Ok(false) => return AutomaticOutcome::Disabled,
             Err(error) => return AutomaticOutcome::Failed(error),
         }
-        let outcome = match self.check().and_then(|check| Ok((check.update_available(), check.versions()?))) {
+        self.begin();
+        let checked = self.check().and_then(|check| Ok((check.update_available(), check.versions()?)));
+        if let Ok((true, (_, to))) = &checked {
+            self.aim_at(*to);
+        }
+        let outcome = match checked {
             Err(error) => AutomaticOutcome::Failed(error),
             Ok((false, (installed, _))) => {
                 self.location.set_deferred_updates(0);
@@ -726,7 +842,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
                 AutomaticOutcome::Deferred { to, deferred }
             }
             Ok((true, (from, to))) => match self.location.reserve_launch() {
-                Err(UpdateError::InProgress) => AutomaticOutcome::InProgress,
+                Err(UpdateError::InProgress) => return AutomaticOutcome::InProgress,
                 Err(reservation_error) => AutomaticOutcome::Failed(reservation_error),
                 Ok(()) => {
                     self.location.set_deferred_updates(0);
@@ -737,17 +853,20 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
                 }
             },
         };
-        let result = match &outcome {
-            AutomaticOutcome::UpToDate(installed) => format!("up to date ({installed})"),
-            AutomaticOutcome::Failed(error) => format!("check failed: {}", error.summary()),
-            AutomaticOutcome::Skipped(version) => format!("skipped {version}: it was rolled back before (run update to try again)"),
-            AutomaticOutcome::Deferred { to, deferred } => {
-                format!("deferred update to {to}: an agent is working or herdr is being set up ({deferred} in a row)")
-            }
-            AutomaticOutcome::InProgress => "skipped: another update is in progress".to_owned(),
-            AutomaticOutcome::Disabled | AutomaticOutcome::Started { .. } => unreachable!("前面已回傳"),
+        let (result, recorded) = match &outcome {
+            AutomaticOutcome::UpToDate(installed) => (format!("up to date ({installed})"), RecordedOutcome::UpToDate),
+            AutomaticOutcome::Failed(error) => (format!("check failed: {}", error.summary()), self.failed(error)),
+            AutomaticOutcome::Skipped(version) => (
+                format!("skipped {version}: it was rolled back before (run update to try again)"),
+                RecordedOutcome::Skipped,
+            ),
+            AutomaticOutcome::Deferred { to, deferred } => (
+                format!("deferred update to {to}: an agent is working or herdr is being set up ({deferred} in a row)"),
+                RecordedOutcome::Deferred,
+            ),
+            AutomaticOutcome::Disabled | AutomaticOutcome::Started { .. } | AutomaticOutcome::InProgress => unreachable!("前面已回傳"),
         };
-        self.record(result);
+        self.record(result, recorded);
         // 馬上換版時只送之後的「已更新」。
         if let AutomaticOutcome::Deferred { to, .. } = &outcome {
             self.location.notify(&UpdateEvent::Available(*to));
@@ -763,6 +882,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
     /// 同 `apply`;`allow_downgrade` 時，頻道最新版與已安裝的不同就換成它(包含比較舊的)。
     /// 只有使用者明確要求時才這樣做，自動更新與一般 `update` 永遠不降版。
     pub fn apply_with(&mut self, allow_downgrade: bool) -> Result<UpdateOutcome, UpdateError> {
+        self.begin();
         let mut lock = None;
         let applied = self.apply_unrecorded(allow_downgrade, &mut lock);
         self.settle(&applied, lock);
@@ -776,17 +896,18 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
 
     /// 還沒套用就失敗(例如先查版本時):與 `apply` 失敗一樣記下來。
     pub fn failed_before_applying(&mut self, error: &UpdateError) {
+        self.begin();
         self.settle(&Err(error.clone()), None);
     }
 
     /// 記下結果並放掉占位,過程中拿著更新鎖;別的更新正在進行時,紀錄與占位都是它的,不動。
     /// 手動執行的沒有占位,還沒拿到鎖就結束時,占位是從 app 或背景剛啟動、還沒開始的那一次的。
     fn settle(&mut self, applied: &Result<UpdateOutcome, UpdateError>, lock: Option<UpdateLock>) {
-        let result = match applied {
-            Ok(UpdateOutcome::Updated { from, to }) => format!("updated {from} -> {to}"),
-            Ok(UpdateOutcome::UpToDate { installed, .. }) => format!("up to date ({installed})"),
+        let (result, outcome) = match applied {
+            Ok(UpdateOutcome::Updated { from, to }) => (format!("updated {from} -> {to}"), RecordedOutcome::Updated),
+            Ok(UpdateOutcome::UpToDate { installed, .. }) => (format!("up to date ({installed})"), RecordedOutcome::UpToDate),
             Err(UpdateError::NotInstalled | UpdateError::InProgress) => return,
-            Err(error) => format!("update failed: {}", error.summary()),
+            Err(error) => (format!("update failed: {}", error.summary()), self.failed(error)),
         };
         if self.is_by_hand && lock.is_none() && self.location.is_updating() {
             return;
@@ -795,7 +916,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             Err(UpdateError::InProgress) => return,
             lock => lock,
         };
-        self.record(result);
+        self.record(result, outcome);
         self.location.release_launch();
     }
 
@@ -805,11 +926,14 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
         if !(check.update_available() || allow_downgrade && installed != latest) {
             return Ok(UpdateOutcome::UpToDate { installed, latest });
         }
+        self.aim_at(latest);
         *lock = Some(self.location.lock()?);
         let asset = release_asset_name(self.location.platform());
+        self.step = FailedStep::Download;
         let checksums = self.source.download(&latest, "SHA256SUMS")?;
         let archive = self.source.download(&latest, &asset)?;
         verify_checksum(&checksums, &asset, &archive)?;
+        self.step = FailedStep::Install;
 
         let staging = self.location.staging_directory();
         let staged = self.stage(&staging, &archive);

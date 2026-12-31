@@ -218,6 +218,9 @@ async fn every_item_moved_copied_or_deleted_has_its_own_outcome(way: Way) {
         (secret.as_str(), Err(Error::FileAccessDenied)),
     ];
     assert_eq!(outcomes(&deleted), expected);
+    let gone = deleted[2].deleted.unwrap();
+    assert_eq!((gone.files, gone.folders, deleted[2].remaining), (0, 0, None), "什麼都沒刪,也沒有數");
+    assert_eq!((deleted[0].deleted, deleted[0].remaining), (None, None));
     assert!(!disk.has("project") && !disk.has("b.txt") && disk.has("secret/.ssh/id_ed25519"));
 }
 

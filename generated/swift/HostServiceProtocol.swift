@@ -6884,7 +6884,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 批次動作(files.delete、files.move、files.copy)一個項目的結果。ok 為 false 時 error_code 是失敗原因(穩定字串，files_* 之一)。destination_path 只有 move／copy 成功時有(實際落地的路徑);conflict 是 skipped 時 ok 為 true、沒有 destination_path,來源原封不動。files 與 directories 只有 files.delete 的 dry_run 有。
+    /// 批次動作(files.delete、files.move、files.copy)一個項目的結果。ok 為 false 時 error_code 是失敗原因(穩定字串，files_* 之一)。destination_path 只有 move／copy 成功時有(實際落地的路徑);conflict 是 skipped 時 ok 為 true、沒有 destination_path,來源原封不動。files 與 directories 只有 files.delete 的 dry_run 有;deleted 與 remaining 只有 files.delete 沒有刪完(ok 為 false、不是 dry_run)時有。
     public struct FilesItemResult: Codable, Sendable, Equatable {
         /// 原樣回傳請求的路徑。
         public var path: String
@@ -6896,8 +6896,12 @@ extension HostServiceProtocol {
         public var files: Int?
         public var directories: Int?
         public var conflict: FileConflictResult?
+        /// 已經刪掉的;都是 0 是什麼都沒刪。沒有這欄是不知道(數不出來,或主機服務較舊)。
+        public var deleted: FilesCount?
+        /// 還留著的;都是 0 是裡面清空了,只剩資料夾自己。沒有這欄是不知道:數不出來、裡面有受保護的項目而沒有數、項目本來就不在,或主機服務較舊。再送一次 files.delete 會接著刪。
+        public var remaining: FilesCount?
 
-        public init(path: String, ok: Bool, errorCode: ErrorCode? = nil, errorReason: ErrorReason? = nil, destinationPath: String? = nil, files: Int? = nil, directories: Int? = nil, conflict: FileConflictResult? = nil) {
+        public init(path: String, ok: Bool, errorCode: ErrorCode? = nil, errorReason: ErrorReason? = nil, destinationPath: String? = nil, files: Int? = nil, directories: Int? = nil, conflict: FileConflictResult? = nil, deleted: FilesCount? = nil, remaining: FilesCount? = nil) {
             self.path = path
             self.ok = ok
             self.errorCode = errorCode
@@ -6906,6 +6910,8 @@ extension HostServiceProtocol {
             self.files = files
             self.directories = directories
             self.conflict = conflict
+            self.deleted = deleted
+            self.remaining = remaining
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6917,6 +6923,26 @@ extension HostServiceProtocol {
             case files
             case directories
             case conflict
+            case deleted
+            case remaining
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一個項目的檔案與資料夾數,不含這個資料夾自己;項目本身是檔案或連結時算 1 個檔案。連結算檔案,不看它指到的東西。
+    public struct FilesCount: Codable, Sendable, Equatable {
+        public var files: Int
+        public var directories: Int
+
+        public init(files: Int, directories: Int) {
+            self.files = files
+            self.directories = directories
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case files
+            case directories
         }
     }
 }
@@ -11468,17 +11494,71 @@ extension HostServiceProtocol {
     public struct HostServiceUpdateRecord: Codable, Sendable, Equatable {
         /// RFC 3339(UTC,到秒)。
         public var checkedAt: String
-        /// 主機上 version 顯示的同一句話，例如 updated 0.5.0 -> 0.5.1、update failed: …(給人看，不解析)。
+        /// 主機上 version 顯示的同一句話，例如 updated 0.5.0 -> 0.5.1、update failed: …(給人看，不解析)。家目錄寫成 ~。
         public var result: String
+        /// 這一筆結果的識別碼,不透明;不論讀幾次都相同,每一筆都不同(started 與它之後的結果是兩筆),app 據此不重複通知。
+        public var id: String?
+        /// 可以判讀的結果。這欄與 id、to_version、failure 在較舊的主機服務寫的紀錄裡都沒有,等於不知道。
+        public var outcome: HostServiceUpdateRecordOutcome?
+        /// 這次要更新到的版本;還沒查到新版就失敗,或沒有要更新時沒有。
+        public var toVersion: String?
+        /// outcome 是 failed 時的原因。
+        public var failure: HostServiceUpdateFailure?
 
-        public init(checkedAt: String, result: String) {
+        public init(checkedAt: String, result: String, id: String? = nil, outcome: HostServiceUpdateRecordOutcome? = nil, toVersion: String? = nil, failure: HostServiceUpdateFailure? = nil) {
             self.checkedAt = checkedAt
             self.result = result
+            self.id = id
+            self.outcome = outcome
+            self.toVersion = toVersion
+            self.failure = failure
         }
 
         private enum CodingKeys: String, CodingKey {
             case checkedAt = "checked_at"
             case result
+            case id
+            case outcome
+            case toVersion = "to_version"
+            case failure
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// started:更新程序已啟動,還沒有結果;updated:已更新;up_to_date:已經是最新;deferred:有 Agent 在工作,延後到下次檢查;skipped:這個版本先前起不來、已換回舊版,不再自動重試;failed:失敗,原因在 failure。
+    public enum HostServiceUpdateRecordOutcome: String, Codable, Sendable, CaseIterable {
+        case started
+        case updated
+        case upToDate = "up_to_date"
+        case deferred
+        case skipped
+        case failed
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = HostServiceUpdateRecordOutcome(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// check_failed:查不到新版;rate_limited:GitHub 限制查詢次數,過一陣子再試;download_failed:下載失敗;verify_failed:下載的檔案與 SHA256SUMS 或開發者簽章不符,沒有安裝;install_failed:解開、替換執行檔或啟動更新程序失敗;start_failed:換上的新版起不來,有沒有換回舊版看 rolled_back 與 installed_version。
+    public enum HostServiceUpdateFailure: String, Codable, Sendable, CaseIterable {
+        case checkFailed = "check_failed"
+        case rateLimited = "rate_limited"
+        case downloadFailed = "download_failed"
+        case verifyFailed = "verify_failed"
+        case installFailed = "install_failed"
+        case startFailed = "start_failed"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = HostServiceUpdateFailure(rawValue: value) ?? .unrecognized
         }
     }
 }
@@ -13080,7 +13160,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 錯誤更明確的原因;code 照舊,不認得的值當作沒有。name_not_allowed(code 是 invalid_message):檔名在這台主機的系統上不能用,例如 Windows 的 CON、a?b、a:b、結尾的點或空白,或名稱太長,不是找不到檔案;files.rename、files.mkdir、files.text.write(新檔案)、files.move、files.copy 與 folder.replace.start 會回,什麼都沒做。git_not_installed(worktree.create,code 是 herdr_error、herdr_code 照舊):主機上找不到 git,安裝之後再試;git.status 與 git.diff 不需要 git,不會回。
+    /// 錯誤更明確的原因;code 照舊,不認得的值當作沒有。name_not_allowed(code 是 invalid_message):檔名在這台主機的系統上不能用,例如 Windows 的 CON、a?b、a:b、結尾的點或空白,或名稱太長,不是找不到檔案;files.rename、files.mkdir、files.text.write(新檔案)、files.move、files.copy、folder.replace.start 與 folder.upload.start 會回,什麼都沒做。git_not_installed(worktree.create,code 是 herdr_error、herdr_code 照舊):主機上找不到 git,安裝之後再試;git.status 與 git.diff 不需要 git,不會回。
     public enum ErrorReason: String, Codable, Sendable, CaseIterable {
         case nameNotAllowed = "name_not_allowed"
         case gitNotInstalled = "git_not_installed"

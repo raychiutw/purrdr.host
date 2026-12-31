@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 use crate::atomic_file::write_atomically_with_mode;
 use crate::file_scope::{FileScope, ScopeError};
 use crate::files_api::{self, io_code, scope_code};
-use crate::files_mutate::is_plain_name;
+use crate::files_mutate::is_single_name;
 use crate::folder_upload::{MAXIMUM_RENAME_ATTEMPTS, numbered_name};
 use crate::folder_upload_policy::{NameProblem, check_file_name, is_denied_folder, is_usable_name};
 use crate::host_files;
-use crate::protocol::{ErrorCode, FileConflictChoice, FileConflictResult};
+use crate::protocol::{ErrorCode, ErrorMessage, ErrorReason, FileConflictChoice, FileConflictResult};
 use crate::uploads::random_base36;
 
 const JOURNAL: &str = "file-replacements.json";
@@ -729,6 +729,16 @@ const NOT_REPLACED: &str = "the folder was not replaced";
 const NOT_PUT_IN_PLACE: &str = "the uploaded folder was not put in place";
 /// 主機的系統不收這個名稱。
 pub(crate) const UNUSABLE_NAME: Refusal = (ErrorCode::InvalidMessage, files_api::UNUSABLE_NAME);
+
+/// 沒有開始或沒有換上的回答。
+pub(crate) fn refusal_message(request_id: String, refusal: Refusal) -> ErrorMessage {
+    let (code, message) = refusal;
+    ErrorMessage {
+        reason: (refusal == UNUSABLE_NAME).then_some(ErrorReason::NameNotAllowed),
+        ..files_api::error_message(Some(request_id), code, message)
+    }
+}
+
 const UNKNOWN_CHOICE: Refusal = (ErrorCode::InvalidMessage, "unknown on_conflict");
 const NOT_ALLOWED: Refusal = (ErrorCode::DirectoryNotAllowed, "this folder is not allowed");
 
@@ -746,7 +756,7 @@ impl FolderReplacement {
         match choice {
             None => may_hold(&folder, name)?,
             Some(FileConflictChoice::Unrecognized) => return Err(UNKNOWN_CHOICE),
-            Some(_) if !is_plain_name(name) => return Err(NOT_A_NAME),
+            Some(_) if !is_single_name(name) => return Err(NOT_A_NAME),
             Some(_) => may_be_a_folder(&folder)?,
         }
         if !is_usable_name(name, cfg!(windows)) {
@@ -858,6 +868,7 @@ pub(crate) fn may_land(scope: &FileScope, folder: &Path, name: &str) -> Result<(
 fn may_hold(folder: &Path, name: &str) -> Result<(), Refusal> {
     may_be_a_folder(folder)?;
     check_file_name(&folder.to_string_lossy(), name, cfg!(windows)).map_err(|problem| match problem {
+        NameProblem::Unusable => UNUSABLE_NAME,
         NameProblem::Invalid => NOT_A_NAME,
         NameProblem::Sensitive => NOT_ALLOWED,
     })

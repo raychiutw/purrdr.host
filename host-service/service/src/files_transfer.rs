@@ -114,6 +114,8 @@ pub fn handle(transfer: Transfer, scope: &FileScope, audit: &AuditLog, device_id
             files: None,
             directories: None,
             conflict: outcome.conflict,
+            deleted: None,
+            remaining: None,
             path: outcome.path,
         })
         .collect();

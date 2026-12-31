@@ -9,8 +9,10 @@ use purrdr_host_service::herdr_cli::{HerdrCli, HerdrSearch};
 use purrdr_host_service::herdr_setup::{FetchError, HerdrSetupOptions, InstallerSource};
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
 use purrdr_host_service::remote_management::{HostServiceManagement, HostServiceState, ServiceManagement};
-use purrdr_host_service::update::{Channel, UpdateCheck, UpdateError, UpdateLaunch, UpdateRecord};
-use purrdr_relay_client::{Error, HerdrSetup, HerdrSetupFailure, HerdrSetupPhase, HerdrState, HostServiceUpdate, UpdateChannel, UpdateProgress};
+use purrdr_host_service::update::{Channel, FailedStep, RecordedOutcome, UpdateCheck, UpdateDetails, UpdateError, UpdateLaunch, UpdateRecord};
+use purrdr_relay_client::{
+    Error, HerdrSetup, HerdrSetupFailure, HerdrSetupPhase, HerdrState, HostServiceUpdate, UpdateChannel, UpdateFailure, UpdateOutcome, UpdateProgress,
+};
 
 use crate::relay_client_operations::herdr_with;
 use crate::support::relay_host::{RelayHost, Way, within};
@@ -46,6 +48,11 @@ impl Installed {
         state.check.last_result = Some(UpdateRecord {
             checked_at: SystemTime::UNIX_EPOCH,
             result: "update failed: 0.5.1 did not start".to_owned(),
+            details: Some(UpdateDetails {
+                id: "a1".to_owned(),
+                outcome: RecordedOutcome::Failed(FailedStep::Start),
+                to_version: Some("0.5.1".to_owned()),
+            }),
         });
     }
 }
@@ -120,6 +127,8 @@ async fn an_update_is_followed_across_the_restart_and_is_asked_for_only_once(way
         (last.at.as_str(), last.result.as_str()),
         ("1970-01-01T00:00:00Z", "update failed: 0.5.1 did not start")
     );
+    assert_eq!(last.outcome, Some(UpdateOutcome::Failed(Some(UpdateFailure::Start))));
+    assert_eq!((last.id.as_deref(), last.to.as_deref()), (Some("a1"), Some("0.5.1")));
 
     installed.state().check.latest = Ok("0.5.0".parse().unwrap());
     assert_eq!(within(connection.update_host_service()).await, Ok(HostServiceUpdate::UpToDate));
