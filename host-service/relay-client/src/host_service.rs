@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use purrdr_protocol::{
-    self as protocol, ClientMessage, HostServiceChannel, HostServiceSetAutoUpdate, HostServiceSetChannel, HostServiceUpdateOutcome, ServerMessage,
+    self as protocol, ClientMessage, HostServiceChannel, HostServiceSetAutoUpdate, HostServiceSetChannel, HostServiceUpdateFailure, HostServiceUpdateOutcome,
+    HostServiceUpdateRecordOutcome, ServerMessage,
 };
 
 use crate::capability::Capability;
@@ -41,11 +42,50 @@ pub struct HostServiceStatus {
 
 /// 上一次檢查或更新。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LastUpdate {
     /// UTC 的 RFC 3339。
     pub at: String,
     /// 主機給的一句話,失敗時有原因;原樣顯示,不要解讀。
     pub result: String,
+    /// 這一筆結果的識別碼,重讀與重新連線都相同,每一筆都不同(更新開始與它的結果是兩筆);用來不重複通知。主機太舊沒有說時是空的。
+    pub id: Option<String>,
+    /// 主機太舊沒有說,或說的不認得時是空的。
+    pub outcome: Option<UpdateOutcome>,
+    /// 想更新到的版本;還沒查到或沒有要更新時是空的。
+    pub to: Option<String>,
+}
+
+/// 上一次檢查或更新的結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UpdateOutcome {
+    /// 更新程序已經啟動,還沒有結果。
+    Started,
+    Updated,
+    UpToDate,
+    /// 有 Agent 在工作,延後到下次檢查。
+    Deferred,
+    /// 這個版本先前起不來,不再自動試。
+    Skipped,
+    /// 不認得的原因是空的。
+    Failed(Option<UpdateFailure>),
+}
+
+/// 更新在哪一步失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum UpdateFailure {
+    /// 查不到新版。
+    Check,
+    /// GitHub 限制查詢次數,過一陣子再試。
+    RateLimited,
+    Download,
+    /// 下載的檔案不對,沒有安裝。
+    Verify,
+    Install,
+    /// 新版起不來;換回了舊版時 [`HostServiceStatus::rolled_back`] 有它的版本。
+    Start,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,10 +163,37 @@ pub(crate) async fn status(host: &Host) -> Result<HostServiceStatus, Error> {
         last_update: status.last_update.map(|last| LastUpdate {
             at: last.checked_at,
             result: printable(&last.result),
+            id: last.id,
+            outcome: last.outcome.and_then(|outcome| recorded(outcome, last.failure)),
+            to: last.to_version,
         }),
         rolled_back: status.rolled_back,
         agents_working: status.agents_working,
         is_updating: status.updating,
+    })
+}
+
+fn recorded(outcome: HostServiceUpdateRecordOutcome, failure: Option<HostServiceUpdateFailure>) -> Option<UpdateOutcome> {
+    Some(match outcome {
+        HostServiceUpdateRecordOutcome::Started => UpdateOutcome::Started,
+        HostServiceUpdateRecordOutcome::Updated => UpdateOutcome::Updated,
+        HostServiceUpdateRecordOutcome::UpToDate => UpdateOutcome::UpToDate,
+        HostServiceUpdateRecordOutcome::Deferred => UpdateOutcome::Deferred,
+        HostServiceUpdateRecordOutcome::Skipped => UpdateOutcome::Skipped,
+        HostServiceUpdateRecordOutcome::Failed => UpdateOutcome::Failed(failure.and_then(failed_step)),
+        HostServiceUpdateRecordOutcome::Unrecognized => return None,
+    })
+}
+
+fn failed_step(failure: HostServiceUpdateFailure) -> Option<UpdateFailure> {
+    Some(match failure {
+        HostServiceUpdateFailure::CheckFailed => UpdateFailure::Check,
+        HostServiceUpdateFailure::RateLimited => UpdateFailure::RateLimited,
+        HostServiceUpdateFailure::DownloadFailed => UpdateFailure::Download,
+        HostServiceUpdateFailure::VerifyFailed => UpdateFailure::Verify,
+        HostServiceUpdateFailure::InstallFailed => UpdateFailure::Install,
+        HostServiceUpdateFailure::StartFailed => UpdateFailure::Start,
+        HostServiceUpdateFailure::Unrecognized => return None,
     })
 }
 

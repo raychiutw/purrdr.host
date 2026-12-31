@@ -91,6 +91,7 @@ async fn other_problems_are_not_blamed_on_the_name() {
         "上層資料夾不在"
     );
     for (folder, name) in [
+        (fixture.home.as_path(), "a..b"),
         (missing.as_path(), "x.txt"),
         (Path::new("relative"), "x.txt"),
         (&fixture.home, "a/b"),
@@ -107,6 +108,21 @@ async fn a_control_character_is_the_names_fault() {
     fixture.write("a.txt", "a");
     let (mut client, _) = fixture.client().await;
     refused_everywhere(&fixture, &mut client, "a\tb").await;
+}
+
+#[tokio::test]
+async fn a_file_inside_an_uploaded_folder_has_the_same_reason() {
+    let fixture = Fixture::start().await;
+    let (mut client, _) = fixture.client().await;
+    let started = start_folder(&mut client, &fixture.home, "photos").await;
+    let stage = PathBuf::from(started["path"].as_str().unwrap());
+    let names = if cfg!(windows) { ["CON", "a?b"] } else { ["a\tb", "a\u{7f}b"] };
+    for name in names.map(str::to_owned).into_iter().chain(["x".repeat(300)]) {
+        let reply = start_upload(&mut client, &stage, &name).await;
+        assert_eq!(why(&reply), REFUSED, "{name:?} {reply}");
+    }
+    let reply = start_upload(&mut client, &stage, "a..b").await;
+    assert_eq!(why(&reply), (Some("invalid_message"), None), "{reply}");
 }
 
 #[cfg(not(windows))]

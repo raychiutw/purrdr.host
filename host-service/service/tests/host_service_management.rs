@@ -238,7 +238,7 @@ impl ManagedHost {
     }
 
     fn check_automatically(&self, agents_working: bool, launched: Result<(), String>) {
-        self.updater().automatic(&mut Launcher(launched), &mut Agents(agents_working));
+        Updater::new(HttpReleaseSource::at(&self.server.url()), self.location()).automatic(&mut Launcher(launched), &mut Agents(agents_working));
     }
 
     /// 以新的連線讀 `last_update`。
@@ -354,6 +354,49 @@ async fn one_failure_keeps_its_id_until_the_next_attempt_and_goes_away_after_a_s
 }
 
 #[tokio::test]
+async fn a_check_leaves_the_record_of_an_update_that_is_under_way() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.5.1", "");
+    managed.check_automatically(false, Ok(()));
+    let underway = managed.last_update().await;
+
+    managed.check_automatically(false, Ok(()));
+
+    assert_eq!(told(&underway), [Some("started"), Some("0.5.1"), None], "{underway}");
+    assert_eq!(managed.last_update().await, underway);
+}
+
+#[tokio::test]
+async fn a_failure_is_gone_once_that_version_is_installed_some_other_way() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.5.1", "");
+    managed.check_automatically(false, Err("spawn failed".to_owned()));
+    let failed = managed.last_update().await;
+    for name in executable_names(PLATFORM) {
+        std::fs::write(managed.host.service_directory().join("bin").join(name), fake_host_service("0.5.1", name)).unwrap();
+    }
+
+    let after = managed.last_update().await;
+
+    assert_eq!(told(&failed), [Some("failed"), Some("0.5.1"), Some("install_failed")], "{failed}");
+    assert_eq!(after, Value::Null);
+}
+
+#[tokio::test]
+async fn asking_to_update_when_up_to_date_takes_the_place_of_an_earlier_failure() {
+    let managed = ManagedHost::start().await;
+    managed.server.refuse("releases/latest", "429 Too Many Requests");
+    managed.check_automatically(false, Ok(()));
+    managed.server.allow("releases/latest");
+    publish(&managed.server, INSTALLED, "");
+
+    managed.client(false).await.request(update("u")).await;
+
+    let last = managed.last_update().await;
+    assert_eq!(told(&last), [Some("up_to_date"), None, None], "{last}");
+}
+
+#[tokio::test]
 async fn what_an_older_host_service_wrote_is_not_mixed_with_an_earlier_failure() {
     let managed = ManagedHost::start().await;
     managed.server.refuse("releases/latest", "429 Too Many Requests");
@@ -379,7 +422,7 @@ async fn the_last_update_does_not_give_away_the_home_folder() {
     managed.check_automatically(false, Err(format!("{}: not found", program.display())));
 
     let last = managed.last_update().await;
-    assert!(!last.to_string().contains(&*serde_json::to_string(&home).unwrap().trim_matches('"')), "{last}");
+    assert!(!last.to_string().contains(serde_json::to_string(&home).unwrap().trim_matches('"')), "{last}");
     assert!(last["result"].as_str().unwrap().contains("not found"), "{last}");
 }
 
@@ -649,6 +692,7 @@ async fn an_update_that_ends_while_the_status_is_read_is_not_reported_as_over_wi
     helper.record_result(&UpdateRecord {
         checked_at: SystemTime::now(),
         result: "update to 0.5.1 started".into(),
+        details: None,
     });
     let releases = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let release_url = format!("http://{}", releases.local_addr().unwrap());
@@ -657,6 +701,7 @@ async fn an_update_that_ends_while_the_status_is_read_is_not_reported_as_over_wi
         helper.record_result(&UpdateRecord {
             checked_at: SystemTime::now(),
             result: "update failed: no network".into(),
+            details: None,
         });
         helper.release_launch();
     });

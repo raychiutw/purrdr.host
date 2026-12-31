@@ -110,7 +110,7 @@ pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
 pub use herdr_setup::{HerdrSetup, HerdrSetupFailure, HerdrSetupPhase, HerdrState};
 pub use herdr_update::{HerdrByCommand, HerdrUpdateFailure, HerdrUpdateProgress, HerdrUpdateWay, HerdrVersions, NewestHerdr};
-pub use host_service::{HostServiceStatus, HostServiceUpdate, LastUpdate, StartedUpdate, UpdateChannel, UpdateProgress};
+pub use host_service::{HostServiceStatus, HostServiceUpdate, LastUpdate, StartedUpdate, UpdateChannel, UpdateFailure, UpdateOutcome, UpdateProgress};
 pub use host_setup::{
     HostChange, HostInstall, HostRemoval, HostServicePresence, HostServiceRelease, HostSetupError, InstallStage, InstalledHostService, RELEASES, SshHost,
     SshLook,

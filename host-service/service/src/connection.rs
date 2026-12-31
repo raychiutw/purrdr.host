@@ -2977,9 +2977,9 @@ impl ClientConnection {
         match scoped {
             Ok(Some(resolved)) => declaration.folder = resolved.to_string_lossy().into_owned(),
             Ok(None) => {}
-            Err((code, message)) => {
-                self.audit_files_upload(device, request.folder, size, files_api::code_name(code));
-                return error(Some(request.request_id), code, message);
+            Err(refusal) => {
+                self.audit_files_upload(device, request.folder, size, files_api::code_name(refusal.0));
+                return ServerMessage::ErrorMessage(file_replacement::refusal_message(request.request_id, refusal));
             }
         }
         let started = blocking(move || {
@@ -3118,12 +3118,8 @@ impl ClientConnection {
                 })
             }
             Err(refusal) => {
-                let (code, message) = refusal;
-                self.audit_folder_replacement(device, Path::new(&request.folder).join(&request.name), Some(code), None);
-                ServerMessage::ErrorMessage(ErrorMessage {
-                    reason: (refusal == file_replacement::UNUSABLE_NAME).then_some(ErrorReason::NameNotAllowed),
-                    ..error_message(Some(request.request_id), code, message)
-                })
+                self.audit_folder_replacement(device, Path::new(&request.folder).join(&request.name), Some(refusal.0), None);
+                ServerMessage::ErrorMessage(file_replacement::refusal_message(request.request_id, refusal))
             }
         }
     }
@@ -3920,6 +3916,10 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
     match failure {
         FolderUploadFailure::TooLarge(message) => error(Some(request_id), ErrorCode::UploadTooLarge, &message),
         FolderUploadFailure::Invalid(message) => error(Some(request_id), ErrorCode::InvalidMessage, &message),
+        FolderUploadFailure::UnusableName => ServerMessage::ErrorMessage(ErrorMessage {
+            reason: Some(ErrorReason::NameNotAllowed),
+            ..error_message(Some(request_id), ErrorCode::InvalidMessage, files_api::UNUSABLE_NAME)
+        }),
         FolderUploadFailure::NotFound => error(Some(request_id), ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"),
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
         FolderUploadFailure::KindMismatch => error(Some(request_id), ErrorCode::FilesKindMismatch, "a folder with the same name is there"),

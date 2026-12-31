@@ -179,7 +179,7 @@ async fn delete_refuses_the_allowed_root_itself() {
 
     assert_eq!(
         reply["results"],
-        json!([{"path": text(&fixture.home), "ok": false, "error_code": "files_out_of_scope"}])
+        json!([{"path": text(&fixture.home), "ok": false, "error_code": "files_out_of_scope", "deleted": {"files": 0, "directories": 0}}])
     );
     assert!(fixture.home.join("a.txt").exists());
 }

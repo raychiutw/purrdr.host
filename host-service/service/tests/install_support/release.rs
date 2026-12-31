@@ -154,6 +154,11 @@ impl FakeReleaseServer {
         self.refusals.lock().unwrap().insert(format!("/{path}"), head.to_owned());
     }
 
+    /// `path` 不再拒絕。
+    pub fn allow(&self, path: &str) {
+        self.refusals.lock().unwrap().remove(&format!("/{path}"));
+    }
+
     /// 收到的請求路徑。
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()

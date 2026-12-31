@@ -1,0 +1,1 @@
+{"type":"files.delete.result","request_id":"r64","results":[{"path":"/Users/demo/Projects/old","ok":false,"error_code":"files_in_use","deleted":{"files":12,"directories":3},"remaining":{"files":2,"directories":1}}]}

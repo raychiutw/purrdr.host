@@ -4,9 +4,10 @@
 //! 不在排除清單),再接上最後一段名稱,所以刪除或改名的是連結本身,不是它指到的東西。同名而且沒有指定怎麼處理時一律拒絕、不覆蓋。
 //! 每個項目(批次逐項)都記一筆稽核,只記裝置、動作、路徑與結果,不記內容。
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::audit_log::AuditLog;
 use crate::file_replacement::{self, RealDisk};
@@ -15,8 +16,8 @@ use crate::files_api::{self, TreeCounts, code_name, error, io_code, scope_code};
 use crate::files_transfer::{self, Mode};
 use crate::folder_upload_policy::{is_impossible_name, is_usable_name};
 use crate::protocol::{
-    ClientMessage, ErrorCode, FileConflictChoice, FileConflictResult, FilesDelete, FilesDeleteResult, FilesItemResult, FilesMkdir, FilesMkdirResult,
-    FilesRename, FilesRenameResult, ServerMessage,
+    ClientMessage, ErrorCode, FileConflictChoice, FileConflictResult, FilesCount, FilesDelete, FilesDeleteResult, FilesItemResult, FilesMkdir,
+    FilesMkdirResult, FilesRename, FilesRenameResult, ServerMessage,
 };
 
 /// 處理 `files.delete`／`files.rename`;其他訊息不會來這裡。
@@ -55,12 +56,13 @@ impl Context<'_> {
 
     fn delete(&self, request: FilesDelete) -> ServerMessage {
         let dry_run = request.dry_run.unwrap_or(false);
+        let unless_dry_run = |counts: Option<TreeCounts>| counts.filter(|_| !dry_run).map(files_count);
         let results = request
             .paths
             .into_iter()
             .map(|path| {
                 let outcome = self.delete_one(&path, dry_run);
-                let audited = outcome.as_ref().map(|_| ()).map_err(|code| *code);
+                let audited = outcome.as_ref().map(|_| ()).map_err(|unfinished| unfinished.code);
                 self.record(if dry_run { "delete_dry_run" } else { "delete" }, &path, &audited);
                 match outcome {
                     Ok(counts) => FilesItemResult {
@@ -72,8 +74,10 @@ impl Context<'_> {
                         files: dry_run.then_some(counts.files),
                         directories: dry_run.then_some(counts.directories),
                         conflict: None,
+                        deleted: None,
+                        remaining: None,
                     },
-                    Err(code) => FilesItemResult {
+                    Err(Unfinished { code, deleted, remaining }) => FilesItemResult {
                         path,
                         ok: false,
                         error_code: Some(code),
@@ -82,6 +86,8 @@ impl Context<'_> {
                         files: None,
                         directories: None,
                         conflict: None,
+                        deleted: unless_dry_run(deleted),
+                        remaining: unless_dry_run(remaining),
                     },
                 }
             })
@@ -92,31 +98,44 @@ impl Context<'_> {
         })
     }
 
-    fn delete_one(&self, requested: &str, dry_run: bool) -> Result<TreeCounts, ErrorCode> {
-        let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
+    fn delete_one(&self, requested: &str, dry_run: bool) -> Result<TreeCounts, Unfinished> {
+        let nothing_deleted = Unfinished::nothing_deleted;
+        let entry = self.scope.resolve_entry(requested).map_err(|error| nothing_deleted(scope_code(error)))?;
         if self.scope.is_root(&entry) {
-            return Err(ErrorCode::FilesOutOfScope);
+            return Err(nothing_deleted(ErrorCode::FilesOutOfScope));
         }
-        let metadata = fs::symlink_metadata(&entry).map_err(|error| io_code(&error))?;
+        let metadata = fs::symlink_metadata(&entry).map_err(|error| nothing_deleted(io_code(&error)))?;
         if !metadata.file_type().is_dir() {
+            let itself = TreeCounts { files: 1, directories: 0 };
             if !dry_run {
                 // Windows 的資料夾連結要用 remove_dir。
                 fs::remove_file(&entry)
                     .or_else(|first| fs::remove_dir(&entry).map_err(|_| first))
-                    .map_err(|error| io_code(&error))?;
+                    .map_err(|error| Unfinished {
+                        remaining: fs::symlink_metadata(&entry).is_ok().then_some(itself),
+                        ..nothing_deleted(io_code(&error))
+                    })?;
             }
-            return Ok(TreeCounts { files: 1, directories: 0 });
+            return Ok(itself);
         }
-        let counts = files_api::scan_tree(self.scope, &entry, None)?;
-        if !dry_run {
-            // remove_dir_all 遇到 symlink 只刪連結,不跟進。
-            fs::remove_dir_all(&entry).map_err(|error| io_code(&error))?;
+        if dry_run {
+            return files_api::scan_tree(self.scope, &entry, None).map_err(nothing_deleted);
         }
-        Ok(counts)
+        let before = Contents::of(self.scope, &entry).map_err(nothing_deleted)?;
+        // remove_dir_all 遇到 symlink 只刪連結,不跟進。
+        fs::remove_dir_all(&entry).map_err(|error| {
+            let left = Contents::of(self.scope, &entry).ok();
+            Unfinished {
+                code: io_code(&error),
+                deleted: left.as_ref().map(|left| before.gone_from(left)),
+                remaining: left.as_ref().map(Contents::counts),
+            }
+        })?;
+        Ok(before.counts())
     }
 
     fn rename(&self, request: FilesRename) -> ServerMessage {
-        if !is_plain_name(&request.new_name) {
+        if !is_single_name(&request.new_name) {
             return error(Some(request.request_id), ErrorCode::InvalidMessage, "new_name must be a single plain name");
         }
         let outcome = self.rename_one(&request.path, &request.new_name, request.on_conflict);
@@ -209,6 +228,63 @@ impl Context<'_> {
     }
 }
 
+/// 沒有刪完的一個項目;數不出來的是空的。
+struct Unfinished {
+    code: ErrorCode,
+    deleted: Option<TreeCounts>,
+    remaining: Option<TreeCounts>,
+}
+
+impl Unfinished {
+    /// 還沒開始刪就不能刪。
+    fn nothing_deleted(code: ErrorCode) -> Self {
+        Unfinished {
+            code,
+            deleted: Some(TreeCounts { files: 0, directories: 0 }),
+            remaining: None,
+        }
+    }
+}
+
+/// 一個資料夾裡每個項目的位置,不含它自己,不跟隨 symlink。
+struct Contents {
+    files: HashSet<PathBuf>,
+    directories: HashSet<PathBuf>,
+}
+
+impl Contents {
+    /// 規則同 [`files_api::scan_tree`]。
+    fn of(scope: &FileScope, directory: &Path) -> Result<Self, ErrorCode> {
+        let (mut files, mut directories) = (HashSet::new(), HashSet::new());
+        files_api::walk_tree(scope, directory, None, ErrorCode::FilesPermissionDenied, &mut |path, is_directory| {
+            let _ = if is_directory { directories.insert(path) } else { files.insert(path) };
+        })?;
+        Ok(Contents { files, directories })
+    }
+
+    fn counts(&self) -> TreeCounts {
+        TreeCounts {
+            files: self.files.len() as i64,
+            directories: self.directories.len() as i64,
+        }
+    }
+
+    /// 這裡有而 `now` 沒有的。
+    fn gone_from(&self, now: &Contents) -> TreeCounts {
+        TreeCounts {
+            files: self.files.difference(&now.files).count() as i64,
+            directories: self.directories.difference(&now.directories).count() as i64,
+        }
+    }
+}
+
+fn files_count(counts: TreeCounts) -> FilesCount {
+    FilesCount {
+        files: counts.files,
+        directories: counts.directories,
+    }
+}
+
 /// 目的地不能已有任何東西(含壞掉的 symlink)。
 fn ensure_absent(path: &Path) -> Result<(), ErrorCode> {
     match fs::symlink_metadata(path) {
@@ -218,7 +294,7 @@ fn ensure_absent(path: &Path) -> Result<(), ErrorCode> {
     }
 }
 
-/// 單一名稱:不空、不是 `.`／`..`、不含任一平台的路徑分隔符號與控制字元。
-pub(crate) fn is_plain_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']) && !name.chars().any(char::is_control)
+/// 單一名稱:不空、不是 `.`／`..`、不含任一平台的路徑分隔符號。系統收不收另外看。
+pub(crate) fn is_single_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
 }

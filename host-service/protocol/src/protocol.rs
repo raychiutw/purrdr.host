@@ -3361,7 +3361,7 @@ pub struct FilesDeleteResult {
     pub results: Vec<FilesItemResult>,
 }
 
-/// 批次動作(files.delete、files.move、files.copy)一個項目的結果。ok 為 false 時 error_code 是失敗原因(穩定字串，files_* 之一)。destination_path 只有 move／copy 成功時有(實際落地的路徑);conflict 是 skipped 時 ok 為 true、沒有 destination_path,來源原封不動。files 與 directories 只有 files.delete 的 dry_run 有。
+/// 批次動作(files.delete、files.move、files.copy)一個項目的結果。ok 為 false 時 error_code 是失敗原因(穩定字串，files_* 之一)。destination_path 只有 move／copy 成功時有(實際落地的路徑);conflict 是 skipped 時 ok 為 true、沒有 destination_path,來源原封不動。files 與 directories 只有 files.delete 的 dry_run 有;deleted 與 remaining 只有 files.delete 沒有刪完(ok 為 false、不是 dry_run)時有。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilesItemResult {
     /// 原樣回傳請求的路徑。
@@ -3380,6 +3380,19 @@ pub struct FilesItemResult {
     pub directories: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict: Option<FileConflictResult>,
+    /// 已經刪掉的;都是 0 是什麼都沒刪。沒有這欄是不知道(數不出來,或主機服務較舊)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<FilesCount>,
+    /// 還留著的;都是 0 是裡面清空了,只剩資料夾自己。沒有這欄是不知道:數不出來、裡面有受保護的項目而沒有數、項目本來就不在,或主機服務較舊。再送一次 files.delete 會接著刪。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<FilesCount>,
+}
+
+/// 一個項目的檔案與資料夾數,不含這個資料夾自己;項目本身是檔案或連結時算 1 個檔案。連結算檔案,不看它指到的東西。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesCount {
+    pub files: i64,
+    pub directories: i64,
 }
 
 /// 在原資料夾內重新命名檔案或資料夾。寫入類。new_name 只能是單一名稱(不含路徑分隔符號、不是 . 或 ..);同資料夾已有同名項目而且沒帶 on_conflict 時回 files_already_exists(不覆蓋)。
@@ -5676,8 +5689,60 @@ pub struct HostServiceStatusResult {
 pub struct HostServiceUpdateRecord {
     /// RFC 3339(UTC,到秒)。
     pub checked_at: String,
-    /// 主機上 version 顯示的同一句話，例如 updated 0.5.0 -> 0.5.1、update failed: …(給人看，不解析)。
+    /// 主機上 version 顯示的同一句話，例如 updated 0.5.0 -> 0.5.1、update failed: …(給人看，不解析)。家目錄寫成 ~。
     pub result: String,
+    /// 這一筆結果的識別碼,不透明;不論讀幾次都相同,每一筆都不同(started 與它之後的結果是兩筆),app 據此不重複通知。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// 可以判讀的結果。這欄與 id、to_version、failure 在較舊的主機服務寫的紀錄裡都沒有,等於不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<HostServiceUpdateRecordOutcome>,
+    /// 這次要更新到的版本;還沒查到新版就失敗,或沒有要更新時沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<String>,
+    /// outcome 是 failed 時的原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<HostServiceUpdateFailure>,
+}
+
+/// started:更新程序已啟動,還沒有結果;updated:已更新;up_to_date:已經是最新;deferred:有 Agent 在工作,延後到下次檢查;skipped:這個版本先前起不來、已換回舊版,不再自動重試;failed:失敗,原因在 failure。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostServiceUpdateRecordOutcome {
+    #[serde(rename = "started")]
+    Started,
+    #[serde(rename = "updated")]
+    Updated,
+    #[serde(rename = "up_to_date")]
+    UpToDate,
+    #[serde(rename = "deferred")]
+    Deferred,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "failed")]
+    Failed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// check_failed:查不到新版;rate_limited:GitHub 限制查詢次數,過一陣子再試;download_failed:下載失敗;verify_failed:下載的檔案與 SHA256SUMS 或開發者簽章不符,沒有安裝;install_failed:解開、替換執行檔或啟動更新程序失敗;start_failed:換上的新版起不來,有沒有換回舊版看 rolled_back 與 installed_version。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostServiceUpdateFailure {
+    #[serde(rename = "check_failed")]
+    CheckFailed,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    #[serde(rename = "download_failed")]
+    DownloadFailed,
+    #[serde(rename = "verify_failed")]
+    VerifyFailed,
+    #[serde(rename = "install_failed")]
+    InstallFailed,
+    #[serde(rename = "start_failed")]
+    StartFailed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 立即更新：有更大的版本就以獨立程序執行安裝好的 update --yes(與主機上手動更新同一條流程：update.lock、核對 SHA256SUMS、起不來就換回),回應在重啟前送出。主機服務接著重啟、連線中斷，app 重新連線後以 welcome 的 host_service_version 確認結果，失敗退回時 host_service.status 看得到 rolled_back 與 last_update。已有更新在進行回 update_in_progress;取不到最新版本或啟動不了更新程序回 update_failed。
@@ -6615,7 +6680,7 @@ pub struct ErrorMessage {
     pub supported_protocol_versions: Option<Vec<i64>>,
 }
 
-/// 錯誤更明確的原因;code 照舊,不認得的值當作沒有。name_not_allowed(code 是 invalid_message):檔名在這台主機的系統上不能用,例如 Windows 的 CON、a?b、a:b、結尾的點或空白,或名稱太長,不是找不到檔案;files.rename、files.mkdir、files.text.write(新檔案)、files.move、files.copy 與 folder.replace.start 會回,什麼都沒做。git_not_installed(worktree.create,code 是 herdr_error、herdr_code 照舊):主機上找不到 git,安裝之後再試;git.status 與 git.diff 不需要 git,不會回。
+/// 錯誤更明確的原因;code 照舊,不認得的值當作沒有。name_not_allowed(code 是 invalid_message):檔名在這台主機的系統上不能用,例如 Windows 的 CON、a?b、a:b、結尾的點或空白,或名稱太長,不是找不到檔案;files.rename、files.mkdir、files.text.write(新檔案)、files.move、files.copy、folder.replace.start 與 folder.upload.start 會回,什麼都沒做。git_not_installed(worktree.create,code 是 herdr_error、herdr_code 照舊):主機上找不到 git,安裝之後再試;git.status 與 git.diff 不需要 git,不會回。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorReason {
     #[serde(rename = "name_not_allowed")]

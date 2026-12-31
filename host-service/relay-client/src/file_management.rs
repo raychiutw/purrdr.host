@@ -83,6 +83,10 @@ pub struct ItemOutcome<T> {
     pub path: String,
     /// [`Error::HostBusy`] 是主機沒說的其他原因。
     pub result: Result<T, Error>,
+    /// 沒有刪完時已經刪掉的,都是 0 是什麼都沒刪;再刪一次會接著刪。主機數不出來或太舊時是空的,只有刪除會有。
+    pub deleted: Option<FileCount>,
+    /// 沒有刪完時還留著的,其他同 `deleted`;裡面有主機保護的檔案時主機不數。都是 0 是裡面清空了,只剩資料夾自己。
+    pub remaining: Option<FileCount>,
 }
 
 /// 目的地已經有同名的項目時怎麼處理。沒有指定時照主機原本的規則:搬移、複製與改名不做,上傳加編號,都不覆蓋。
@@ -142,7 +146,7 @@ pub struct Placed {
     pub same_name: Option<SameNameOutcome>,
 }
 
-/// 刪除一個項目會少掉多少,包括它自己是檔案的時候。
+/// 一個項目裡有多少,包括它自己是檔案的時候。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FileCount {
@@ -325,12 +329,26 @@ async fn ask_to_delete(host: &Host, paths: &[String], limit: Duration, dry_run: 
 fn each<T>(paths: &[String], results: Vec<FilesItemResult>, unclear: Error, found: impl Fn(FilesItemResult) -> Option<T>) -> Vec<ItemOutcome<T>> {
     let mut results = results.into_iter();
     let outcome = |path: &String| {
-        let result = match results.next().filter(|item| item.path == *path) {
+        let item = results.next().filter(|item| item.path == *path);
+        let told = |inside: Option<&protocol::FilesCount>| {
+            inside.map(|inside| FileCount {
+                files: count(inside.files),
+                folders: count(inside.directories),
+            })
+        };
+        let deleted = told(item.as_ref().and_then(|item| item.deleted.as_ref()));
+        let remaining = told(item.as_ref().and_then(|item| item.remaining.as_ref()));
+        let result = match item {
             Some(item) if item.ok => found(item).ok_or(unclear),
             Some(item) => Err(Error::told(item.error_reason).or_else(|| item.error_code.and_then(reason)).unwrap_or(unclear)),
             None => Err(unclear),
         };
-        ItemOutcome { path: path.clone(), result }
+        ItemOutcome {
+            path: path.clone(),
+            result,
+            deleted,
+            remaining,
+        }
     };
     paths.iter().map(outcome).collect()
 }
