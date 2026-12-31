@@ -1057,9 +1057,10 @@ mod windows_setup {
         put(&marker(&host), "");
         // 安裝程式執行時壞檔不可還在原位(官方腳本會先執行它而中止)。
         let guard = format!("if (Test-Path -LiteralPath '{}') {{ exit 9 }}\n", host.herdr_path().display());
-        let mut script = host.installer.script.lock().unwrap();
-        *script = script.clone().map(|body| format!("{guard}{body}"));
-        drop(script);
+        {
+            let mut script = host.installer.script.lock().unwrap();
+            *script = script.clone().map(|body| format!("{guard}{body}"));
+        }
         let service = host.start().await;
         let (_, welcome) = connect(&service).await;
         assert_eq!(welcome["herdr_state"], "not_installed", "{welcome}");
