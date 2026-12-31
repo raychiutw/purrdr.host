@@ -58,7 +58,7 @@
   "files.delete": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": true, "write_audit": "every", "without_herdr": "handled"},
   "files.download": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": false, "write_audit": "every", "without_herdr": "handled"},
   "files.list": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": false, "write_audit": "every", "without_herdr": "handled"},
-  "files.mkdir": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": true, "write_audit": "every", "without_herdr": "handled"},
+  "files.mkdir": {"heavy_read": false, "idempotent": false, "lane": "ordered", "pane_turn": "none", "requires_hello": true, "write": true, "write_audit": "every", "without_herdr": "handled"},
   "files.move": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": true, "write_audit": "every", "without_herdr": "handled"},
   "files.rename": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": true, "write_audit": "every", "without_herdr": "handled"},
   "files.roots": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": false, "write_audit": "every", "without_herdr": "handled"},

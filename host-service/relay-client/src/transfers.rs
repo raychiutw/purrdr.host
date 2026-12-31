@@ -124,10 +124,10 @@ impl Rule {
 
     fn check(self, size: u64) -> Result<(), Error> {
         if self.host_limit.is_some_and(|limit| size > limit) {
-            return Err(Error::FileTooLarge);
+            return Err(Error::FileTooLarge { size: Some(size) });
         }
         if size > self.by_route() {
-            return Err(Error::TransferTooLarge);
+            return Err(Error::TransferTooLarge { size: Some(size) });
         }
         if self.through_relay && self.quota == RelayQuota::Ask && size > RELAY_CONFIRMATION {
             return Err(Error::RelayQuotaUnconfirmed);
@@ -215,8 +215,8 @@ impl<S> Plan<S> {
     fn give_up_on(&mut self, parts: &[String], reason: Error) -> Result<(), Error> {
         let about_item = matches!(
             reason,
-            Error::FileTooLarge
-                | Error::TransferTooLarge
+            Error::FileTooLarge { .. }
+                | Error::TransferTooLarge { .. }
                 | Error::InvalidName
                 | Error::InvalidFolder
                 | Error::FileAccessDenied
@@ -313,7 +313,19 @@ async fn upload_folder(
     let source = from.to_owned();
     let mut plan = blocking(move || look_through(&source, rule)).await?;
     let mut meter = Meter::new(plan.items.iter().filter_map(|item| item.size).sum(), progress);
+    let is_staged = host.require(Capability::WholeFolderUploads).is_ok();
     let place = match same_name {
+        _ if is_staged => {
+            let choice = match same_name {
+                Some(SameName::Replace) if plan.is_missing_some() => SameName::Skip,
+                choice => choice.unwrap_or(SameName::KeepBoth),
+            };
+            match start_replacing(host, folder, name, Some(choice)).await? {
+                Some(waiting) => FolderPlace::Waiting(waiting),
+                None if same_name == Some(SameName::Replace) => return Ok(plan.not_replacing(folder, name)),
+                None => return Ok(Transferred::one(child(folder, name), Some(SameNameOutcome::Skipped))),
+            }
+        }
         None | Some(SameName::KeepBoth) => FolderPlace::Final(create_on_host(host, folder, name).await?),
         Some(choice) => match file_management::create_folder(host, folder, name).await {
             Ok(path) => FolderPlace::Final(Placed { path, same_name: None }),
@@ -321,7 +333,10 @@ async fn upload_folder(
                 return Ok(Transferred::one(child(folder, name), Some(SameNameOutcome::Skipped)));
             }
             Err(Error::FileExists) if plan.is_missing_some() => return Ok(plan.not_replacing(folder, name)),
-            Err(Error::FileExists) => FolderPlace::Waiting(start_replacing(host, folder, name).await?),
+            Err(Error::FileExists) => match start_replacing(host, folder, name, None).await? {
+                Some(waiting) => FolderPlace::Waiting(waiting),
+                None => return Err(Error::UploadFailed),
+            },
             Err(reason) => return Err(reason),
         },
     };
@@ -347,9 +362,14 @@ async fn upload_folder(
         match result {
             Ok(Placed { path, same_name: Some(_) }) => plan.rename(&item.parts, name_of(&path).unwrap_or_default()),
             Ok(_) => {}
-            Err(reason) => plan.give_up_on(&item.parts, reason)?,
+            Err(reason) => {
+                if is_staged && matches!(reason, Error::FileNotFound | Error::FolderNotFound) {
+                    still_there(host, &path).await?;
+                }
+                plan.give_up_on(&item.parts, reason)?;
+            }
         }
-        if matches!(place, FolderPlace::Waiting(_)) && plan.is_missing_some() {
+        if matches!(&place, FolderPlace::Waiting(waiting) if waiting.replaces) && plan.is_missing_some() {
             return Ok(plan.not_replacing(folder, name));
         }
     }
@@ -357,14 +377,27 @@ async fn upload_folder(
         FolderPlace::Final(placed) => return Ok(plan.finished(placed)),
         FolderPlace::Waiting(waiting) => waiting,
     };
-    Ok(plan.finished(waiting.put_in_place().await?))
+    let is_partial_replacement = is_staged && same_name == Some(SameName::Replace) && plan.is_missing_some();
+    let placed = waiting.put_in_place(is_partial_replacement.then_some(SameName::Skip)).await?;
+    if is_partial_replacement && placed.same_name == Some(SameNameOutcome::Skipped) {
+        return Ok(plan.landed(placed.path, Some(SameNameOutcome::NotReplaced)));
+    }
+    Ok(plan.finished(placed))
+}
+
+/// 暫存位置在連線中斷或主機重新啟動後就沒有了;那樣整個都沒有傳成,不是一個項目的問題。
+async fn still_there(host: &Host, stage: &str) -> Result<(), Error> {
+    match entries(host, stage, None).await {
+        Err(Error::FileNotFound) => Err(Error::UploadFailed),
+        _ => Ok(()),
+    }
 }
 
 /// 上傳的資料夾在主機上的哪裡。
 enum FolderPlace {
     /// 就在它自己的位置。
     Final(Placed),
-    /// 要取代同名的,傳完才換上。
+    /// 傳完才放到正式的位置。
     Waiting(Replacing),
 }
 
@@ -377,20 +410,28 @@ impl FolderPlace {
     }
 }
 
-/// 主機替要取代同名的資料夾準備的暫存位置;沒換上就放掉時請主機刪掉它。
+/// 主機替上傳的資料夾準備的暫存位置;沒換上就放掉時請主機刪掉它。
 struct Replacing {
     host: Host,
     path: String,
+    /// 現在就有同名的,會取代它。
+    replaces: bool,
     is_over: bool,
     place: Option<OwnedSemaphorePermit>,
 }
 
 impl Replacing {
     /// 暫存位置只屬於開始時的那條連線,換過連線主機就說沒有它。
-    async fn put_in_place(mut self) -> Result<Placed, Error> {
+    async fn put_in_place(mut self, instead: Option<SameName>) -> Result<Placed, Error> {
         self.is_over = true;
         let path = self.path.clone();
-        let finish = |request_id| ClientMessage::FolderReplaceFinish(FolderReplaceFinish { request_id, path });
+        let finish = |request_id| {
+            ClientMessage::FolderReplaceFinish(FolderReplaceFinish {
+                request_id,
+                path,
+                on_conflict: instead.map(SameName::asked),
+            })
+        };
         match self.host.change(Capability::SameNameChoices, BATCH_TIMEOUT, Error::UploadFailed, finish).await {
             Ok(ServerMessage::FolderReplaceFinishResult(finished)) => Ok(Placed {
                 path: finished.path,
@@ -422,18 +463,30 @@ impl Drop for Replacing {
     }
 }
 
-async fn start_replacing(host: &Host, folder: &str, name: &str) -> Result<Replacing, Error> {
+/// 沒有指定同名的怎麼處理時是取代。要略過而且已經有同名的是 `None`。
+async fn start_replacing(host: &Host, folder: &str, name: &str, same_name: Option<SameName>) -> Result<Option<Replacing>, Error> {
     let (host, folder, name) = (host.clone(), folder.to_owned(), name.to_owned());
     let starting = tokio::spawn(async move {
         let place = host.replacements.clone().acquire_owned().await.ok();
-        let start = |request_id| ClientMessage::FolderReplaceStart(FolderReplaceStart { request_id, folder, name });
+        let start = |request_id| {
+            ClientMessage::FolderReplaceStart(FolderReplaceStart {
+                request_id,
+                folder,
+                name,
+                on_conflict: same_name.map(SameName::asked),
+            })
+        };
         match host.change(Capability::SameNameChoices, CHUNK_TIMEOUT, Error::InvalidName, start).await {
-            Ok(ServerMessage::FolderReplaceStartResult(started)) => Ok(Replacing {
-                host,
-                path: started.path,
-                is_over: false,
-                place,
-            }),
+            Ok(ServerMessage::FolderReplaceStartResult(started)) => {
+                let there = SameNameOutcome::of(started.conflict).unwrap_or_default();
+                Ok((there != Some(SameNameOutcome::Skipped)).then(|| Replacing {
+                    host,
+                    path: started.path,
+                    replaces: same_name.is_none() || there == Some(SameNameOutcome::Replaced),
+                    is_over: false,
+                    place,
+                }))
+            }
             Ok(_) => Err(Error::UploadFailed),
             Err(reason) => Err(not_uploaded(reason)),
         }
@@ -505,6 +558,21 @@ struct Unfinished {
     place: Option<OwnedSemaphorePermit>,
 }
 
+impl Unfinished {
+    /// 等主機丟掉它:資料夾裡還有收到一半的,主機不會放到正式的位置。
+    async fn discard(mut self) {
+        if let Some(upload_id) = &self.upload_id {
+            give_up(&self.host, upload_id).await;
+        }
+        self.upload_id = None;
+    }
+}
+
+/// 位置對不上的一塊會讓主機丟掉整個上傳。
+async fn give_up(host: &Host, upload_id: &str) {
+    let _ = send_chunk(host, upload_id, i64::MAX, &[]).await;
+}
+
 impl Drop for Unfinished {
     fn drop(&mut self) {
         let (Some(upload_id), Ok(runtime)) = (self.upload_id.take(), Handle::try_current()) else {
@@ -512,7 +580,7 @@ impl Drop for Unfinished {
         };
         let (host, place) = (self.host.clone(), self.place.take());
         runtime.spawn(async move {
-            let _ = send_chunk(&host, &upload_id, i64::MAX, &[]).await;
+            give_up(&host, &upload_id).await;
             drop(place);
         });
     }
@@ -599,7 +667,13 @@ async fn upload_file(
     let mut sent = 0;
     loop {
         let length = (size - sent).min(CHUNK_BYTES as u64);
-        let (rest, chunk) = blocking(move || source.read(length as usize)).await?;
+        let (rest, chunk) = match blocking(move || source.read(length as usize)).await {
+            Ok(read) => read,
+            Err(reason) => {
+                unfinished.discard().await;
+                return Err(reason);
+            }
+        };
         source = rest;
         let is_last = sent + length == size;
         let received = send_chunk(host, &upload_id, sent as i64, &chunk).await;
@@ -789,7 +863,7 @@ async fn read_chunk(host: &Host, path: &str, offset: u64, length: usize, version
     match host.read_within(CHUNK_TIMEOUT, Capability::FileManagement, Error::InvalidFolder, ask).await {
         Ok(ServerMessage::FilesDownloadResult(chunk)) => Ok(chunk),
         Ok(_) => Err(Error::ConnectionFailed),
-        Err(Error::FileTooLarge) => Err(Error::TransferTooLarge),
+        Err(Error::FileTooLarge { size }) => Err(Error::TransferTooLarge { size }),
         Err(reason) => Err(reason),
     }
 }
@@ -819,20 +893,24 @@ mod tests {
             ..rule
         };
         let mib = 1 << 20;
+        let by_route: fn(u64) -> Error = |size| Error::TransferTooLarge { size: Some(size) };
+        let by_host: fn(u64) -> Error = |size| Error::FileTooLarge { size: Some(size) };
+        let unconfirmed: fn(u64) -> Error = |_| Error::RelayQuotaUnconfirmed;
         for (rule, size, expected) in [
             (rule(false, RelayQuota::Ask), 200 * mib, Ok(())),
-            (rule(false, RelayQuota::Ask), 200 * mib + 1, Err(Error::TransferTooLarge)),
+            (rule(false, RelayQuota::Ask), 200 * mib + 1, Err(by_route)),
             (rule(true, RelayQuota::Ask), 10 * mib, Ok(())),
-            (rule(true, RelayQuota::Ask), 10 * mib + 1, Err(Error::RelayQuotaUnconfirmed)),
+            (rule(true, RelayQuota::Ask), 10 * mib + 1, Err(unconfirmed)),
             (rule(true, RelayQuota::Confirmed), 50 * mib, Ok(())),
-            (rule(true, RelayQuota::Confirmed), 50 * mib + 1, Err(Error::TransferTooLarge)),
-            (rule(true, RelayQuota::Ask), 50 * mib + 1, Err(Error::TransferTooLarge)),
+            (rule(true, RelayQuota::Confirmed), 50 * mib + 1, Err(by_route)),
+            (rule(true, RelayQuota::Ask), 50 * mib + 1, Err(by_route)),
             (old(rule(false, RelayQuota::Ask)), 25 * mib, Ok(())),
-            (old(rule(false, RelayQuota::Ask)), 25 * mib + 1, Err(Error::FileTooLarge)),
-            (old(rule(false, RelayQuota::Ask)), 200 * mib + 1, Err(Error::FileTooLarge)),
-            (old(rule(true, RelayQuota::Ask)), 25 * mib, Err(Error::RelayQuotaUnconfirmed)),
-            (old(rule(true, RelayQuota::Ask)), 25 * mib + 1, Err(Error::FileTooLarge)),
+            (old(rule(false, RelayQuota::Ask)), 25 * mib + 1, Err(by_host)),
+            (old(rule(false, RelayQuota::Ask)), 200 * mib + 1, Err(by_host)),
+            (old(rule(true, RelayQuota::Ask)), 25 * mib, Err(unconfirmed)),
+            (old(rule(true, RelayQuota::Ask)), 25 * mib + 1, Err(by_host)),
         ] {
+            let expected = expected.map_err(|expected: fn(u64) -> Error| expected(size));
             assert_eq!(rule.check(size), expected, "{rule:?} {size}");
         }
     }

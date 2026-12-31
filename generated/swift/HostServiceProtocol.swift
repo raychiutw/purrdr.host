@@ -1764,7 +1764,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// slash_list_sources(slash.list 的 pane_id 也接受其他 Agent 來源的對話,Agent 種類與工作資料夾取自那個來源,#511);herdr_setup(herdr.setup／herdr.setup.status,#432);herdr_update(herdr.update.check／herdr.update／herdr.update.status);主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。pane_terminal_close_codes(raychiutw/purrdr.host#350、purrdr.ios#1401:pane.terminal.closed 多帶 code,ending 是 closed 時主機把 herdr terminal.closed 的原文分類成 detached／taken_over／already_attached／not_found／exited,ending 是 failed 時分類成 herdr_not_installed(主機上找不到 herdr),其他沒跑起來的原因是 unknown,認不得的是 unknown 並記診斷,app 不比對 reason 與 message 的文字,見 protocol/terminal-close-cases.json)。agent_messages(hello 可帶 accepts_agent_messages,其他 Agent 來源的對話裡 Agent 互相寄的訊息是 agentMessages 片段、只回 NO_REPLY 的回覆是 quiet 片段,見 protocol/agent-message-cases.json)。conversation_suggestion(其他 Agent 來源的對話頁可以帶 suggestion,也就是 Agent 建議的下一句提示詞;herdr 的聊天照舊用 pane.screen_state)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。pane_screen_agents_status(raychiutw/purrdr.host#348、purrdr.ios#1401:pane.screen_state 的 agents_pane 與 status_bar 項目,由主機判讀 Claude Code 的背景 agents 窗格(列、狀態、token 數)與輸入框下方的狀態列警告,app 不讀畫面文字;看不懂回 state unknown 並記診斷,Agent 沒有這項回 unsupported,見 protocol/screen-agents-status-cases.json)。uploads(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的使用者訊息多帶 uploads{state,text?,image_count?,items?[{kind:image|file,path}]},主機認出 Claude 的 [Image #N] 標記、[Image: source: 路徑] 註記與上傳資料夾底下的路徑行(圖片或檔案),給拿掉這些之後的使用者文字、圖片張數與上傳清單,app 不比對 [Image #N] 與上傳路徑行;格式見 protocol/claude-transcript-cases.json 的 messageFormat 與 protocol/upload-list-cases.json,看不懂回 state unknown 並記診斷)。tool_display_name(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的 toolCall 片段多帶 displayName,mcp__X__Y 顯示為「X Y」,見 protocol/tool-display-name-cases.json)。model_display(raychiutw/purrdr.host#349、purrdr.ios#1401:有模型 id 的地方一律帶顯示名稱:agent.controls 的 model.display(來源是對話紀錄時)與委派片段的 modelDisplay,只在主機的一個函式產生,查不到原樣,見 protocol/model-display-cases.json)。title_is_default(raychiutw/purrdr.host#349、purrdr.ios#1401:agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title,主機判斷終端機標題是不是 Agent 的預設標題(Claude Code、Codex、resume 指令、session id 片段),Codex 另去掉結尾的「 | 資料夾」;app 不比對預設標題字串,見 protocol/session-title-cases.json)。approval_preview(raychiutw/purrdr.host#349、purrdr.ios#1401:agent_requests 的 permission 多帶 preview{state,kind?,text?,working_directory?},主機把工具輸入排成預覽(指令、路徑、網址、套用修改的檔案清單、原文),app 不自行排版 tool_input_json,見 protocol/approval-preview-cases.json)。slash_list_agents(raychiutw/purrdr.host#385、purrdr.ios#1509:slash.list 的請求帶 per_agent: true 且帶 pane_id、那個 Pane 是 Codex 或 Antigravity(agy)時,回那個 Agent 自己的 skill(不再回 Claude 的清單),結果多帶 agent,Codex 的項目 prefix 是 $;沒帶 per_agent(舊版 app)一律維持回 Claude 的清單;plugin 的 skill 尚無真實錄製,先不列;見 protocol/slash-list-agents-cases.json 與 fixtures 的 slash-menu 錄製)。agent_activation(raychiutw/purrdr.host#378、spec #377、ADR-0033:agent_activation.status／enable／disable／register,啟用 Agent 由主機記錄啟用裝置,第一支啟用才裝設定、最後一支停用或撤銷才還原)。agent_stop(raychiutw/purrdr.host#429、purrdr.ios#1577:agent.stop 由主機判斷並停止主回合或背景 Agent,見 AgentStop)。agent_stop_one(agent.background 列出還在跑的背景 Agent,agent.stop 的 target 可以是 agent,只停一個)。agent_controls_switch_working(raychiutw/purrdr.host#428:Claude Code 工作中也能以 agent.controls.switch 切 model、effort、ultracode)。agent_sources(raychiutw/purrdr.host#446、ADR-0042:agents.list 帶其他 Agent 來源的對話、能力清單與來源狀態,conversation.open／older／previews 可用 conversation 讀,events.subscribe 可訂 agent_sources.changed;只在 hello 帶 accepts_agent_sources 時出現)。paired_device_details(raychiutw/purrdr.host#480:devices.list 每筆的 last_connected_at 與 authorized_transport,以及 hello 的選填 device_name;有旗標而沒有 last_connected_at 就是從未連線)。git_renames(git.status 與 git.diff 的檔案帶 renamed_from)、ade_status(raychiutw/purrdr.host#509:ade.status 一次回報 herdr 與其他 ADE 的狀態與版本)。approval_completeness(raychiutw/purrdr.host#520:agent_requests 的 permission 多帶 completeness,畫面來源另帶 screen_details{question?,summary?,content?,note?},見 protocol/approval-completeness-cases.json)。launch_permission_modes(agent.launch_options.result 多帶 permission_modes 與 default_permission_mode)。agent_terminal_fit(raychiutw/purrdr.host#521:其他 Agent 來源的終端機,可輸入的 pane.terminal.open 與 pane.terminal.resize 的格數會讓終端機排成那個大小,全部離開後還原,唯讀裝置不改;pane.terminal.scroll 在程式處理捲動時(alternate screen 或開了滑鼠回報)傳給它,其他情況由 app 自己捲;只在 hello 帶 accepts_agent_sources 時出現)。agent_source_usage(raychiutw/purrdr.host#522:usage.claude 與 usage.codex 可帶 pane_id 問其他 Agent 來源的對話所用帳號的方案用量,來源的對話也有 context 用量;只在 hello 帶 accepts_agent_sources 時出現)。ade_creates(ade.status.result 的每個 ADE 帶 setup,能用的另外帶 creates 與 cannot_create)。agent_source_controls(agent.controls 與 agent.controls.switch 也接受其他 Agent 來源的 Pane,切換結果可能是 next_turn;只在 hello 帶 accepts_agent_sources 與 accepts_agent_source_controls 時出現)。agent_source_create(agent_source.projects／create_options／add_project／create,在其他 Agent 來源新增專案對話、Bot 與 Bot 群組;能新增哪些種類看 ade.status 的 creates;只在 hello 帶 accepts_agent_sources 時出現)。file_conflicts(files.move、files.copy、files.rename 與 folder.upload.start 收 on_conflict,也有 folder.replace.*;沒有這個旗標的主機會忽略 on_conflict,照原本的規則)、large_folder_upload(folder.upload.start 一個檔案最多 200 MiB;沒有這個旗標的主機最多 25 MiB)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// slash_list_sources(slash.list 的 pane_id 也接受其他 Agent 來源的對話,Agent 種類與工作資料夾取自那個來源,#511);herdr_setup(herdr.setup／herdr.setup.status,#432);herdr_update(herdr.update.check／herdr.update／herdr.update.status);主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。pane_terminal_close_codes(raychiutw/purrdr.host#350、purrdr.ios#1401:pane.terminal.closed 多帶 code,ending 是 closed 時主機把 herdr terminal.closed 的原文分類成 detached／taken_over／already_attached／not_found／exited,ending 是 failed 時分類成 herdr_not_installed(主機上找不到 herdr),其他沒跑起來的原因是 unknown,認不得的是 unknown 並記診斷,app 不比對 reason 與 message 的文字,見 protocol/terminal-close-cases.json)。agent_messages(hello 可帶 accepts_agent_messages,其他 Agent 來源的對話裡 Agent 互相寄的訊息是 agentMessages 片段、只回 NO_REPLY 的回覆是 quiet 片段,見 protocol/agent-message-cases.json)。conversation_suggestion(其他 Agent 來源的對話頁可以帶 suggestion,也就是 Agent 建議的下一句提示詞;herdr 的聊天照舊用 pane.screen_state)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。pane_screen_agents_status(raychiutw/purrdr.host#348、purrdr.ios#1401:pane.screen_state 的 agents_pane 與 status_bar 項目,由主機判讀 Claude Code 的背景 agents 窗格(列、狀態、token 數)與輸入框下方的狀態列警告,app 不讀畫面文字;看不懂回 state unknown 並記診斷,Agent 沒有這項回 unsupported,見 protocol/screen-agents-status-cases.json)。uploads(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的使用者訊息多帶 uploads{state,text?,image_count?,items?[{kind:image|file,path}]},主機認出 Claude 的 [Image #N] 標記、[Image: source: 路徑] 註記與上傳資料夾底下的路徑行(圖片或檔案),給拿掉這些之後的使用者文字、圖片張數與上傳清單,app 不比對 [Image #N] 與上傳路徑行;格式見 protocol/claude-transcript-cases.json 的 messageFormat 與 protocol/upload-list-cases.json,看不懂回 state unknown 並記診斷)。tool_display_name(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的 toolCall 片段多帶 displayName,mcp__X__Y 顯示為「X Y」,見 protocol/tool-display-name-cases.json)。model_display(raychiutw/purrdr.host#349、purrdr.ios#1401:有模型 id 的地方一律帶顯示名稱:agent.controls 的 model.display(來源是對話紀錄時)與委派片段的 modelDisplay,只在主機的一個函式產生,查不到原樣,見 protocol/model-display-cases.json)。title_is_default(raychiutw/purrdr.host#349、purrdr.ios#1401:agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title,主機判斷終端機標題是不是 Agent 的預設標題(Claude Code、Codex、resume 指令、session id 片段),Codex 另去掉結尾的「 | 資料夾」;app 不比對預設標題字串,見 protocol/session-title-cases.json)。approval_preview(raychiutw/purrdr.host#349、purrdr.ios#1401:agent_requests 的 permission 多帶 preview{state,kind?,text?,working_directory?},主機把工具輸入排成預覽(指令、路徑、網址、套用修改的檔案清單、原文),app 不自行排版 tool_input_json,見 protocol/approval-preview-cases.json)。slash_list_agents(raychiutw/purrdr.host#385、purrdr.ios#1509:slash.list 的請求帶 per_agent: true 且帶 pane_id、那個 Pane 是 Codex 或 Antigravity(agy)時,回那個 Agent 自己的 skill(不再回 Claude 的清單),結果多帶 agent,Codex 的項目 prefix 是 $;沒帶 per_agent(舊版 app)一律維持回 Claude 的清單;plugin 的 skill 尚無真實錄製,先不列;見 protocol/slash-list-agents-cases.json 與 fixtures 的 slash-menu 錄製)。agent_activation(raychiutw/purrdr.host#378、spec #377、ADR-0033:agent_activation.status／enable／disable／register,啟用 Agent 由主機記錄啟用裝置,第一支啟用才裝設定、最後一支停用或撤銷才還原)。agent_stop(raychiutw/purrdr.host#429、purrdr.ios#1577:agent.stop 由主機判斷並停止主回合或背景 Agent,見 AgentStop)。agent_stop_one(agent.background 列出還在跑的背景 Agent,agent.stop 的 target 可以是 agent,只停一個)。agent_controls_switch_working(raychiutw/purrdr.host#428:Claude Code 工作中也能以 agent.controls.switch 切 model、effort、ultracode)。agent_sources(raychiutw/purrdr.host#446、ADR-0042:agents.list 帶其他 Agent 來源的對話、能力清單與來源狀態,conversation.open／older／previews 可用 conversation 讀,events.subscribe 可訂 agent_sources.changed;只在 hello 帶 accepts_agent_sources 時出現)。paired_device_details(raychiutw/purrdr.host#480:devices.list 每筆的 last_connected_at 與 authorized_transport,以及 hello 的選填 device_name;有旗標而沒有 last_connected_at 就是從未連線)。git_renames(git.status 與 git.diff 的檔案帶 renamed_from)、ade_status(raychiutw/purrdr.host#509:ade.status 一次回報 herdr 與其他 ADE 的狀態與版本)。approval_completeness(raychiutw/purrdr.host#520:agent_requests 的 permission 多帶 completeness,畫面來源另帶 screen_details{question?,summary?,content?,note?},見 protocol/approval-completeness-cases.json)。launch_permission_modes(agent.launch_options.result 多帶 permission_modes 與 default_permission_mode)。agent_terminal_fit(raychiutw/purrdr.host#521:其他 Agent 來源的終端機,可輸入的 pane.terminal.open 與 pane.terminal.resize 的格數會讓終端機排成那個大小,全部離開後還原,唯讀裝置不改;pane.terminal.scroll 在程式處理捲動時(alternate screen 或開了滑鼠回報)傳給它,其他情況由 app 自己捲;只在 hello 帶 accepts_agent_sources 時出現)。agent_source_usage(raychiutw/purrdr.host#522:usage.claude 與 usage.codex 可帶 pane_id 問其他 Agent 來源的對話所用帳號的方案用量,來源的對話也有 context 用量;只在 hello 帶 accepts_agent_sources 時出現)。ade_creates(ade.status.result 的每個 ADE 帶 setup,能用的另外帶 creates 與 cannot_create)。agent_source_controls(agent.controls 與 agent.controls.switch 也接受其他 Agent 來源的 Pane,切換結果可能是 next_turn;只在 hello 帶 accepts_agent_sources 與 accepts_agent_source_controls 時出現)。agent_source_create(agent_source.projects／create_options／add_project／create,在其他 Agent 來源新增專案對話、Bot 與 Bot 群組;能新增哪些種類看 ade.status 的 creates;只在 hello 帶 accepts_agent_sources 時出現)。file_conflicts(files.move、files.copy、files.rename 與 folder.upload.start 收 on_conflict,也有 folder.replace.*;沒有這個旗標的主機會忽略 on_conflict,照原本的規則)、large_folder_upload(folder.upload.start 一個檔案最多 200 MiB;沒有這個旗標的主機最多 25 MiB)、folder_upload_staging(folder.replace.start 與 folder.replace.finish 收 on_conflict;沒有這個旗標的主機會忽略它、一律取代,所以不可以送)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
         public var hostIdentity: HostIdentity?
 
@@ -3876,7 +3876,7 @@ extension HostServiceProtocol {
     public struct ConversationPage: Codable, Sendable, Equatable {
         public var reset: Bool
         public var messages: [String]
-        /// 目前追蹤到的位置(主機服務產生,原樣帶回,不解讀);open、update 與 reset 為 true 的頁都有。主機服務重啟後仍有效。
+        /// 目前追蹤到的位置(主機服務產生,原樣帶回,不解讀);open、update 與 reset 為 true 的頁都有。同一版主機服務重啟後仍有效;換了版本就失效,重送快照。
         public var cursor: String?
         /// 往前翻用的游標,交給 conversation.older。快照與 older 的回應才會帶;沒有表示已到對話最前面。增量不帶。
         public var olderCursor: String?
@@ -5298,7 +5298,7 @@ extension HostServiceProtocol {
         public var expectedSession: String?
         /// app 看到的畫面指紋(pane.read 以 source visible、format text 回的 screen)。帶了就先讀畫面比對，不同時不送，回 pane_changed;回答選擇題時用。
         public var expectedScreen: String?
-        /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完);第一次的結果說 may_have_reached_herdr 是 false 時例外,會重新執行。識別碼記在主機服務資料夾，重啟後仍有效，保留 24 小時;重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
+        /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完);第一次的結果說 may_have_reached_herdr 是 false 時例外,會重新執行。識別碼記在主機服務資料夾，重啟後仍有效，從收到時起保留 24 小時,全主機最多 1000 筆(超過時先丟最舊的);不記得之後再送會當成新的請求。重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
         public var idempotencyKey: String?
 
         public init(requestId: String, paneId: String, text: String, wait: PromptWait? = nil, expectedSession: String? = nil, expectedScreen: String? = nil, idempotencyKey: String? = nil) {
@@ -5647,7 +5647,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 以 workspace 所在的 git repo 建立 worktree 與分支，開成新的 workspace(herdr worktree.create,不搶桌機焦點)。分支已存在時 herdr 直接 checkout。不在 git repo 裡時以 herdr_error 回報(herdr_code not_git_worktree)。
+    /// 以 workspace 所在的 git repo 建立 worktree 與分支，開成新的 workspace(herdr worktree.create,不搶桌機焦點)。分支已存在時 herdr 直接 checkout。不在 git repo 裡時以 herdr_error 回報(herdr_code not_git_worktree);主機沒有安裝 git 時另帶 reason git_not_installed。
     public struct WorktreeCreate: Codable, Sendable, Equatable {
         public var requestId: String
         /// 以這個 workspace 的 repo 為底。
@@ -6053,7 +6053,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 唯讀的 git diff(工作目錄相對 HEAD 的 unified diff,前後 3 行)。cwd 規則同 git.status;帶 path 時只回這個檔案(必須是變更清單裡的路徑)。
+    /// 唯讀的 git diff(主機服務自己讀 repo,主機沒有安裝 git 也能用;工作目錄相對 HEAD 的 unified diff,前後 3 行)。cwd 規則同 git.status;帶 path 時只回這個檔案(必須是變更清單裡的路徑)。
     public struct GitDiff: Codable, Sendable, Equatable {
         public var requestId: String
         public var cwd: String
@@ -6109,13 +6109,25 @@ extension HostServiceProtocol {
         public var omitted: GitDiffOmitted?
         /// 同 GitFileChange 的 renamed_from。
         public var renamedFrom: String?
+        /// omitted 是 too_large 而且算得出來時,增加了幾行。
+        public var addedLines: Int?
+        /// omitted 是 too_large 而且算得出來時,刪除了幾行。
+        public var removedLines: Int?
+        /// omitted 是 too_large 而檔案本身太大、算不出差幾行時是 true。too_large 而沒有這個欄位也沒有行數,是主機較舊、沒有說。
+        public var linesUnknown: Bool?
+        /// 檔案本身超過 x-maximum-file-size 時實際幾 bytes(現在的內容;現在的沒有超過時是最後一次 commit 的)。
+        public var size: Int?
 
-        public init(path: String, change: GitChangeKind, diff: String? = nil, omitted: GitDiffOmitted? = nil, renamedFrom: String? = nil) {
+        public init(path: String, change: GitChangeKind, diff: String? = nil, omitted: GitDiffOmitted? = nil, renamedFrom: String? = nil, addedLines: Int? = nil, removedLines: Int? = nil, linesUnknown: Bool? = nil, size: Int? = nil) {
             self.path = path
             self.change = change
             self.diff = diff
             self.omitted = omitted
             self.renamedFrom = renamedFrom
+            self.addedLines = addedLines
+            self.removedLines = removedLines
+            self.linesUnknown = linesUnknown
+            self.size = size
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6124,12 +6136,16 @@ extension HostServiceProtocol {
             case diff
             case omitted
             case renamedFrom = "renamed_from"
+            case addedLines = "added_lines"
+            case removedLines = "removed_lines"
+            case linesUnknown = "lines_unknown"
+            case size
         }
     }
 }
 
 extension HostServiceProtocol {
-    /// binary 二進位檔(含 NUL 或不是 UTF-8);too_large 超過 x-maximum-file-size 或總量已達上限;excluded 路徑在 x-excluded-file-locations 排除清單。
+    /// binary 二進位檔(含 NUL 或不是 UTF-8);too_large 超過 x-maximum-file-size 或總量已達上限(差多少看 added_lines、removed_lines、lines_unknown 與 size);excluded 路徑在 x-excluded-file-locations 排除清單。
     public enum GitDiffOmitted: String, Codable, Sendable, CaseIterable {
         case binary
         case tooLarge = "too_large"
@@ -6874,15 +6890,18 @@ extension HostServiceProtocol {
         public var path: String
         public var ok: Bool
         public var errorCode: ErrorCode?
+        /// 同 ErrorMessage 的 reason。
+        public var errorReason: ErrorReason?
         public var destinationPath: String?
         public var files: Int?
         public var directories: Int?
         public var conflict: FileConflictResult?
 
-        public init(path: String, ok: Bool, errorCode: ErrorCode? = nil, destinationPath: String? = nil, files: Int? = nil, directories: Int? = nil, conflict: FileConflictResult? = nil) {
+        public init(path: String, ok: Bool, errorCode: ErrorCode? = nil, errorReason: ErrorReason? = nil, destinationPath: String? = nil, files: Int? = nil, directories: Int? = nil, conflict: FileConflictResult? = nil) {
             self.path = path
             self.ok = ok
             self.errorCode = errorCode
+            self.errorReason = errorReason
             self.destinationPath = destinationPath
             self.files = files
             self.directories = directories
@@ -6893,6 +6912,7 @@ extension HostServiceProtocol {
             case path
             case ok
             case errorCode = "error_code"
+            case errorReason = "error_reason"
             case destinationPath = "destination_path"
             case files
             case directories
@@ -10963,24 +10983,28 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 上傳一整個資料夾去取代同名的資料夾(welcome.features 有 file_conflicts):在 folder 裡準備一個隱藏的暫存資料夾,app 以 files.mkdir 與 folder.upload.* 把內容放進回應的 path,全部放好後送 folder.replace.finish 一次換上。在那之前原本的資料夾不動。暫存資料夾屬於這條連線:連線結束時刪掉;要放棄就以 files.delete 刪掉它。folder 裡還沒有同名項目時也可以用。folder 與 name 的規則同 folder.upload.start,不能取代的情況同 FileConflictChoice 的 replace,開始時就先檢查。每條連線同時最多 8 個(超過回 invalid_message)。
+    /// 上傳一整個資料夾去取代同名的資料夾(welcome.features 有 file_conflicts):在 folder 裡準備一個隱藏的暫存資料夾,app 以 files.mkdir 與 folder.upload.* 把內容放進回應的 path,全部放好後送 folder.replace.finish 一次換上。在那之前原本的資料夾不動。暫存資料夾屬於這條連線:連線結束時刪掉;要放棄就以 files.delete 刪掉它。folder 裡還沒有同名項目時也可以用。welcome.features 有 folder_upload_staging 時可以帶 on_conflict,任何資料夾上傳都能先放在暫存資料夾,完成才出現在正式的位置。folder 與 name 的規則同 folder.upload.start,不能取代的情況同 FileConflictChoice 的 replace,開始時就先檢查。每條連線同時最多 8 個(超過回 invalid_message)。
     public struct FolderReplaceStart: Codable, Sendable, Equatable {
         public var requestId: String
         /// 放資料夾的位置(上層資料夾)的絕對路徑。
         public var folder: String
         /// 資料夾的名稱(不含路徑)。
         public var name: String
+        /// 換上時已有同名項目怎麼處理(welcome.features 有 folder_upload_staging);沒帶就是 replace。keep_both 與 skip 不覆蓋途中才出現的同名項目。有帶時,放進暫存資料夾的每一項都以最後的位置檢查能不能放,不能的那一項照平常的錯誤拒絕,其他的不受影響。
+        public var onConflict: FileConflictChoice?
 
-        public init(requestId: String, folder: String, name: String) {
+        public init(requestId: String, folder: String, name: String, onConflict: FileConflictChoice? = nil) {
             self.requestId = requestId
             self.folder = folder
             self.name = name
+            self.onConflict = onConflict
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case folder
             case name
+            case onConflict = "on_conflict"
         }
     }
 }
@@ -10988,17 +11012,21 @@ extension HostServiceProtocol {
 extension HostServiceProtocol {
     public struct FolderReplaceStartResult: Codable, Sendable, Equatable {
         public var requestId: String
-        /// 放內容的暫存資料夾。
+        /// 放內容的暫存資料夾;conflict 是 skipped 時是原本就在那裡的項目。
         public var path: String
+        /// 請求帶 on_conflict 而且現在就有同名項目時才有:skipped 沒有準備暫存資料夾,不必送 folder.replace.finish;replaced、kept_both 是換上時會這樣處理,實際的結果看 folder.replace.finish.result。
+        public var conflict: FileConflictResult?
 
-        public init(requestId: String, path: String) {
+        public init(requestId: String, path: String, conflict: FileConflictResult? = nil) {
             self.requestId = requestId
             self.path = path
+            self.conflict = conflict
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case path
+            case conflict
         }
     }
 }
@@ -11009,15 +11037,19 @@ extension HostServiceProtocol {
         public var requestId: String
         /// folder.replace.start.result 的 path。
         public var path: String
+        /// 改用這個處理,不用開始時的(welcome.features 有 folder_upload_staging,而且開始時帶了 on_conflict)。例如內容有缺時改成 skip,不取代完整的那一個。
+        public var onConflict: FileConflictChoice?
 
-        public init(requestId: String, path: String) {
+        public init(requestId: String, path: String, onConflict: FileConflictChoice? = nil) {
             self.requestId = requestId
             self.path = path
+            self.onConflict = onConflict
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case path
+            case onConflict = "on_conflict"
         }
     }
 }
@@ -11025,9 +11057,9 @@ extension HostServiceProtocol {
 extension HostServiceProtocol {
     public struct FolderReplaceFinishResult: Codable, Sendable, Equatable {
         public var requestId: String
-        /// 換上之後的絕對路徑。
+        /// 換上之後的絕對路徑;conflict 是 skipped 時是原本就在那裡的項目。
         public var path: String
-        /// 只有 replaced:取代了原本的資料夾。
+        /// replaced:取代了原本的資料夾。開始時帶了 on_conflict 才有 kept_both 與 skipped;skipped 沒有放上去,暫存資料夾也刪掉。
         public var conflict: FileConflictResult?
 
         public init(requestId: String, path: String, conflict: FileConflictResult? = nil) {
@@ -11973,8 +12005,10 @@ extension HostServiceProtocol {
         public var cannotCreate: [AdeCannotCreate]?
         /// 怎麼讓這個 ADE 可以用。
         public var setup: AdeSetup?
+        /// state 是 not_paired 或 reconnect_required 時,使用者在這台主機上配對要執行的指令(raychiutw/purrdr.host#603)。省略是不需要配對、主機不知道指令,或主機較舊;app 不可自己組出指令。
+        public var pairingCommands: AdePairingCommands?
 
-        public init(id: String, name: String, state: AdeState, version: String? = nil, creates: [AdeCreatableKind]? = nil, cannotCreate: [AdeCannotCreate]? = nil, setup: AdeSetup? = nil) {
+        public init(id: String, name: String, state: AdeState, version: String? = nil, creates: [AdeCreatableKind]? = nil, cannotCreate: [AdeCannotCreate]? = nil, setup: AdeSetup? = nil, pairingCommands: AdePairingCommands? = nil) {
             self.id = id
             self.name = name
             self.state = state
@@ -11982,6 +12016,7 @@ extension HostServiceProtocol {
             self.creates = creates
             self.cannotCreate = cannotCreate
             self.setup = setup
+            self.pairingCommands = pairingCommands
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -11992,6 +12027,27 @@ extension HostServiceProtocol {
             case creates
             case cannotCreate = "cannot_create"
             case setup
+            case pairingCommands = "pairing_commands"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 配對一個 ADE 的兩個步驟,都由使用者在主機的終端機執行。名稱依主機的系統(例如 Orca 在 Linux 是 orca-ide);不含配對連結、密碼或金鑰。
+    public struct AdePairingCommands: Codable, Sendable, Equatable {
+        /// 第一步:讓這個 ADE 產生配對連結。產生的連結等同密碼,app 不接收。
+        public var createLink: String
+        /// 第二步:把連結交給主機服務;執行後才貼上連結,連結不是參數。
+        public var connect: String
+
+        public init(createLink: String, connect: String) {
+            self.createLink = createLink
+            self.connect = connect
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case createLink = "create_link"
+            case connect
         }
     }
 }
@@ -12321,17 +12377,21 @@ extension HostServiceProtocol {
         public var name: String
         /// 不知道就省略。
         public var agent: String?
+        /// 這個 Bot 所在專案的名稱(raychiutw/purrdr.host#595)。省略是沒有綁專案、來源沒有說或說不準,或主機較舊;app 不可自己猜。
+        public var project: String?
 
-        public init(id: String, name: String, agent: String? = nil) {
+        public init(id: String, name: String, agent: String? = nil, project: String? = nil) {
             self.id = id
             self.name = name
             self.agent = agent
+            self.project = project
         }
 
         private enum CodingKeys: String, CodingKey {
             case id
             case name
             case agent
+            case project
         }
     }
 }
@@ -12978,12 +13038,16 @@ extension HostServiceProtocol {
         public var mayHaveReachedHerdr: Bool?
         /// herdr_code 是 workspace_group_close_required 或 confirmation_required 時,同一個 repo 還開著而擋住關閉的 worktree:各自的 Workspace 與它的名稱,至少一個。省略是主機說不準有哪些,或主機較舊。
         public var openWorktrees: [Workspace]?
+        /// code 之外更明確的原因。省略是沒有更明確的,或主機較舊而沒有說。
+        public var reason: ErrorReason?
+        /// code 是 files_too_large 時,檔案(files.text.write 是要寫的文字)實際幾 bytes。省略是主機較舊而沒有說。
+        public var fileSize: Int?
         /// code 是 device_approval_closed 時,true 是這次的驗證碼不對而且錯滿 5 次,這筆因此作廢。省略是別的原因已經結束,或主機較舊而沒有說。
         public var codeAttemptsExceeded: Bool?
         /// code 是 protocol_version_unsupported 時，主機服務支援的協定版本。
         public var supportedProtocolVersions: [Int]?
 
-        public init(requestId: String? = nil, code: ErrorCode, message: String, herdrCode: String? = nil, minimumHerdrVersion: String? = nil, herdrState: HerdrReadiness? = nil, mayHaveReachedHerdr: Bool? = nil, openWorktrees: [Workspace]? = nil, codeAttemptsExceeded: Bool? = nil, supportedProtocolVersions: [Int]? = nil) {
+        public init(requestId: String? = nil, code: ErrorCode, message: String, herdrCode: String? = nil, minimumHerdrVersion: String? = nil, herdrState: HerdrReadiness? = nil, mayHaveReachedHerdr: Bool? = nil, openWorktrees: [Workspace]? = nil, reason: ErrorReason? = nil, fileSize: Int? = nil, codeAttemptsExceeded: Bool? = nil, supportedProtocolVersions: [Int]? = nil) {
             self.requestId = requestId
             self.code = code
             self.message = message
@@ -12992,6 +13056,8 @@ extension HostServiceProtocol {
             self.herdrState = herdrState
             self.mayHaveReachedHerdr = mayHaveReachedHerdr
             self.openWorktrees = openWorktrees
+            self.reason = reason
+            self.fileSize = fileSize
             self.codeAttemptsExceeded = codeAttemptsExceeded
             self.supportedProtocolVersions = supportedProtocolVersions
         }
@@ -13005,8 +13071,25 @@ extension HostServiceProtocol {
             case herdrState = "herdr_state"
             case mayHaveReachedHerdr = "may_have_reached_herdr"
             case openWorktrees = "open_worktrees"
+            case reason
+            case fileSize = "file_size"
             case codeAttemptsExceeded = "code_attempts_exceeded"
             case supportedProtocolVersions = "supported_protocol_versions"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 錯誤更明確的原因;code 照舊,不認得的值當作沒有。name_not_allowed(code 是 invalid_message):檔名在這台主機的系統上不能用,例如 Windows 的 CON、a?b、a:b、結尾的點或空白,或名稱太長,不是找不到檔案;files.rename、files.mkdir、files.text.write(新檔案)、files.move、files.copy 與 folder.replace.start 會回,什麼都沒做。git_not_installed(worktree.create,code 是 herdr_error、herdr_code 照舊):主機上找不到 git,安裝之後再試;git.status 與 git.diff 不需要 git,不會回。
+    public enum ErrorReason: String, Codable, Sendable, CaseIterable {
+        case nameNotAllowed = "name_not_allowed"
+        case gitNotInstalled = "git_not_installed"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = ErrorReason(rawValue: value) ?? .unrecognized
         }
     }
 }

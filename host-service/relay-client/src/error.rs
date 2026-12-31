@@ -1,4 +1,4 @@
-use purrdr_protocol::{ErrorCode, ErrorMessage, HerdrReadiness};
+use purrdr_protocol::{ErrorCode, ErrorMessage, ErrorReason, HerdrReadiness};
 
 use crate::capability::ReleaseVersion;
 
@@ -134,6 +134,8 @@ pub enum Error {
     NotGitProject,
     /// 主機上的 git 沒有建立 worktree,例如資料夾已經存在,或分支正在別的 worktree 使用。
     WorktreeRefused,
+    /// 主機上沒有安裝 git,所以沒有建立 worktree。看改過的檔案與差異不需要 git。
+    GitNotInstalled,
     /// 主機上已經沒有這個 session 的對話紀錄;什麼都沒做。
     SessionGone,
     /// 主機拿不到這種 Agent 的模型與推理強度清單:沒有安裝、沒有登入,或不支援這種 Agent。
@@ -184,7 +186,10 @@ pub enum Error {
     /// 附件或檔案沒有傳完,或主機存不下來;主機上沒有留下它,附件也沒有送給 Agent。可以重新上傳。
     UploadFailed,
     /// 檔案超過 [`FILE_LIMIT`](crate::FILE_LIMIT)。
-    FileTooLarge,
+    FileTooLarge {
+        /// 實際幾 bytes;主機較舊而沒有說時是空的。
+        size: Option<u64>,
+    },
     /// 主機上沒有這個檔案或資料夾。
     FileNotFound,
     /// 主機不讓裝置讀這個檔案。
@@ -210,13 +215,19 @@ pub enum Error {
     /// 不是 UTF-8 的文字檔;只能下載。
     NotText,
     /// 主機上的檔案或要存的內容超過 [`TEXT_LIMIT`](crate::TEXT_LIMIT);什麼都沒寫。
-    TextTooLarge,
+    TextTooLarge {
+        /// 同 [`Error::FileTooLarge`] 的 `size`。
+        size: Option<u64>,
+    },
     /// 不在允許的根目錄裡,就是根目錄本身,或要把資料夾放進它自己裡面。
     OutsideAllowedRoots,
     /// 主機沒有權限動這個項目,或裡面有主機保護的檔案。刪除資料夾時,裡面可能已經少了一部分。
     FileAccessDenied,
     /// 檔案超過這種連線方式的上限([`DIRECT_TRANSFER_LIMIT`](crate::DIRECT_TRANSFER_LIMIT)、[`RELAY_TRANSFER_LIMIT`](crate::RELAY_TRANSFER_LIMIT));什麼都沒傳。
-    TransferTooLarge,
+    TransferTooLarge {
+        /// 同 [`Error::FileTooLarge`] 的 `size`。
+        size: Option<u64>,
+    },
     /// 經中繼要傳超過 [`RELAY_CONFIRMATION`](crate::RELAY_CONFIRMATION) 的檔案,還沒問過使用者;什麼都沒傳。
     RelayQuotaUnconfirmed,
     /// 這台電腦上的檔案或資料夾讀不了或寫不進去,例如沒有權限、磁碟滿了或已經不在。
@@ -254,6 +265,8 @@ pub enum Error {
     /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
     /// 請求確定沒有送到 herdr 時不是這個,而是 [`Error::HerdrStopped`] 這類原因。較舊的主機說不出有沒有送到,建立、啟動、改名與關閉遇到 herdr 停止時一律是這個;重新讀取 [`Connection::workspaces`](crate::Connection::workspaces) 會說原因。
     OutcomeUnknown,
+    /// 這則訊息太久以前就建立了,主機可能已經不記得它,再送 Agent 可能會收到兩次;什麼都沒送。
+    MessageExpired,
     /// 其他原因,連線沒有完成。
     ConnectionFailed,
 }
@@ -314,15 +327,27 @@ impl Error {
             ErrorCode::FilesDiskFull => Error::HostDiskFull,
             ErrorCode::FilesInUse => Error::FileInUse,
             ErrorCode::FilesNotUtf8 => Error::NotText,
-            ErrorCode::FilesTooLarge => Error::FileTooLarge,
+            ErrorCode::FilesTooLarge => Error::FileTooLarge { size: None },
             ErrorCode::FilesVersionMismatch => Error::FileChanged,
             ErrorCode::FilesUnsupported => Error::HostTooOld,
             _ => return None,
         })
     }
 
+    /// 主機在錯誤碼之外說的更明確的原因。
+    pub(crate) fn told(reason: Option<ErrorReason>) -> Option<Self> {
+        match reason? {
+            ErrorReason::NameNotAllowed => Some(Error::InvalidName),
+            ErrorReason::GitNotInstalled => Some(Error::GitNotInstalled),
+            ErrorReason::Unrecognized => None,
+        }
+    }
+
     /// 同 [`Error::of_host`],但分得更細。
     pub(crate) fn reason(answer: &ErrorMessage) -> Self {
+        if let Some(told) = Error::told(answer.reason) {
+            return told;
+        }
         match (answer.code, answer.herdr_code.as_deref()) {
             (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld {
                 needs: answer.minimum_herdr_version.as_deref().and_then(ReleaseVersion::of),
@@ -334,7 +359,10 @@ impl Error {
             (ErrorCode::ValueNotOffered | ErrorCode::BypassPermissionsDisabled, _) => Error::OptionNotOffered,
             (ErrorCode::ShellLimitReached, _) => Error::ShellLimit,
             (ErrorCode::ShellNotFound, _) => Error::ShellGone,
-            (ErrorCode::UploadTooLarge, _) => Error::FileTooLarge,
+            (ErrorCode::FilesTooLarge, _) => Error::FileTooLarge {
+                size: answer.file_size.and_then(|size| u64::try_from(size).ok()),
+            },
+            (ErrorCode::UploadTooLarge, _) => Error::FileTooLarge { size: None },
             (ErrorCode::FileChanged, _) => Error::FileChanged,
             (ErrorCode::YouShouldKnowConflict, _) => Error::NotesChanged,
             (ErrorCode::YouShouldKnowNoteChanged | ErrorCode::YouShouldKnowNotFound, _) => Error::NoteGone,
@@ -499,6 +527,7 @@ impl std::fmt::Display for Error {
             Error::WorktreeRefused => {
                 "Git on the host did not create the worktree; its folder may already exist, or the branch may be in use in another worktree."
             }
+            Error::GitNotInstalled => "Git is not installed on the host, so the worktree was not created; install it there, then try again.",
             Error::SessionGone => "The host no longer has this session, so nothing was started; choose another one, or start a new chat.",
             Error::OptionsUnavailable => {
                 "The host has no list of models for this agent; start it without choosing a model, or check on the host that it is installed and signed in."
@@ -531,7 +560,7 @@ impl std::fmt::Display for Error {
             Error::UsageUnavailable => "The host could not read the plan usage of this agent; try again later.",
             Error::HostSettingsBroken => "A settings file on the host is damaged or was changed at the same time, so Purrdr left it alone; check it on the host, then try again.",
             Error::UploadFailed => "The file was not uploaded, and nothing else was done; try again.",
-            Error::FileTooLarge => "This file is larger than 25 MB, which is the most the host accepts or shows in a chat; copy it another way.",
+            Error::FileTooLarge { .. } => "This file is larger than 25 MB, which is the most the host accepts or shows in a chat; copy it another way.",
             Error::FileNotFound => "This file or folder is not on the host any more.",
             Error::FileNotAllowed => {
                 "The host only shows files in the folders agents are working in, and temporary or uploaded files that an open conversation mentions, but never files that may hold secrets; open the conversation again, then try again."
@@ -546,12 +575,12 @@ impl std::fmt::Display for Error {
             Error::HostDiskFull => "The disk on the host is full, so this was not done; free some space there, then try again.",
             Error::FileInUse => "Another program on the host is using this, so it was left alone; close it there, then try again.",
             Error::NotText => "This is not a text file, so it cannot be edited here; download it instead.",
-            Error::TextTooLarge => "This file or text is larger than 1 MB, which is the most that can be edited here; download the file, or make the text shorter.",
+            Error::TextTooLarge { .. } => "This file or text is larger than 1 MB, which is the most that can be edited here; download the file, or make the text shorter.",
             Error::OutsideAllowedRoots => {
                 "This is outside the folders the host allows, is one of those folders itself, or would go inside itself, so nothing was done; run `purrdr file-roots` on the host to see or add folders."
             }
             Error::FileAccessDenied => "The host is not allowed to do this, or there are protected files inside; look at the folder again, and check its permissions on the host.",
-            Error::TransferTooLarge => "This file is larger than Purrdr transfers: 200 MB when connected directly, 50 MB through the relay; copy it another way.",
+            Error::TransferTooLarge { .. } => "This file is larger than Purrdr transfers: 200 MB when connected directly, 50 MB through the relay; copy it another way.",
             Error::RelayQuotaUnconfirmed => "This is larger than 10 MB and would go through the relay, which has a daily allowance; confirm to go on.",
             Error::LocalFile => "The file or folder on this computer could not be read or written; check that it is there, its permissions and the free space.",
             Error::NotCounted => "The host did not finish counting what is inside; nothing was deleted.",
@@ -575,6 +604,9 @@ impl std::fmt::Display for Error {
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The host did not confirm the change, so it may or may not have happened; check on the host before trying again."
+            }
+            Error::MessageExpired => {
+                "This message is too old to send again safely, so nothing was sent; check the chat, then send it as a new message if it is not there."
             }
             Error::ConnectionFailed => {
                 "Could not complete the connection to the host, and the cause is not known; check that the host is online and try again."

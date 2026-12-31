@@ -18,15 +18,15 @@ use serde_json::{Value, json};
 use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service};
 use tempfile::TempDir;
 
-struct Fixture {
+pub(crate) struct Fixture {
     _root: TempDir,
-    home: PathBuf,
-    state: PathBuf,
+    pub(crate) home: PathBuf,
+    pub(crate) state: PathBuf,
     _herdr: FakeHerdr,
     service: TestHostService,
 }
 
-fn options(home: &Path, state: &Path) -> FileServiceOptions {
+pub(crate) fn options(home: &Path, state: &Path) -> FileServiceOptions {
     FileServiceOptions {
         transcripts: TranscriptEnvironment {
             home: Some(home.to_owned()),
@@ -38,7 +38,7 @@ fn options(home: &Path, state: &Path) -> FileServiceOptions {
 }
 
 impl Fixture {
-    async fn start() -> Fixture {
+    pub(crate) async fn start() -> Fixture {
         let root = tempfile::tempdir_in(support::test_files_directory()).unwrap();
         let canonical = std::fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned();
         let home = PathBuf::from(canonical.strip_prefix(r"\\?\").unwrap_or(&canonical)).join("home");
@@ -55,7 +55,7 @@ impl Fixture {
         }
     }
 
-    async fn client(&self) -> (TestClient, Value) {
+    pub(crate) async fn client(&self) -> (TestClient, Value) {
         let mut client = TestClient::connect(&self.service).await;
         let welcome = client
             .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.58.0"}))
@@ -68,21 +68,28 @@ impl Fixture {
         self.home.join(relative.split('/').filter(|part| *part != ".").collect::<PathBuf>())
     }
 
-    fn write(&self, relative: &str, contents: &str) -> PathBuf {
+    pub(crate) fn write(&self, relative: &str, contents: &str) -> PathBuf {
         let path = self.at(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, contents).unwrap();
         path
     }
 
-    fn read(&self, relative: &str) -> String {
+    pub(crate) fn read(&self, relative: &str) -> String {
         std::fs::read_to_string(self.home.join(relative)).unwrap_or_else(|error| format!("{relative}: {error}"))
     }
 
-    /// 家目錄底下全部檔案與空資料夾的相對路徑,不含主機服務資料夾。
-    fn tree(&self) -> Vec<String> {
+    /// 家目錄底下全部檔案與空資料夾的相對路徑,不含主機服務資料夾與走訪途中被刪掉的。
+    pub(crate) fn tree(&self) -> Vec<String> {
+        fn unless_gone<T>(result: std::io::Result<T>) -> Option<T> {
+            match result {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                result => Some(result.unwrap()),
+            }
+        }
         fn walk(base: &Path, directory: &Path, found: &mut Vec<String>) {
-            let children: Vec<_> = std::fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path()).collect();
+            let Some(entries) = unless_gone(std::fs::read_dir(directory)) else { return };
+            let children: Vec<_> = entries.filter_map(unless_gone).map(|entry| entry.path()).collect();
             if children.is_empty() {
                 found.push(format!("{}/", relative(base, directory)));
             }
@@ -90,7 +97,10 @@ impl Fixture {
                 if child.ends_with("host-state") {
                     continue;
                 }
-                if std::fs::symlink_metadata(&child).unwrap().is_dir() {
+                let Some(metadata) = unless_gone(std::fs::symlink_metadata(&child)) else {
+                    continue;
+                };
+                if metadata.is_dir() {
                     walk(base, &child, found);
                 } else {
                     found.push(relative(base, &child));
@@ -113,11 +123,11 @@ impl Fixture {
     }
 }
 
-fn text(path: &Path) -> String {
+pub(crate) fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-async fn eventually(condition: impl Fn() -> bool) {
+pub(crate) async fn eventually(condition: impl Fn() -> bool) {
     let deadline = tokio::time::Instant::now() + HANG_LIMIT;
     while !condition() {
         assert!(tokio::time::Instant::now() < deadline, "等不到");
@@ -134,7 +144,7 @@ fn rename(path: &Path, new_name: &str, choice: &str) -> Value {
     json!({"type": "files.rename", "request_id": "q1", "path": text(path), "new_name": new_name, "on_conflict": choice})
 }
 
-async fn upload(client: &mut TestClient, folder: &Path, name: &str, contents: &str, choice: Option<&str>) -> Value {
+pub(crate) async fn upload(client: &mut TestClient, folder: &Path, name: &str, contents: &str, choice: Option<&str>) -> Value {
     let mut start = json!({"type": "folder.upload.start", "request_id": format!("u-{name}"), "folder": text(folder), "name": name, "size": contents.len()});
     if let Some(choice) = choice {
         start["on_conflict"] = json!(choice);

@@ -137,13 +137,18 @@ async fn its_state_follows_pairing_disconnecting_and_uninstalling() {
     assert!(welcome["features"].as_array().unwrap().contains(&json!("ade_status")));
 
     let unpaired = orca_until(&mut client, |orca| !orca.is_null()).await;
-    assert_eq!(unpaired, json!({"id": "orca", "name": "Orca", "state": "not_paired", "setup": "manual"}));
+    assert_eq!(
+        unpaired,
+        json!({"id": "orca", "name": "Orca", "state": "not_paired", "setup": "manual",
+            "pairing_commands": {"create_link": "orca pair --mobile --address 127.0.0.1", "connect": "purrdr orca connect"}})
+    );
     assert!(orca.dials().is_empty(), "只看有沒有安裝,不連線");
 
     orca.behave(Behavior::GoesSilent);
     orca_command(&service, "connect", &orca.link());
     // 已經設定、還沒有結果:不能說成還沒配對。
-    orca_until(&mut client, |orca| orca["state"] == "unknown").await;
+    let unsure = orca_until(&mut client, |orca| orca["state"] == "unknown").await;
+    assert_eq!(unsure.get("pairing_commands"), None);
     orca_command(&service, "disconnect", "");
     orca_until(&mut client, |orca| orca["state"] == "not_paired").await;
 
@@ -151,6 +156,7 @@ async fn its_state_follows_pairing_disconnecting_and_uninstalling() {
     orca_command(&service, "connect", &orca.link());
     let paired = orca_until(&mut client, |orca| orca["state"] == "available").await;
     assert_eq!(paired["version"], "1.4.319", "用連線上回報的版本");
+    assert_eq!(paired.get("pairing_commands"), None);
 
     orca.stop().await;
     orca_until(&mut client, |orca| orca["state"] == "not_running").await;
@@ -158,5 +164,63 @@ async fn its_state_follows_pairing_disconnecting_and_uninstalling() {
     orca_command(&service, "disconnect", "");
     orca_until(&mut client, |orca| orca["state"] == "not_paired").await;
     std::fs::remove_file(app).unwrap();
-    orca_until(&mut client, |orca| orca["state"] == "not_installed").await;
+    let absent = orca_until(&mut client, |orca| orca["state"] == "not_installed").await;
+    assert_eq!(absent.get("pairing_commands"), None);
+}
+
+#[tokio::test]
+async fn a_pairing_orca_no_longer_accepts_is_made_again_with_the_same_commands() {
+    let orca = FakeOrca::start().await;
+    let computer = tempfile::tempdir().unwrap();
+    let herdr = support::FakeHerdr::start(vec![("ping", support::recorded("ping.ndjson"))]).await;
+    let options = OrcaOptions {
+        poll: Duration::from_millis(20),
+        backoff_start: Duration::from_millis(40),
+        installation: on_a_host("linux", computer.path()),
+        ..OrcaOptions::default()
+    };
+    let service = support::start_service_with_orca(herdr.socket.clone(), options).await;
+    let mut client = TestClient::connect(&service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0"}))
+        .await;
+    orca_command(&service, "connect", &orca.link());
+    orca_until(&mut client, |orca| orca["state"] == "available").await;
+
+    orca.revoke();
+    let rejected = orca_until(&mut client, |orca| orca["state"] == "reconnect_required").await;
+
+    assert_eq!(
+        rejected["pairing_commands"],
+        json!({"create_link": "orca-ide pair --mobile --address 127.0.0.1", "connect": "purrdr orca connect"})
+    );
+}
+
+#[tokio::test]
+async fn the_pairing_command_is_named_as_on_the_system_of_the_host() {
+    for (os, file, command) in [
+        ("macos", "Applications/Orca.app/Contents/Resources/bin/orca", Some("orca")),
+        ("windows", "local/Programs/orca/resources/bin/orca.exe", Some("orca")),
+        ("windows", "roaming/Microsoft/Windows/Start Menu/Programs/Orca.lnk", Some("orca")),
+        ("linux", "usr/bin/orca-ide", Some("orca-ide")),
+        ("freebsd", "usr/bin/orca-ide", None),
+    ] {
+        let computer = tempfile::tempdir().unwrap();
+        create(&computer.path().join(file));
+        let herdr = support::FakeHerdr::start(vec![("ping", support::recorded("ping.ndjson"))]).await;
+        let options = OrcaOptions {
+            installation: on_a_host(os, computer.path()),
+            ..OrcaOptions::default()
+        };
+        let service = support::start_service_with_orca(herdr.socket.clone(), options).await;
+        let mut client = TestClient::connect(&service).await;
+        client
+            .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0"}))
+            .await;
+
+        let orca = orca_until(&mut client, |orca| orca["state"] == "not_paired").await;
+
+        let expected = command.map(|name| json!({"create_link": format!("{name} pair --mobile --address 127.0.0.1"), "connect": "purrdr orca connect"}));
+        assert_eq!(orca.get("pairing_commands"), expected.as_ref(), "{os}");
+    }
 }

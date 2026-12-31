@@ -740,13 +740,13 @@ impl Connection {
     }
 
     /// 把這台電腦上的檔案或整個資料夾傳到允許的根目錄裡的 `folder`,名稱照舊。那裡已經有同名的時照 `same_name`,看 [`Transferred::same_name`];沒有指定時加上編號,不覆蓋。指定了而主機沒有 [`Capability::SameNameChoices`] 是 [`Error::HostTooOld`],什麼都沒傳。
-    /// 取代時全部傳完才一次換掉原本的,在那之前取消或失敗時原本的還在,傳到一半的不會留下。資料夾裡有一個沒傳成(不含連結)就停下、不換上,是 [`SameNameOutcome::NotReplaced`](crate::SameNameOutcome::NotReplaced)。
-    /// 每個檔案傳完才換成正式的名稱。資料夾裡傳不了的略過,其他的繼續,看 [`Transferred::skipped`];連結不跟著走。
+    /// 取代時全部傳完才一次換掉原本的,在那之前取消或失敗時原本的還在,傳到一半的不會留下。資料夾裡有一個沒傳成(不含連結)就不換上,是 [`SameNameOutcome::NotReplaced`](crate::SameNameOutcome::NotReplaced)。
+    /// 每個檔案傳完才換成正式的名稱。主機有 [`Capability::WholeFolderUploads`] 時,資料夾也是全部傳完才出現在正式的位置;途中才出現的同名項目也照 `same_name` 處理,沒有選取代就不會蓋掉它。資料夾裡傳不了的略過,其他的繼續,看 [`Transferred::skipped`];連結不跟著走。
     ///
     /// 一個檔案的上限看連線方式;經中繼有檔案超過 [`RELAY_CONFIRMATION`](crate::RELAY_CONFIRMATION) 時先以 [`Error::RelayQuotaUnconfirmed`] 結束,什麼都沒傳,問過使用者再以 [`RelayQuota::Confirmed`] 重來。
     /// 舊主機最多收 [`FILE_LIMIT`](crate::FILE_LIMIT),超過的是 [`Error::FileTooLarge`],也是什麼都沒傳;現在的上限看 [`Connection::upload_limit`]。
     ///
-    /// 可以取消:放掉就不再傳,傳到一半的檔案不會留下;不是取代時,資料夾裡已經傳完的會留著。不自動重試;[`Error::OutcomeUnknown`] 時重新讀取資料夾。
+    /// 可以取消:放掉就不再傳,傳到一半的檔案不會留下;主機沒有 [`Capability::WholeFolderUploads`] 而且不是取代時,資料夾裡已經傳完的會留著。傳資料夾途中連線斷掉或主機重新啟動,主機會刪掉收到的,是 [`Error::UploadFailed`]。不自動重試;[`Error::OutcomeUnknown`] 時重新讀取資料夾。
     pub async fn upload_to(
         &self,
         folder: &str,
@@ -2426,6 +2426,92 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_folder_is_staged_only_on_a_host_that_can_and_fails_whole_when_the_staging_place_is_gone() {
+        let folder = std::env::temp_dir().join(format!("purrdr-staged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("photos/inside")).unwrap();
+        let (from, ask) = (folder.join("photos"), RelayQuota::Ask);
+        let features = ["file_management", "folder_upload", "file_conflicts"];
+
+        let (_relay, connection, mut host) = connected_with("0.30.0", &features).await;
+        assert!(!connection.supports(Capability::WholeFolderUploads));
+        let old = async {
+            for made in ["/d/photos", "/d/photos/inside"] {
+                let asked = host.request().await;
+                assert_eq!((&asked["type"], &asked["path"]), (&json!("files.mkdir"), &json!(made)));
+                host.reply(json!({"type": "files.mkdir.result", "request_id": asked["request_id"], "path": made}))
+                    .await;
+            }
+        };
+        let (uploaded, ()) = tokio::join!(connection.upload_to("/d", &from, ask, None, |_| ()), old);
+        assert_eq!(uploaded.unwrap().path, "/d/photos");
+
+        let staging = [&features[..], &["folder_upload_staging"]].concat();
+        let (_relay, connection, mut host) = connected_with("0.30.0", &staging).await;
+        for (choice, asked_for) in [(None, "keep_both"), (Some(SameName::Skip), "skip"), (Some(SameName::Replace), "replace")] {
+            let new = async {
+                let asked = host.request().await;
+                assert_eq!((&asked["type"], &asked["on_conflict"]), (&json!("folder.replace.start"), &json!(asked_for)));
+                host.reply(json!({"type": "folder.replace.start.result", "request_id": asked["request_id"], "path": "/d/.staged"}))
+                    .await;
+                let asked = host.request().await;
+                assert_eq!((&asked["type"], &asked["path"]), (&json!("files.mkdir"), &json!("/d/.staged/inside")));
+                host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "files_not_found", "message": ""}))
+                    .await;
+                let asked = host.request().await;
+                assert_eq!((&asked["type"], &asked["path"]), (&json!("files.list"), &json!("/d/.staged")));
+                host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "files_not_found", "message": ""}))
+                    .await;
+            };
+            let (uploaded, ()) = tokio::join!(connection.upload_to("/d", &from, ask, choice, |_| ()), new);
+            assert_eq!(uploaded, Err(Error::UploadFailed), "{choice:?}");
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["paths"]), (&json!("files.delete"), &json!(["/d/.staged"])));
+            host.reply(json!({"type": "files.delete.result", "request_id": asked["request_id"],
+                              "results": [{"path": "/d/.staged", "ok": false, "error_code": "files_not_found"}]}))
+                .await;
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn more_about_a_refusal_is_used_when_the_host_says_it() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["file_management"]).await;
+        let refused = |more: Value| {
+            let mut error = json!({"type": "error", "message": ""});
+            error.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            error
+        };
+        for (answer, expected) in [
+            (json!({"code": "files_too_large", "file_size": 9}), Error::TextTooLarge { size: Some(9) }),
+            (json!({"code": "files_too_large"}), Error::TextTooLarge { size: None }),
+            (json!({"code": "invalid_message", "reason": "name_not_allowed"}), Error::InvalidName),
+            (json!({"code": "invalid_message", "reason": "from_a_newer_host"}), Error::InvalidFolder),
+            (json!({"code": "invalid_message"}), Error::InvalidFolder),
+        ] {
+            let answering = async {
+                let mut reply = refused(answer.clone());
+                reply["request_id"] = host.request().await["request_id"].take();
+                host.reply(reply).await;
+            };
+            let (created, ()) = tokio::join!(connection.create_text("/a", "x"), answering);
+            assert_eq!(created, Err(expected), "{answer}");
+        }
+
+        let moving = async {
+            let asked = host.request().await;
+            let results = json!([{"path": "/a", "ok": false, "error_code": "invalid_message", "error_reason": "name_not_allowed"},
+                                 {"path": "/b", "ok": false, "error_code": "invalid_message"}]);
+            host.reply(json!({"type": "files.move.result", "request_id": asked["request_id"], "results": results}))
+                .await;
+        };
+        let paths = ["/a".to_owned(), "/b".to_owned()];
+        let (moved, ()) = tokio::join!(connection.move_files(&paths, "/d", None), moving);
+        let reasons: Vec<_> = moved.unwrap().into_iter().map(|item| item.result.unwrap_err()).collect();
+        assert_eq!(reasons, [Error::InvalidName, Error::InvalidFolder]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn text_is_not_saved_twice_and_what_cannot_be_saved_is_not_sent() {
         let (_relay, connection, mut host) = connected().await;
         assert_eq!(connection.read_text("/a").await, Err(Error::HostTooOld));
@@ -2434,7 +2520,8 @@ mod tests {
 
         let (mut relay, connection, mut host) = connected_with("0.30.0", &["file_management"]).await;
         let too_long = "a".repeat(crate::TEXT_LIMIT as usize + 1);
-        assert_eq!(connection.create_text("/a", &too_long).await, Err(Error::TextTooLarge));
+        let size = Some(crate::TEXT_LIMIT + 1);
+        assert_eq!(connection.create_text("/a", &too_long).await, Err(Error::TextTooLarge { size }));
         nothing_was_sent(&connection, &mut host).await;
 
         let answering = async {
@@ -2596,7 +2683,8 @@ mod tests {
 
         assert_eq!(connection.upload_limit(), 25 << 20);
         for quota in [RelayQuota::Ask, RelayQuota::Confirmed] {
-            assert_eq!(connection.upload_to("/d", &from, quota, None, |_| ()).await, Err(Error::FileTooLarge));
+            let size = Some((25 << 20) + 1);
+            assert_eq!(connection.upload_to("/d", &from, quota, None, |_| ()).await, Err(Error::FileTooLarge { size }));
         }
         nothing_was_sent(&connection, &mut host).await;
         std::fs::remove_file(&from).unwrap();
@@ -2946,7 +3034,8 @@ mod tests {
 
         let (_relay, connection, mut host) = connected().await;
         let large = vec![0; crate::FILE_LIMIT as usize + 1];
-        assert_eq!(connection.upload(&large, None, |_| ()).await, Err(Error::FileTooLarge));
+        let size = Some(crate::FILE_LIMIT + 1);
+        assert_eq!(connection.upload(&large, None, |_| ()).await, Err(Error::FileTooLarge { size }));
         nothing_was_sent(&connection, &mut host).await;
     }
 
@@ -2958,7 +3047,7 @@ mod tests {
             ("not_regular_file", Error::NotAFile),
             ("unreadable", Error::FileUnreadable),
             ("denied", Error::FileNotAllowed),
-            ("too_large", Error::FileTooLarge),
+            ("too_large", Error::FileTooLarge { size: Some(1) }),
             ("later", Error::FileUnreadable),
         ] {
             let answering = async {
@@ -3043,7 +3132,7 @@ mod tests {
         let (diffs, ()) = tokio::join!(connection.diffs(&chat), answering);
         let diffs = diffs.unwrap();
         assert!(diffs.truncated && diffs.is_incomplete);
-        assert_eq!(diffs.files[0].content, crate::DiffContent::TooLarge);
+        assert_eq!(diffs.files[0].content, crate::DiffContent::TooLarge { lines: None, size: None });
         assert_eq!(
             (&diffs.files[1].change, &diffs.files[1].content),
             (&crate::FileChange::Unrecognized, &crate::DiffContent::Unreadable)
@@ -5568,6 +5657,63 @@ mod tests {
             .reply(json!({"type": "agent.prompt.result", "request_id": first["request_id"], "delivery": "written_to_pty"}))
             .await;
         assert_eq!(sending.await.unwrap(), Ok(Delivery::Sent));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restored_message_keeps_its_key_until_the_host_may_have_forgotten_it() {
+        let (_relay, connection, mut host) = connected().await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        let made_at = |hours: i64| {
+            let mut saved: Value = serde_json::from_str(&OutgoingMessage::to(&chat, "一次").unwrap().to_saved_string()).unwrap();
+            saved["created_at"] = json!(saved["created_at"].as_i64().unwrap() + hours * 3600);
+            OutgoingMessage::from_saved_string(&saved.to_string()).unwrap()
+        };
+        for hours in [0, -22, 1] {
+            let message = made_at(hours);
+            let mut keys = Vec::new();
+            for _ in 0..2 {
+                let answering = async {
+                    let asked = host.request().await;
+                    host.reply(json!({"type": "agent.prompt.result", "request_id": asked["request_id"], "delivery": "written_to_pty"}))
+                        .await;
+                    asked["idempotency_key"].clone()
+                };
+                let restored = OutgoingMessage::from_saved_string(&message.to_saved_string()).unwrap();
+                let (sent, key) = tokio::join!(connection.send(&restored), answering);
+                assert_eq!(sent, Ok(Delivery::Sent), "{hours}");
+                keys.push(key);
+            }
+            assert_eq!(keys[0], keys[1], "{hours}");
+        }
+        for hours in [-23, -24, -24 * 30, 24] {
+            assert_eq!(connection.send(&made_at(hours)).await, Err(Error::MessageExpired), "{hours}");
+        }
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_host_is_not_a_failed_attachment() {
+        let (_relay, connection, mut host) = connected().await;
+        for (code, expected) in [("internal_error", Error::HostBusy), ("invalid_message", Error::UploadFailed)] {
+            for accepts_the_start in [false, true] {
+                let answering = async {
+                    if accepts_the_start {
+                        let asked = host.request().await;
+                        host.reply(json!({"type": "file.upload.start.result", "request_id": asked["request_id"], "upload_id": "u"}))
+                            .await;
+                    }
+                    let asked = host.request().await;
+                    host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": code, "message": ""}))
+                        .await;
+                };
+                let (uploaded, ()) = tokio::join!(connection.upload(b"x", None, |_| ()), answering);
+                assert_eq!(uploaded, Err(expected), "{code} {accepts_the_start}");
+            }
+        }
+        nothing_was_sent(&connection, &mut host).await;
     }
 
     #[tokio::test(start_paused = true)]

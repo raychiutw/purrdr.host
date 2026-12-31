@@ -9,8 +9,10 @@ use std::time::SystemTime;
 
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::file_roots;
-use crate::file_scope::{FileScope, ScopeError};
-use crate::protocol::{ErrorCode, ErrorMessage, FilesLimits, FilesRoot, FilesRootsResult, ServerMessage};
+use crate::file_scope::{self, FileScope, ScopeError};
+use crate::folder_upload_policy::{is_impossible_name, is_usable_name};
+use crate::host_files;
+use crate::protocol::{ErrorCode, ErrorMessage, ErrorReason, FilesLimits, FilesRoot, FilesRootsResult, ServerMessage};
 
 /// `files.list` 單頁筆數上限。
 pub const LIST_PAGE_SIZE: u64 = 500;
@@ -53,6 +55,8 @@ pub(crate) fn error_message(request_id: Option<String>, code: ErrorCode, message
         may_have_reached_herdr: None,
         open_worktrees: None,
         code_attempts_exceeded: None,
+        reason: None,
+        file_size: None,
         request_id,
         code,
         message: message.to_owned(),
@@ -64,6 +68,62 @@ pub(crate) fn error_message(request_id: Option<String>, code: ErrorCode, message
 
 pub(crate) fn error(request_id: Option<String>, code: ErrorCode, message: &str) -> ServerMessage {
     ServerMessage::ErrorMessage(error_message(request_id, code, message))
+}
+
+pub(crate) const UNUSABLE_NAME: &str = "this name cannot be used on this host";
+
+/// 絕對路徑最後一段的名稱;不是絕對路徑、含控制字元,或最後一段是 `.`、`..` 時沒有。Windows 的 `C:\x\a:b` 也算,名稱是 `a:b`。
+fn last_name(requested: &str, windows: bool) -> Option<&str> {
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let requested = requested.trim_end_matches(separators);
+    let (folder, name) = requested.split_at(requested.rfind(separators)? + 1);
+    let is_name = !matches!(name, "." | "..") && !name.chars().any(char::is_control);
+    (is_name && host_files::is_absolute_form_on(folder, windows)).then_some(name)
+}
+
+/// 主機的系統一定不收 `requested` 的名稱。結尾的點與空白不算:那可以是已經存在的項目的另一種寫法,包括受保護的。
+pub(crate) fn has_impossible_name(requested: &str) -> bool {
+    has_impossible_name_on(requested, cfg!(windows))
+}
+
+fn has_impossible_name_on(requested: &str, windows: bool) -> bool {
+    last_name(requested, windows).is_some_and(|name| is_impossible_name(name, windows))
+}
+
+/// 要新增的 `requested`,它的名稱主機的系統收不收。
+pub(crate) fn check_new_name(requested: &str) -> Result<(), ErrorCode> {
+    let is_usable = last_name(requested, cfg!(windows)).is_none_or(|name| is_usable_name(name, cfg!(windows)));
+    if is_usable { Ok(()) } else { Err(ErrorCode::InvalidMessage) }
+}
+
+/// 找不到 `requested`,其實是系統不收這個名稱。
+pub(crate) fn blame_name(code: ErrorCode, requested: &str) -> ErrorCode {
+    match code {
+        ErrorCode::FilesNotFound if has_impossible_name(requested) => ErrorCode::InvalidMessage,
+        code => code,
+    }
+}
+
+/// 路徑本身都合格而仍是 `InvalidMessage`,就是名稱不能用。
+pub(crate) fn reason(code: ErrorCode, requested: &[&str]) -> Option<ErrorReason> {
+    let is_path = |path: &&str| file_scope::normalize(path).is_some() || last_name(path, cfg!(windows)).is_some();
+    (code == ErrorCode::InvalidMessage && requested.iter().all(is_path)).then_some(ErrorReason::NameNotAllowed)
+}
+
+/// 對 `requested` 做的事失敗了;名稱不能用時說明原因。
+pub(crate) fn error_about(request_id: String, code: ErrorCode, message: &str, requested: &str) -> ServerMessage {
+    ServerMessage::ErrorMessage(ErrorMessage {
+        reason: reason(code, &[requested]),
+        ..error_message(Some(request_id), code, message)
+    })
+}
+
+/// `size` 是太大的檔案實際幾 bytes。
+pub(crate) fn sized_error(request_id: String, code: ErrorCode, message: &str, size: Option<u64>) -> ErrorMessage {
+    ErrorMessage {
+        file_size: size.and_then(|size| i64::try_from(size).ok()),
+        ..error_message(Some(request_id), code, message)
+    }
 }
 
 /// 範圍檢查失敗對應的錯誤碼(`files.*` 共用)。
@@ -86,12 +146,13 @@ pub fn scope_message(error: ScopeError) -> &'static str {
     }
 }
 
-/// 檔案系統錯誤對應的錯誤碼(`files.*` 共用:唯讀檔案系統與權限不足同碼)。
+/// 檔案系統錯誤對應的錯誤碼(`files.*` 共用:唯讀檔案系統與權限不足同碼;名稱不能用是 `InvalidMessage`)。
 pub fn io_code(error: &io::Error) -> ErrorCode {
     match error.kind() {
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => ErrorCode::FilesPermissionDenied,
         io::ErrorKind::NotFound => ErrorCode::FilesNotFound,
         io::ErrorKind::AlreadyExists => ErrorCode::FilesAlreadyExists,
+        io::ErrorKind::InvalidFilename => ErrorCode::InvalidMessage,
         io::ErrorKind::NotADirectory => ErrorCode::FilesNotDirectory,
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => ErrorCode::FilesDiskFull,
         io::ErrorKind::ResourceBusy | io::ErrorKind::ExecutableFileBusy => ErrorCode::FilesInUse,
@@ -182,6 +243,7 @@ mod tests {
         assert_eq!(io_code(&Error::from(ErrorKind::AlreadyExists)), ErrorCode::FilesAlreadyExists);
         assert_eq!(io_code(&Error::from(ErrorKind::NotADirectory)), ErrorCode::FilesNotDirectory);
         assert_eq!(io_code(&Error::from(ErrorKind::NotFound)), ErrorCode::FilesNotFound);
+        assert_eq!(io_code(&Error::from(ErrorKind::InvalidFilename)), ErrorCode::InvalidMessage);
         for full in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
             assert_eq!(io_code(&Error::from(full)), ErrorCode::FilesDiskFull);
         }
@@ -192,6 +254,28 @@ mod tests {
             assert_eq!(io_code(&Error::from_raw_os_error(held)) == ErrorCode::FilesInUse, cfg!(windows));
         }
         assert_eq!(io_code(&Error::from(ErrorKind::Other)), ErrorCode::InternalError);
+    }
+
+    #[test]
+    fn a_name_windows_cannot_have_is_seen_before_the_path_is_looked_at() {
+        for name in ["CON", "nul.txt", "a?b", "a:b", "a*b", "a|b", "COM1. "] {
+            assert!(has_impossible_name_on(&format!(r"C:\home\{name}"), true), "{name}");
+            assert!(!has_impossible_name_on(&format!("/home/{name}"), false), "{name}");
+        }
+        for path in [
+            r"C:\home\x.",
+            r"C:\home\.ssh.",
+            r"C:\home\a..b",
+            r"C:\home\..",
+            r"C:\",
+            "a?b",
+            r"C:\a?b\ok",
+            r"home\CON",
+        ] {
+            assert!(!has_impossible_name_on(path, true), "{path}");
+        }
+        assert_eq!(last_name(r"C:\home/a:b\", true), Some("a:b"));
+        assert_eq!(last_name("/home/a\nb", false), None);
     }
 
     #[test]

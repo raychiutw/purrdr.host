@@ -1,0 +1,1 @@
+{"type":"git.diff.result","request_id":"r41","files":[{"path":"garden.csv","change":"modified","omitted":"too_large","added_lines":120000,"removed_lines":4},{"path":"photos.bin","change":"untracked","omitted":"too_large","lines_unknown":true,"size":31457280}],"truncated":true}

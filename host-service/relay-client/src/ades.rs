@@ -21,6 +21,18 @@ pub struct Ade {
     pub state: AdeState,
     /// 能用時是正在執行的版本,否則是已安裝的;主機不知道時是空的。
     pub version: Option<String>,
+    /// 要使用者在主機上配對時的指令;不需要配對、主機不知道或主機太舊時是空的,不要自己組。
+    pub pairing_commands: Option<PairingCommands>,
+}
+
+/// 配對一個 ADE 的兩個步驟,原樣顯示給使用者在主機的終端機執行。不含配對連結、密碼或金鑰。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PairingCommands {
+    /// 產生配對連結;那個連結等同密碼。
+    pub create_link: String,
+    /// 把連結交給主機服務;執行後才貼上連結。
+    pub connect: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,5 +198,9 @@ fn of(ade: protocol::Ade) -> Ade {
         name: printable(&ade.name),
         state: AdeState::of(ade.state),
         version: ade.version.map(|version| printable(&version)).filter(|version| !version.is_empty()),
+        pairing_commands: ade.pairing_commands.map(|commands| PairingCommands {
+            create_link: commands.create_link,
+            connect: commands.connect,
+        }),
     }
 }

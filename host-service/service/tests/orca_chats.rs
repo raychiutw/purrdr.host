@@ -711,6 +711,26 @@ async fn an_app_that_reads_agent_messages_gets_the_mail_as_fields() {
 }
 
 #[tokio::test]
+async fn a_chat_first_read_from_another_host_version_is_read_again_from_the_start() {
+    let orca = orca_with_a_chat().await;
+    orca.write_item("session-a", mail_from_a_worker());
+    orca.say("session-a", "assistant", "收到");
+    let service = paired(&orca).await;
+    for cursor in ["2.0.epoch-session-a", "0.31.0-beta.121~2.0.epoch-session-a"] {
+        let mut client = app_reading_agent_messages(&service).await;
+
+        let opened = open(&mut client, 10, Some(&json!(cursor))).await;
+        let earlier = older(&mut client, &json!(cursor), 10).await;
+
+        for page in [opened, earlier] {
+            assert_eq!(page["reset"], true, "{cursor}: {page}");
+            let kinds: Vec<Value> = messages(&page).iter().map(|message| message["parts"][0]["type"].clone()).collect();
+            assert_eq!(kinds, ["agentMessages", "text"], "{cursor}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn one_message_with_several_mails_lists_them_in_order() {
     let item = mail_item(&[("worker_1", "甲 🚀", "第一封", "內文一"), ("worker_2", "乙", "第二封 🎯", "內文二 中文")]);
 

@@ -129,6 +129,7 @@ impl OrcaControl {
         SourcePresence {
             creates,
             cannot_create,
+            pairing_commands: self.installation.pairing_commands(),
             ..SourcePresence::new(state, version, AdeSetup::Manual)
         }
     }

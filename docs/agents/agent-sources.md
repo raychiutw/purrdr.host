@@ -20,6 +20,7 @@
 - 每個 ADE 的狀態、版本、能新增什麼與怎麼安裝只由 `ade.status` 回報(#509、#544),沒有設定的來源不進 `agent_sources`。每個來源(herdr 也是)以 `AgentSource::presence` 回報,`ConnectionSessions::ades` 只補上清單已知的狀態,並在不能用時拿掉能新增的種類。herdr 只有 `not_installed` 與 `not_running` 時是 `by_purrdr`:判斷不出來時 `herdr.setup` 一定失敗。各種情況的完整回應在 `protocol/ade-status-cases.json`,主機與 app 共用。
   - 能新增的種類(`orca/creation.rs`)看 Orca 的能力清單,Bot 與群組另以 `bots.list` 的 `botsEnabled` 看功能有沒有開(讀 1.4.326 原始碼;舊版不帶這個欄位,當成有開)。每次查詢都重問,最多等 5 秒,問不到就是 `unknown`,舊版 Orca 沒有的是 `outdated`。沒接上卻還列著時也是 `unknown`。
   - 還沒設定時,有沒有安裝看 `OrcaInstallation`:只看固定位置的檔案,每次查詢都重新看。Linux 找不到時是 `unknown`,因為 AppImage 放在哪裡都行;macOS 只看兩個「應用程式」資料夾,放在別處會說成沒安裝。
+  - 配對指令(`pairing_commands`,#603)由來源的 `presence` 提供,核心只在 `not_paired` 與 `reconnect_required` 送出;不含連結。Orca 的指令名稱在 Linux 是 `orca-ide`,macOS 與 Windows 是 `orca`(讀 1.4.327 原始碼),其他系統不回報。
   - 版本先用連線上 `status.get` 的 `appVersion`,沒有連線才執行 Orca 的指令加 `--version`(1.4.324 在 macOS 試過,不會開啟 Orca;Windows 與 Linux 只讀過原始碼)。Windows 裝在自訂資料夾時,沒連上就沒有版本。
   - Windows 與 Linux 的位置讀自安裝檔設定,還沒在真的主機確認。
 - 加密只實作 E2EE v2 直連加 `aes-256-gcm`(1.4.319 與 2026-12-22 的 `main` 都有),格式以 `fixtures/orca-1.4.319/handshake.json` 守門。不退回舊的加密格式,Orca 不認得就是「版本不相容」。
@@ -97,7 +98,8 @@
   - 週期種類依長度:不到一天 `five_hour`、6–8 天 `week`、28–31 天 `month`,其他長度不回報;由短到長排序(herdr 的讀法同一條規則)。用量推播不帶週期種類,`month` 跨過門檻照樣通知。
   - Orca 管理的帳號一律不沿用本機讀法(email 相同也一樣)。Codex 終端機在 Orca 有管理帳號時分不出用哪一個,回報沒有。
   - Orca 回報的用量不發用量推播。
-- Agent 訊息與安靜回覆(#567,`orca/agent_mail.rs`;讀 1.4.326 原始碼):
+- 主機不存轉換後的訊息。app 把讀過的訊息與游標留在記憶體,所以 herdr 與 Orca 對話的游標都帶主機版本(`conversation.rs` 的 `versioned_cursor`):別的版本給的游標當成失效,整頁重讀,舊訊息才會換成新的樣子。
+- Agent 訊息與安靜回覆(#567,`orca/agent_mail.rs`;讀 1.4.326 原始碼,1.4.327 的格式相同):
   - 是不是 Agent 寄的只看 journal 的 `from`,不看文字;使用者打的假信封仍是使用者的話。背景回報看 `memorySource`(有 `origin` 的是使用者排定的自動化,照常顯示)。Orca 自己開始的巡視與整理、群組裡別的 Bot 點名,1.4.326 沒有欄位可看,只認 Orca 寫的固定開頭(`BACKGROUND_RUNS`、`groups::asked_by`),只留標題或名稱、不送指示;帶 `typedBy` 的一律是使用者的話。啟動、交辦與追加交代(`agent-start`、`agent-handoff`)是 `sent`。
   - 主旨與內文依 `orchestration.messages[].content` 的範圍取,以 UTF-16 計。範圍缺漏或對不上就拿掉信封、任務代碼與指示行(`ORCA_INSTRUCTIONS`),新版 Orca 多了指示要補進去。
   - 信太長時 Orca 只送「有幾封信、用什麼指令看」,沒有信封也沒有範圍:只送寄件者名稱,內文是空的。
@@ -122,6 +124,7 @@
   - `bots.create` 與 `bots.groups.create` 的 `clientWriteId` 只供 `clientWrite.answer` 查結果,重送會再做一次;不重做靠主機自己的 `accepted_requests`。
   - `runtime_error` 分不出有沒有做,一律當成不明。
   - `worktree.list` 不帶 `limit` 只回 200 個。`agentSession.modelCatalog` 帶 `waitForListing` 時最多等約一分半。
+  - `agent_source.create_options` 的 Bot 所在專案(#595):`bots.list` 只有 `projectId`,名稱以 `project.list` 的 `displayName` 對應(讀 1.4.327 原始碼)。沒有綁專案、對不到、對到不只一個或這次問不到都省略,Bot 照樣列出;沒有任何 Bot 綁專案時不問。
   - `agent_source.projects` 的專案是 Orca 的 repo;`bots.create` 的 `projectId` 是 Orca 的 project,用 `project.list` 對應。只列這台主機上的,SSH 與別台主機的不列。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 

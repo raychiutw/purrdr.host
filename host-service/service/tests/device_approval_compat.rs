@@ -171,6 +171,8 @@ fn new_error_codes_become_codes_a_pre_0_56_app_knows() {
         may_have_reached_herdr: None,
         open_worktrees: None,
         code_attempts_exceeded: None,
+        reason: None,
+        file_size: None,
         request_id: Some("r1".to_owned()),
         code: ErrorCode::DeviceApprovalClosed,
         message: "x".to_owned(),

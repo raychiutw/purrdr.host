@@ -56,14 +56,23 @@ fn creation() -> Creation {
                 }]),
                 permission_modes: ["normal", "plan", "later"].map(str::to_owned).to_vec(),
             }),
-            bots: Some(vec![AgentSourceBot {
-                id: "b".to_owned(),
-                name: "小幫手".to_owned(),
-                agent: None,
-            }]),
+            bots: Some(vec![
+                bot("b", "小幫手", Some("led\u{7}ger")),
+                bot("c", "另一個", None),
+                bot("d", "空白", Some("")),
+            ]),
         },
         add: AddEnd::Added { project: "added".to_owned() },
         create: created(None),
+    }
+}
+
+fn bot(id: &str, name: &str, project: Option<&str>) -> AgentSourceBot {
+    AgentSourceBot {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        agent: None,
+        project: project.map(str::to_owned),
     }
 }
 
@@ -164,7 +173,8 @@ async fn what_can_be_chosen_is_what_the_host_says(way: Way) {
     assert_eq!(choices.permission_modes, [PermissionMode::Manual, PermissionMode::Plan], "不認得的不給選");
 
     let bots = within(connection.source_bots(source)).await.unwrap();
-    assert_eq!((bots[0].id.as_str(), bots[0].name.as_str(), bots.len()), ("b", "小幫手", 1));
+    let listed: Vec<_> = bots.iter().map(|bot| (bot.id.as_str(), bot.name.as_str(), bot.project.as_deref())).collect();
+    assert_eq!(listed, [("b", "小幫手", Some("ledger")), ("c", "另一個", None), ("d", "空白", None)]);
     let asked = |kind, agent: Option<&str>, workspace: Option<&str>| (kind, agent.map(str::to_owned), workspace.map(str::to_owned));
     assert_eq!(
         fixture.tool.asked_options(),

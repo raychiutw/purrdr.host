@@ -16,7 +16,7 @@ use super::native_messages::{is_left_out, is_withheld, message};
 use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
-use crate::conversation;
+use crate::conversation::{self, position_from_this_version, versioned_cursor};
 use crate::protocol::{ConversationPage, ConversationProgress, TranscriptStreamEnd};
 use crate::random_key::random_key;
 use crate::text_format::hex;
@@ -104,7 +104,7 @@ impl Position {
     }
 
     fn parse(cursor: &str) -> Option<Position> {
-        let mut fields = cursor.split('.');
+        let mut fields = position_from_this_version(cursor)?.split('.');
         let position = Position {
             offset: fields.next()?.parse().ok()?,
             epoch: fields.next()?.to_owned(),
@@ -115,7 +115,7 @@ impl Position {
 
     fn cursor(&self) -> String {
         let row = self.row.iter().map(|row| format!(".{row}")).collect::<String>();
-        format!("{}.{}{row}", self.offset, self.epoch)
+        versioned_cursor(&format!("{}.{}{row}", self.offset, self.epoch))
     }
 }
 

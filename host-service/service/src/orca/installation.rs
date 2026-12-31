@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::protocol::AdeState;
+use crate::protocol::{AdePairingCommands, AdeState};
 use crate::version_command::{self, Outcome};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -14,6 +14,8 @@ pub struct OrcaInstallation {
     shortcuts: Vec<PathBuf>,
     /// 都找不到時能不能說沒有安裝。
     is_exhaustive: bool,
+    /// 使用者在這個系統上打的指令名稱;不認得的系統是空的。
+    name: Option<&'static str>,
 }
 
 impl OrcaInstallation {
@@ -44,7 +46,19 @@ impl OrcaInstallation {
             commands: commands.into_iter().flatten().collect(),
             shortcuts: shortcuts.into_iter().flatten().collect(),
             is_exhaustive: matches!(os, "macos" | "windows"),
+            name: match os {
+                "macos" | "windows" => Some("orca"),
+                "linux" => Some("orca-ide"),
+                _ => None,
+            },
         }
+    }
+
+    pub fn pairing_commands(&self) -> Option<AdePairingCommands> {
+        self.name.map(|name| AdePairingCommands {
+            create_link: format!("{name} pair --mobile --address 127.0.0.1"),
+            connect: "purrdr orca connect".to_owned(),
+        })
     }
 
     /// 每次都重新看,裝好或移除之後不必重啟主機服務。

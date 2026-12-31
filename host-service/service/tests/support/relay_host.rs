@@ -160,30 +160,39 @@ impl RelayHost {
     }
 
     async fn connect_with(&self, way: Way, prepared: impl FnOnce(Client) -> Client) -> Connection {
+        let credentials = self.join(way).await;
+        within(prepared(self.client(way)).connect(&credentials)).await.unwrap()
+    }
+
+    /// 加入,還不連上。
+    pub async fn join(&self, way: Way) -> Credentials {
         match way {
-            Way::Relay => {
-                let credentials = self.pair(&[]).await;
-                let client = prepared(Client::with_connector(Arc::new(self.relay.clone())));
-                within(client.connect(&credentials)).await.unwrap()
-            }
-            Way::Https => {
-                let credentials = self.pair_over_https(&[]).await;
-                within(prepared(self.client_over_https()).connect(&credentials)).await.unwrap()
-            }
-            Way::ThisComputer => {
-                let client = prepared(self.client_on_this_computer());
-                let credentials = within(client.join_this_computer("Laptop")).await.unwrap();
-                within(client.connect(&credentials)).await.unwrap()
-            }
+            Way::Relay => self.pair(&[]).await,
+            Way::Https => self.pair_over_https(&[]).await,
+            Way::ThisComputer => within(self.client(way).join_this_computer("Laptop")).await.unwrap(),
             #[cfg(unix)]
             Way::Ssh => {
-                let client = prepared(self.client_over_ssh());
                 let destination = SshDestination::parse("me@studio").unwrap();
-                match within(client.join_ssh(&destination, "Laptop")).await.unwrap() {
-                    SshJoin::Joined(credentials) => within(client.connect(&credentials)).await.unwrap(),
+                match within(self.client(way).join_ssh(&destination, "Laptop")).await.unwrap() {
+                    SshJoin::Joined(credentials) => credentials,
                     other => panic!("沒有加入:{other:?}"),
                 }
             }
+        }
+    }
+
+    /// 重新開啟的 app:同一份憑證,新的連線。
+    pub async fn reopen(&self, way: Way, credentials: &Credentials) -> Connection {
+        within(self.client(way).connect(credentials)).await.unwrap()
+    }
+
+    fn client(&self, way: Way) -> Client {
+        match way {
+            Way::Relay => self.client_over_relay(),
+            Way::Https => self.client_over_https(),
+            Way::ThisComputer => self.client_on_this_computer(),
+            #[cfg(unix)]
+            Way::Ssh => self.client_over_ssh(),
         }
     }
 

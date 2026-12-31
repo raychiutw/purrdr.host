@@ -6,13 +6,13 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt, unfold};
 use purrdr_host_service::agent_source::{
     ActFailure, ActResult, ActTarget, Action, AddEnd, AgentControlling, AgentCreating, AgentSource, AgentUsage, Answer, ConversationChange, CreateEnd,
-    CreateOptions, NewInSource, Outcome, ReadAt, ReadRequest, Reading, RequestEnd, SessionUsage, SourceChange, SourceFailure, SourceSession, SwitchEnd,
-    Unavailable,
+    CreateOptions, NewInSource, Outcome, ReadAt, ReadRequest, Reading, RequestEnd, SessionUsage, SourceChange, SourceFailure, SourcePresence, SourceSession,
+    SwitchEnd, Unavailable,
 };
 use purrdr_host_service::agent_terminal::AgentTerminals;
 use purrdr_host_service::protocol::{
-    AdeCreatableKind, AgentCapability, AgentControlsState, AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, ConversationProgress,
-    ConversationSuggestion, TranscriptContext, TranscriptStreamEnd,
+    AdeCreatableKind, AdePairingCommands, AdeSetup, AdeState, AgentCapability, AgentControlsState, AgentSourceProject, AgentStatus, AgentSwitchControl,
+    ConversationPage, ConversationProgress, ConversationSuggestion, TranscriptContext, TranscriptStreamEnd,
 };
 use purrdr_host_service::transcript::TranscriptFailure;
 use serde_json::{Value, json};
@@ -62,6 +62,7 @@ struct Follower {
 
 #[derive(Debug)]
 struct State {
+    pairing_commands: Option<AdePairingCommands>,
     presence: Presence,
     sessions: Vec<SourceSession>,
     messages: HashMap<String, Vec<Said>>,
@@ -226,6 +227,7 @@ impl MemorySource {
             name,
             terminal: MemoryTerminal::default(),
             state: Arc::new(Mutex::new(State {
+                pairing_commands: None,
                 presence: Presence::Available,
                 sessions,
                 messages: HashMap::new(),
@@ -261,6 +263,13 @@ impl MemorySource {
 
     pub fn not_configured(&self) {
         self.state().move_to(Presence::NotConfigured);
+    }
+
+    pub fn is_paired_with(&self, create_link: &str, connect: &str) {
+        self.state().pairing_commands = Some(AdePairingCommands {
+            create_link: create_link.to_owned(),
+            connect: connect.to_owned(),
+        });
     }
 
     pub fn unavailable(&self, why: Unavailable) {
@@ -520,6 +529,14 @@ impl AgentUsage for MemorySource {
 }
 
 impl AgentSource for MemorySource {
+    fn presence(&self) -> BoxFuture<'static, SourcePresence> {
+        let presence = SourcePresence {
+            pairing_commands: self.state().pairing_commands.clone(),
+            ..SourcePresence::new(AdeState::Unknown, None, AdeSetup::Manual)
+        };
+        Box::pin(std::future::ready(presence))
+    }
+
     fn usage(&self) -> Option<&dyn AgentUsage> {
         Some(self)
     }

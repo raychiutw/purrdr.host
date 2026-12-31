@@ -327,7 +327,7 @@ fn each<T>(paths: &[String], results: Vec<FilesItemResult>, unclear: Error, foun
     let outcome = |path: &String| {
         let result = match results.next().filter(|item| item.path == *path) {
             Some(item) if item.ok => found(item).ok_or(unclear),
-            Some(item) => Err(item.error_code.and_then(reason).unwrap_or(unclear)),
+            Some(item) => Err(Error::told(item.error_reason).or_else(|| item.error_code.and_then(reason)).unwrap_or(unclear)),
             None => Err(unclear),
         };
         ItemOutcome { path: path.clone(), result }

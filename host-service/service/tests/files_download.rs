@@ -164,6 +164,7 @@ async fn a_file_over_the_host_limit_is_too_large() {
     let reply = client.request(download(&file, 0, 1024, None)).await;
 
     assert_error(&reply, "files_too_large");
+    assert_eq!(reply["file_size"], limit + 1);
 }
 
 #[tokio::test]

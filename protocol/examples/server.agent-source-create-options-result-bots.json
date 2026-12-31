@@ -5,7 +5,12 @@
     {
       "id": "bot-1",
       "name": "小幫手",
-      "agent": "claude"
+      "agent": "claude",
+      "project": "seed-list"
+    },
+    {
+      "id": "bot-2",
+      "name": "另一個"
     }
   ]
 }

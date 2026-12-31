@@ -10,6 +10,7 @@ use gix::ObjectId;
 use gix::bstr::{BString, ByteSlice};
 use gix_imara_diff::{Algorithm, BasicLineDiffPrinter, Diff, InternedInput, Token, UnifiedDiffConfig, UnifiedDiffPrinter};
 
+use crate::file_replacement::Stages;
 use crate::host_files;
 use crate::protocol::{GitChangeKind, GitDiffOmitted, GitFileChange, GitFileDiff, MAXIMUM_FILE_SIZE};
 
@@ -59,11 +60,13 @@ struct Repository {
     scope: String,
     /// 找還沒加進 index 的檔案時最多看幾個項目。
     walk_limit: usize,
+    /// 上傳或取代到一半的,不算變更。
+    stages: Stages,
 }
 
 /// 變更清單。
-pub(crate) fn status(cwd: &Path) -> Result<Changes, GitFailure> {
-    let repository = open(cwd)?;
+pub(crate) fn status(cwd: &Path, state_directory: &Path) -> Result<Changes, GitFailure> {
+    let repository = open(cwd, state_directory)?;
     let branch = repository.repo.head_name().ok().flatten().map(|name| name.shorten().to_string());
     let (changes, is_incomplete) = changes(&repository)?;
     let files = changes
@@ -78,8 +81,8 @@ pub(crate) fn status(cwd: &Path) -> Result<Changes, GitFailure> {
 }
 
 /// 每個變更檔案的 unified diff;`only` 只回這個路徑。
-pub(crate) fn diff(cwd: &Path, only: Option<&str>) -> Result<Diffs, GitFailure> {
-    let repository = open(cwd)?;
+pub(crate) fn diff(cwd: &Path, only: Option<&str>, state_directory: &Path) -> Result<Diffs, GitFailure> {
+    let repository = open(cwd, state_directory)?;
     let (changes, is_incomplete) = changes(&repository)?;
     let mut budget = MAXIMUM_FILE_SIZE;
     let mut truncated = false;
@@ -91,17 +94,28 @@ pub(crate) fn diff(cwd: &Path, only: Option<&str>) -> Result<Diffs, GitFailure> 
             diff: None,
             omitted: None,
             renamed_from: change.renamed_from.clone(),
+            added_lines: None,
+            removed_lines: None,
+            lines_unknown: None,
+            size: None,
         };
         match file_diff(&repository, &change)? {
-            Ok(text) if text.len() as u64 <= budget => {
-                budget -= text.len() as u64;
-                file.diff = Some(text);
+            FileContent::Text { diff, .. } if diff.len() as u64 <= budget => {
+                budget -= diff.len() as u64;
+                file.diff = Some(diff);
             }
-            Ok(_) => {
+            FileContent::Text { added, removed, .. } => {
                 truncated = true;
                 file.omitted = Some(GitDiffOmitted::TooLarge);
+                file.added_lines = Some(added.into());
+                file.removed_lines = Some(removed.into());
             }
-            Err(omitted) => file.omitted = Some(omitted),
+            FileContent::TooLarge { size } => {
+                file.omitted = Some(GitDiffOmitted::TooLarge);
+                file.lines_unknown = Some(true);
+                file.size = i64::try_from(size).ok();
+            }
+            FileContent::Omitted(omitted) => file.omitted = Some(omitted),
         }
         files.push(file);
     }
@@ -112,7 +126,7 @@ pub(crate) fn diff(cwd: &Path, only: Option<&str>) -> Result<Diffs, GitFailure> 
     })
 }
 
-fn open(cwd: &Path) -> Result<Repository, GitFailure> {
+fn open(cwd: &Path, state_directory: &Path) -> Result<Repository, GitFailure> {
     let repo = gix::discover(cwd).map_err(|_| GitFailure::NotRepository)?;
     let workdir = repo.workdir().ok_or(GitFailure::NotRepository)?.to_owned();
     let scope = match (std::fs::canonicalize(cwd), std::fs::canonicalize(&workdir)) {
@@ -130,6 +144,7 @@ fn open(cwd: &Path) -> Result<Repository, GitFailure> {
         workdir,
         scope,
         walk_limit: MAXIMUM_WALKED_ENTRIES,
+        stages: Stages::recorded_in(state_directory),
     })
 }
 
@@ -302,6 +317,9 @@ fn untracked(repository: &Repository, index: &gix::worktree::Index, tracked: &BT
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
+            if repository.stages.holds(&entry.path()) {
+                continue;
+            }
             let path = relative.join(&name);
             let mode = if file_type.is_dir() {
                 gix::index::entry::Mode::DIR
@@ -329,36 +347,58 @@ fn untracked(repository: &Repository, index: &gix::worktree::Index, tracked: &BT
     Ok((found, false))
 }
 
-/// 一個變更的 diff 文字，或不給 diff 的原因。
-fn file_diff(repository: &Repository, change: &Change) -> Result<Result<String, GitDiffOmitted>, GitFailure> {
+/// 一個變更的 diff。
+enum FileContent {
+    /// 文字,與增加、刪除的行數。
+    Text {
+        diff: String,
+        added: u32,
+        removed: u32,
+    },
+    /// 檔案本身太大,沒有比對。
+    TooLarge {
+        size: u64,
+    },
+    Omitted(GitDiffOmitted),
+}
+
+fn file_diff(repository: &Repository, change: &Change) -> Result<FileContent, GitFailure> {
     let full = repository.workdir.join(&change.path);
     if host_files::is_excluded(&full) {
-        return Ok(Err(GitDiffOmitted::Excluded));
+        return Ok(FileContent::Omitted(GitDiffOmitted::Excluded));
+    }
+    let current = std::fs::symlink_metadata(&full).ok().filter(|metadata| !metadata.is_dir());
+    if let Some(size) = current.as_ref().map(std::fs::Metadata::len).filter(|size| *size > MAXIMUM_FILE_SIZE) {
+        return Ok(FileContent::TooLarge { size });
     }
     let before = match change.head {
         Some(id) => {
             let object = repository.repo.find_object(id).map_err(read_failure)?;
             if object.data.len() as u64 > MAXIMUM_FILE_SIZE {
-                return Ok(Err(GitDiffOmitted::TooLarge));
+                return Ok(FileContent::TooLarge {
+                    size: object.data.len() as u64,
+                });
             }
             object.data.clone()
         }
         None => Vec::new(),
     };
-    let after = match std::fs::symlink_metadata(&full) {
-        Ok(metadata) if metadata.is_dir() => Vec::new(),
-        Ok(metadata) if metadata.len() > MAXIMUM_FILE_SIZE => return Ok(Err(GitDiffOmitted::TooLarge)),
-        Ok(metadata) => worktree_bytes(&full, &metadata).map_err(read_failure)?,
-        Err(_) => Vec::new(),
+    let after = match current {
+        Some(metadata) => worktree_bytes(&full, &metadata).map_err(read_failure)?,
+        None => Vec::new(),
     };
     let (Some(before), Some(after)) = (text(&before), text(&after)) else {
-        return Ok(Err(GitDiffOmitted::Binary));
+        return Ok(FileContent::Omitted(GitDiffOmitted::Binary));
     };
     let input = InternedInput::new(before, after);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
     let printer = GitHunkPrinter(BasicLineDiffPrinter(&input.interner));
-    Ok(Ok(diff.unified_diff(&printer, UnifiedDiffConfig::default(), &input).to_string()))
+    Ok(FileContent::Text {
+        diff: diff.unified_diff(&printer, UnifiedDiffConfig::default(), &input).to_string(),
+        added: diff.count_additions(),
+        removed: diff.count_removals(),
+    })
 }
 
 /// 可以當文字 diff 的內容：UTF-8 且沒有 NUL。
@@ -403,7 +443,7 @@ mod tests {
         for name in ["a.txt", "b.txt", "c.txt"] {
             std::fs::write(folder.path().join(name), name).unwrap();
         }
-        let mut repository = open(folder.path()).unwrap();
+        let mut repository = open(folder.path(), folder.path()).unwrap();
 
         // .git 也算一個項目。
         repository.walk_limit = 4;

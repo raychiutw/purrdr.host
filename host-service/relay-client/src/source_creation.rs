@@ -9,7 +9,7 @@ use purrdr_protocol::{
 };
 
 use crate::capability::Capability;
-use crate::chats::{ChatId, agent_name, printable};
+use crate::chats::{ChatId, agent_name, printable, shown};
 use crate::error::Error;
 use crate::host::Host;
 use crate::launch_options::PermissionMode;
@@ -150,6 +150,8 @@ pub struct SourceBot {
     pub name: String,
     /// 主機不知道時是空的。
     pub agent: Option<AgentKind>,
+    /// 所在專案的名稱;沒有綁專案、主機說不準或主機太舊時是空的。
+    pub project: Option<String>,
 }
 
 /// 新的對話開在專案的哪裡。
@@ -424,6 +426,7 @@ pub(crate) async fn bots(host: &Host, source: &SourceId) -> Result<Vec<SourceBot
         id: BotId(bot.id),
         name: printable(&bot.name),
         agent: bot.agent.map(AgentKind::from),
+        project: shown(bot.project),
     });
     Ok(bots.collect())
 }

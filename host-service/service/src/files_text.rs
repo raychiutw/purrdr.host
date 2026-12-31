@@ -7,11 +7,29 @@ use std::path::Path;
 
 use crate::atomic_file;
 use crate::file_scope::{FileScope, ScopeError, ScopedPath};
-use crate::files_api::{self, TEXT_MAXIMUM_BYTES, code_name, error, scope_code, scope_message};
+use crate::files_api::{self, TEXT_MAXIMUM_BYTES, code_name, scope_code, scope_message};
 use crate::host_files;
-use crate::protocol::{ErrorCode, FilesTextRead, FilesTextReadResult, FilesTextWrite, FilesTextWriteResult, FilesTextWriteStatus};
+use crate::protocol::{ErrorCode, ErrorMessage, FilesTextRead, FilesTextReadResult, FilesTextWrite, FilesTextWriteResult, FilesTextWriteStatus, ServerMessage};
 
-type Failure = (ErrorCode, &'static str);
+/// 失敗:對外的錯誤碼與訊息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    code: ErrorCode,
+    message: &'static str,
+    /// 太大的檔案或文字實際幾 bytes。
+    size: Option<u64>,
+}
+
+fn failure(code: ErrorCode, message: &'static str) -> Failure {
+    Failure { code, message, size: None }
+}
+
+fn too_large(size: u64, message: &'static str) -> Failure {
+    Failure {
+        size: Some(size),
+        ..failure(ErrorCode::FilesTooLarge, message)
+    }
+}
 
 /// 寫入的結果,連同稽核要記的 `result` 字串與大小(不含內容)。
 pub struct WriteOutcome {
@@ -21,13 +39,13 @@ pub struct WriteOutcome {
 }
 
 fn scope_failure(error: ScopeError) -> Failure {
-    (scope_code(error), scope_message(error))
+    failure(scope_code(error), scope_message(error))
 }
 
 fn io_failure(error: &std::io::Error) -> Failure {
     match error.kind() {
-        std::io::ErrorKind::NotFound => (ErrorCode::FilesNotFound, "no such file"),
-        _ => (ErrorCode::FilesPermissionDenied, "the file could not be accessed"),
+        std::io::ErrorKind::NotFound => failure(ErrorCode::FilesNotFound, "no such file"),
+        _ => failure(ErrorCode::FilesPermissionDenied, "the file could not be accessed"),
     }
 }
 
@@ -36,22 +54,24 @@ fn read_regular_file(scope: &FileScope, scoped: &ScopedPath) -> Result<Vec<u8>, 
     // 先看類型再開檔:Windows 對資料夾 File::open 回 Access denied,不能靠開檔的錯誤分辨。
     let before = std::fs::metadata(&scoped.resolved).map_err(|error| io_failure(&error))?;
     if !before.is_file() {
-        return Err((ErrorCode::FilesNotFile, "path is not a regular file"));
+        return Err(failure(ErrorCode::FilesNotFile, "path is not a regular file"));
     }
     let file = scope.open_file(scoped).map_err(scope_failure)?;
     let metadata = file.metadata().map_err(|error| io_failure(&error))?;
     if !metadata.is_file() {
-        return Err((ErrorCode::FilesNotFile, "path is not a regular file"));
+        return Err(failure(ErrorCode::FilesNotFile, "path is not a regular file"));
     }
     if metadata.len() > TEXT_MAXIMUM_BYTES {
-        return Err((ErrorCode::FilesTooLarge, "file is larger than the text limit"));
+        return Err(too_large(metadata.len(), "file is larger than the text limit"));
     }
     let mut contents = Vec::new();
-    file.take(TEXT_MAXIMUM_BYTES + 1)
+    (&file)
+        .take(TEXT_MAXIMUM_BYTES + 1)
         .read_to_end(&mut contents)
         .map_err(|error| io_failure(&error))?;
     if contents.len() as u64 > TEXT_MAXIMUM_BYTES {
-        return Err((ErrorCode::FilesTooLarge, "file is larger than the text limit"));
+        let size = file.metadata().map_or(metadata.len(), |metadata| metadata.len()).max(contents.len() as u64);
+        return Err(too_large(size, "file is larger than the text limit"));
     }
     Ok(contents)
 }
@@ -62,7 +82,7 @@ pub fn read(request: FilesTextRead, state_directory: &Path, home: Option<&Path>)
     let contents = read_regular_file(&scope, &scoped)?;
     let version = host_files::version_of(&contents);
     let size = contents.len() as i64;
-    let text = String::from_utf8(contents).map_err(|_| (ErrorCode::FilesNotUtf8, "file is not valid UTF-8"))?;
+    let text = String::from_utf8(contents).map_err(|_| failure(ErrorCode::FilesNotUtf8, "file is not valid UTF-8"))?;
     Ok(FilesTextReadResult {
         request_id: request.request_id,
         path: request.path,
@@ -84,7 +104,7 @@ pub fn write(request: &FilesTextWrite, state_directory: &Path, home: Option<&Pat
             result: Ok(result),
         },
         Err(failure) => WriteOutcome {
-            audit_result: code_name(failure.0),
+            audit_result: code_name(failure.code),
             audit_size,
             result: Err(failure),
         },
@@ -93,18 +113,25 @@ pub fn write(request: &FilesTextWrite, state_directory: &Path, home: Option<&Pat
 
 fn write_inner(request: &FilesTextWrite, state_directory: &Path, home: Option<&Path>) -> Result<FilesTextWriteResult, Failure> {
     if request.text.len() as u64 > TEXT_MAXIMUM_BYTES {
-        return Err((ErrorCode::FilesTooLarge, "text is larger than the text limit"));
+        return Err(too_large(request.text.len() as u64, "text is larger than the text limit"));
+    }
+    if request.expected_version.is_none() && files_api::has_impossible_name(&request.path) {
+        return Err(failure(ErrorCode::InvalidMessage, files_api::UNUSABLE_NAME));
     }
     let scope = FileScope::load(state_directory, home);
     let scoped = scope.resolve(&request.path).map_err(scope_failure)?;
     match (&request.expected_version, scoped.exists) {
-        (None, true) => return Err((ErrorCode::FilesAlreadyExists, "a file or folder already exists at this path")),
-        (Some(_), false) => return Err((ErrorCode::FilesNotFound, "no such file")),
+        (None, true) => return Err(failure(ErrorCode::FilesAlreadyExists, "a file or folder already exists at this path")),
+        (Some(_), false) => return Err(failure(ErrorCode::FilesNotFound, "no such file")),
         (None, false) => {
             // 新增檔案:上層資料夾必須已存在,絕不替使用者建立。
             let parent_exists = scoped.resolved.parent().is_some_and(Path::is_dir);
             if !parent_exists {
-                return Err((ErrorCode::FilesNotFound, "the parent folder does not exist"));
+                return Err(failure(ErrorCode::FilesNotFound, "the parent folder does not exist"));
+            }
+            let is_refused = std::fs::symlink_metadata(&scoped.resolved).is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidFilename);
+            if is_refused || files_api::check_new_name(&request.path).is_err() {
+                return Err(failure(ErrorCode::InvalidMessage, files_api::UNUSABLE_NAME));
             }
         }
         (Some(expected), true) => {
@@ -132,12 +159,12 @@ fn write_inner(request: &FilesTextWrite, state_directory: &Path, home: Option<&P
 }
 
 /// 連線層入口:`files.text.read`。
-pub(crate) async fn handle_read(request: FilesTextRead, state_directory: &Path, home: Option<&Path>) -> crate::protocol::ServerMessage {
+pub(crate) async fn handle_read(request: FilesTextRead, state_directory: &Path, home: Option<&Path>) -> ServerMessage {
     let request_id = request.request_id.clone();
     let (state_directory, home) = (state_directory.to_owned(), home.map(Path::to_owned));
     match crate::http::blocking(move || read(request, &state_directory, home.as_deref())).await {
-        Ok(result) => crate::protocol::ServerMessage::FilesTextReadResult(result),
-        Err((code, message)) => error(Some(request_id), code, message),
+        Ok(result) => ServerMessage::FilesTextReadResult(result),
+        Err(failure) => ServerMessage::ErrorMessage(files_api::sized_error(request_id, failure.code, failure.message, failure.size)),
     }
 }
 
@@ -149,14 +176,18 @@ pub(crate) async fn handle_write(
     home: Option<&Path>,
     audit: &crate::audit_log::AuditLog,
     device_id: &str,
-) -> crate::protocol::ServerMessage {
+) -> ServerMessage {
     let (state_directory, home) = (state_directory.to_owned(), home.map(Path::to_owned));
     let path = request.path.clone();
     let request_id = request.request_id.clone();
     let outcome = crate::http::blocking(move || write(&request, &state_directory, home.as_deref())).await;
+    let reason = outcome.result.as_ref().err().and_then(|failure| files_api::reason(failure.code, &[&path]));
     files_api::record_action(audit, device_id, "text_write", path, None, outcome.audit_result, Some(outcome.audit_size));
     match outcome.result {
-        Ok(result) => crate::protocol::ServerMessage::FilesTextWriteResult(result),
-        Err((code, message)) => error(Some(request_id), code, message),
+        Ok(result) => ServerMessage::FilesTextWriteResult(result),
+        Err(failure) => ServerMessage::ErrorMessage(ErrorMessage {
+            reason,
+            ..files_api::sized_error(request_id, failure.code, failure.message, failure.size)
+        }),
     }
 }

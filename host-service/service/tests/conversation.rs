@@ -498,7 +498,7 @@ async fn a_tampered_branch_anchor_in_the_older_cursor_is_ignored() {
     let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
     let opened = client.request(open_request("r2", "c1", &path, 2)).await;
     let cursor = opened["page"]["older_cursor"].as_str().expect("還有更早的訊息").to_owned();
-    let base = cursor.split('~').next().unwrap().to_owned();
+    let base = cursor.rsplit_once('~').expect("帶著分支接點").0.to_owned();
 
     for tampered in [
         format!("{base}~has spaces"),
@@ -655,6 +655,40 @@ async fn older_pages_back_until_the_top_without_gaps_or_overlap() {
 
     let expected: Vec<String> = (0..10).flat_map(|index| [format!("u{index}"), format!("a{index}")]).collect();
     assert_eq!(all_ids, expected);
+}
+
+#[tokio::test]
+async fn paging_older_from_another_host_version_starts_over_without_gaps_or_overlap() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 1)).await;
+    let cursor = opened["page"]["older_cursor"].as_str().unwrap();
+    let (position, branch) = cursor.rsplit_once('~').expect("帶著分支接點");
+    let unversioned = format!("{}~{branch}", position.rsplit('~').next().unwrap());
+
+    for earlier in [unversioned.clone(), format!("0.31.0-beta.121~{unversioned}")] {
+        let mut page = older_page(&mut client, &path, &earlier).await;
+        assert_eq!(page["reset"], true, "{page}");
+        assert!(page["cursor"].is_string(), "{page}");
+        let mut seen = ids_of(&page);
+        while let Some(cursor) = page["older_cursor"].as_str() {
+            page = older_page(&mut client, &path, cursor).await;
+            assert_eq!(page["reset"], false, "{page}");
+            seen.splice(0..0, ids_of(&page));
+            assert!(seen.len() < 10, "翻不完:{seen:?}");
+        }
+
+        assert_eq!(seen, ["u1", "a1", "u2b", "a3"], "{earlier}");
+    }
+}
+
+async fn older_page(client: &mut TestClient, path: &str, cursor: &str) -> Value {
+    let reply = client
+        .request(json!({"type": "conversation.older", "request_id": "older", "path": path, "cursor": cursor, "limit": 1}))
+        .await;
+    assert_eq!(reply["type"], "conversation.older.result", "{reply}");
+    reply["page"].clone()
 }
 
 #[tokio::test]

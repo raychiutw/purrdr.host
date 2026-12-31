@@ -462,6 +462,36 @@ async fn worktree_create_outside_a_git_repo_keeps_herdr_error_code() {
 
     assert_eq!(reply["code"], "herdr_error");
     assert_eq!(reply["herdr_code"], "not_git_worktree");
+    assert_eq!(reply.get("reason"), None);
+}
+
+#[tokio::test]
+async fn worktree_create_without_git_on_the_host_has_its_own_reason() {
+    for (message, reason) in [
+        ("program not found", Some("git_not_installed")),
+        (
+            "xcode-select: note: No developer tools were found, requesting install.",
+            Some("git_not_installed"),
+        ),
+        ("fatal: 'garden' is already checked out at '/home/demo/garden'", None),
+    ] {
+        let refusal = json!({"id": "", "error": {"code": "worktree_create_failed", "message": message}});
+        let herdr = herdr_with(vec![("worktree.create", refusal)]).await;
+        let service = start_service(herdr.socket.clone()).await;
+        let mut client = TestClient::connect(&service).await;
+        client.request(hello("r1")).await;
+
+        let reply = client
+            .request(json!({"type": "worktree.create", "request_id": "r2", "workspace_id": "w1", "branch": "feature/sketch"}))
+            .await;
+
+        assert_eq!(
+            (&reply["code"], &reply["herdr_code"]),
+            (&json!("herdr_error"), &json!("worktree_create_failed")),
+            "舊的 app 照舊"
+        );
+        assert_eq!((reply["reason"].as_str(), reply["message"].as_str()), (reason, Some(message)));
+    }
 }
 
 #[tokio::test]

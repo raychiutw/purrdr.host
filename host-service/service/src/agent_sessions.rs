@@ -179,6 +179,7 @@ async fn ade(source: &dyn AgentSource, listed: Option<AgentSourceState>) -> Ade 
     let presence = source.presence().await;
     let state = listed.map_or(presence.state, ade_state);
     let is_available = state == AdeState::Available;
+    let needs_pairing = matches!(state, AdeState::NotPaired | AdeState::ReconnectRequired);
     Ade {
         id: source.id().to_owned(),
         name: source.name().to_owned(),
@@ -187,6 +188,7 @@ async fn ade(source: &dyn AgentSource, listed: Option<AgentSourceState>) -> Ade 
         creates: is_available.then_some(presence.creates),
         cannot_create: Some(presence.cannot_create).filter(|kinds| is_available && !kinds.is_empty()),
         setup: Some(if is_available { AdeSetup::NotNeeded } else { presence.setup }),
+        pairing_commands: presence.pairing_commands.filter(|_| needs_pairing),
     }
 }
 

@@ -103,7 +103,6 @@ pub fn handle(transfer: Transfer, scope: &FileScope, audit: &AuditLog, device_id
     let results = outcomes
         .into_iter()
         .map(|outcome| FilesItemResult {
-            path: outcome.path,
             ok: outcome.error.is_none(),
             destination_path: outcome
                 .error
@@ -111,9 +110,11 @@ pub fn handle(transfer: Transfer, scope: &FileScope, audit: &AuditLog, device_id
                 .then(|| outcome.destination.map(|path| path.to_string_lossy().into_owned()))
                 .flatten(),
             error_code: outcome.error,
+            error_reason: outcome.error.and_then(|code| files_api::reason(code, &[&outcome.path, &destination_directory])),
             files: None,
             directories: None,
             conflict: outcome.conflict,
+            path: outcome.path,
         })
         .collect();
     match mode {
@@ -163,7 +164,9 @@ pub fn transfer_on(
 }
 
 fn resolve_destination(scope: &FileScope, requested: &str) -> Result<PathBuf, Failure> {
-    let scoped = scope.resolve_existing(requested).map_err(scope_code)?;
+    let scoped = scope
+        .resolve_existing(requested)
+        .map_err(|error| files_api::blame_name(scope_code(error), requested))?;
     let metadata = std::fs::symlink_metadata(&scoped.resolved).map_err(|error| io_code(&error))?;
     if metadata.is_dir() {
         Ok(scoped.resolved)
@@ -174,7 +177,9 @@ fn resolve_destination(scope: &FileScope, requested: &str) -> Result<PathBuf, Fa
 
 /// 來源本身;允許的根目錄不能搬也不能複製。
 fn locate_source(scope: &FileScope, requested: &str) -> Result<PathBuf, Failure> {
-    let source = scope.resolve_entry(requested).map_err(scope_code)?;
+    let source = scope
+        .resolve_entry(requested)
+        .map_err(|error| files_api::blame_name(scope_code(error), requested))?;
     if scope.is_root(&source) {
         return Err(ErrorCode::FilesOutOfScope);
     }
@@ -194,7 +199,10 @@ fn run(
     attempted: &mut Option<PathBuf>,
 ) -> Result<Option<FileConflictResult>, Failure> {
     let source = locate_source(scope, requested)?;
-    let metadata = std::fs::symlink_metadata(&source).map_err(|error| io_code(&error))?;
+    let metadata = std::fs::symlink_metadata(&source).map_err(|error| files_api::blame_name(io_code(&error), requested))?;
+    if mode == Mode::Move && metadata.is_dir() && file_replacement::holds_stage(scope.state_directory(), &source) {
+        return Err(ErrorCode::FilesInUse);
+    }
     let name = source.file_name().ok_or(ErrorCode::FilesOutOfScope)?.to_owned();
     let target = directory.join(name);
     *attempted = Some(target.clone());
@@ -358,9 +366,13 @@ fn copy_entry(scope: &FileScope, source: &Path, destination: &Path, disk: &dyn D
         links.push((destination.to_owned(), link_target));
     } else if file_type.is_dir() {
         std::fs::create_dir(destination).map_err(|error| io_code(&error))?;
+        let staged = file_replacement::staged_in(scope.state_directory(), source);
         for entry in std::fs::read_dir(source).map_err(|error| io_code(&error))? {
             let entry = entry.map_err(|error| io_code(&error))?;
             let child = entry.path();
+            if staged.iter().any(|name| entry.file_name() == name.as_str()) {
+                continue;
+            }
             match scope.check_resolved(&child) {
                 Ok(()) => {}
                 Err(ScopeError::NotFound) => continue,

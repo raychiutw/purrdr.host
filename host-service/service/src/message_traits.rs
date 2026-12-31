@@ -98,7 +98,8 @@ impl<'a> MessageTraits<'a> {
             | M::FileUploadStart(_)
             | M::FolderUploadStart(_)
             | M::FolderReplaceStart(_)
-            | M::FolderReplaceFinish(_) => (Required, Handled, Every, Ordered),
+            | M::FolderReplaceFinish(_)
+            | M::FilesMkdir(_) => (Required, Handled, Every, Ordered),
             M::TranscriptWindow(_)
             | M::TranscriptFollow(_)
             | M::TranscriptUnfollow(_)
@@ -183,7 +184,6 @@ impl<'a> MessageTraits<'a> {
             | M::FilesDownload(_)
             | M::FilesDelete(_)
             | M::FilesRename(_)
-            | M::FilesMkdir(_)
             | M::FilesMove(_)
             | M::FilesCopy(_)
             | M::FilesTextRead(_)

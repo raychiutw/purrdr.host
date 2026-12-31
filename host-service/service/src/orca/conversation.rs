@@ -10,7 +10,7 @@ use super::messages::{Message, is_withheld, message_ids, messages};
 use super::options::{self, ContextReading};
 use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
-use crate::conversation::MAX_PAGE_MESSAGES;
+use crate::conversation::{MAX_PAGE_MESSAGES, position_from_this_version, versioned_cursor};
 use crate::message_text::redact;
 use crate::protocol::{ConversationPage, ConversationProgress, ConversationSuggestion, TranscriptStreamEnd};
 
@@ -28,7 +28,7 @@ struct Position {
 
 impl Position {
     fn parse(cursor: &str) -> Option<Position> {
-        let mut fields = cursor.splitn(3, '.');
+        let mut fields = position_from_this_version(cursor)?.splitn(3, '.');
         Some(Position {
             sequence: fields.next()?.parse().ok()?,
             floor: fields.next()?.parse().ok()?,
@@ -37,7 +37,7 @@ impl Position {
     }
 
     fn cursor(&self) -> String {
-        format!("{}.{}.{}", self.sequence, self.floor, self.epoch)
+        versioned_cursor(&format!("{}.{}.{}", self.sequence, self.floor, self.epoch))
     }
 
     fn for_orca(&self) -> Value {

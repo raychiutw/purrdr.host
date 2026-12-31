@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use purrdr_relay_client::{Error, RelayQuota, SameName, SameNameOutcome, SkipReason, Transferred};
+use purrdr_relay_client::{Capability, Error, RelayQuota, SameName, SameNameOutcome, SkipReason, Transferred};
 
 use crate::relay_client_file_management::{Disk, text};
 use crate::support::relay_host::{Way, within};
@@ -211,11 +211,11 @@ async fn large_files_are_stopped_or_asked_about_before_anything_is_sent(way: Way
         let huge = here.home.join("huge.bin");
         assert_eq!(
             within(connection.upload_to(&to, &huge, quota, None, |_| ())).await,
-            Err(Error::TransferTooLarge)
+            Err(Error::TransferTooLarge { size: Some(limit + 1) })
         );
         let huge = there.path("huge.bin");
         let downloaded = within(connection.download_to(&here.outside, &huge, quota, |_| ())).await;
-        assert_eq!(downloaded, Err(Error::TransferTooLarge));
+        assert_eq!(downloaded, Err(Error::TransferTooLarge { size: Some(limit + 1) }));
     }
     if is_relay {
         for name in ["folder", "folder/large.bin"] {
@@ -228,11 +228,12 @@ async fn large_files_are_stopped_or_asked_about_before_anything_is_sent(way: Way
     assert_eq!((inside(&there.home.join("to")).len(), inside(&here.outside).len()), (0, 0));
 
     let quota = if is_relay { CONFIRMED } else { ASK };
+    let too_large = Error::TransferTooLarge { size: Some(limit + 1) };
     assert_eq!(connection.upload_limit(), limit);
     sparse(&here.home.join("folder").join("beyond-attachments.bin"), 25 * MIB + 1);
     sparse(&here.home.join("folder").join("huge.bin"), limit + 1);
     let uploaded = within(connection.upload_to(&to, &here.home.join("folder"), quota, None, |_| ())).await.unwrap();
-    assert_eq!(skipped(&uploaded), [("huge.bin", SkipReason::Failed(Error::TransferTooLarge))]);
+    assert_eq!(skipped(&uploaded), [("huge.bin", SkipReason::Failed(too_large))]);
     for (name, size) in [("large.bin", 10 * MIB + 1), ("beyond-attachments.bin", 25 * MIB + 1)] {
         assert_eq!(std::fs::metadata(there.home.join("to/folder").join(name)).unwrap().len(), size, "{name}");
     }
@@ -240,7 +241,7 @@ async fn large_files_are_stopped_or_asked_about_before_anything_is_sent(way: Way
     std::fs::rename(there.home.join("huge.bin"), there.home.join("folder").join("huge.bin")).unwrap();
     let folder = text(&there.home.join("folder"));
     let downloaded = within(connection.download_to(&here.outside, &folder, quota, |_| ())).await.unwrap();
-    assert_eq!(skipped(&downloaded), [("huge.bin", SkipReason::Failed(Error::TransferTooLarge))]);
+    assert_eq!(skipped(&downloaded), [("huge.bin", SkipReason::Failed(too_large))]);
     assert_eq!(inside(&downloaded.path), ["large.bin", "small.txt"]);
 }
 
@@ -373,6 +374,155 @@ async fn cancelling_a_replacement_leaves_the_old_one(way: Way) {
     assert_eq!(std::fs::read_to_string(to.join("large.bin")).unwrap(), "to/large.bin");
 }
 
+async fn a_new_folder_appears_only_when_all_of_it_is_there(way: Way) {
+    let here = Disk::with(&["folder/a.txt", "folder/inner/b.txt", "app/.git/hooks/pre-commit", "app/main.rs"]);
+    let there = Disk::with(&["kept.txt"]);
+    std::fs::write(here.home.join("folder/large.bin"), content()).unwrap();
+    let host = there.host().await;
+    let connection = host.connect(way).await;
+    assert!(connection.supports(Capability::WholeFolderUploads));
+    let (home, folder) = (text(&there.home), here.home.join("folder"));
+
+    let choices = [None, Some(SameName::KeepBoth), Some(SameName::Skip), Some(SameName::Replace)];
+    for (number, same_name) in choices.into_iter().enumerate() {
+        let mut told = 0;
+        let uploaded = connection.upload_to(&home, &folder, ASK, same_name, |_| {
+            told += 1;
+            assert!(!there.has("folder"), "還沒傳完就出現了");
+        });
+        let uploaded = within(uploaded).await.unwrap();
+        assert_eq!((uploaded.path, uploaded.same_name), (there.path("folder"), None), "{same_name:?}");
+        assert!(told > 3);
+        assert_eq!(inside(&there.home.join("folder")), ["a.txt", "inner", "large.bin"]);
+        shrinks_to(&there.home, 2).await;
+        std::fs::rename(there.home.join("folder"), there.outside.join(number.to_string())).unwrap();
+    }
+
+    let uploaded = within(connection.upload_to(&home, &here.home.join("app"), ASK, None, |_| ())).await.unwrap();
+    assert_eq!((uploaded.path.as_str(), uploaded.same_name), (there.path("app").as_str(), None));
+    assert_eq!(skipped(&uploaded), [(".git/hooks/pre-commit", SkipReason::Failed(Error::FileAccessDenied))]);
+    assert_eq!(inside(&there.home.join("app")), [".git", "main.rs"]);
+}
+
+async fn a_folder_with_the_same_name_that_turns_up_midway_is_left_alone(way: Way) {
+    use SameNameOutcome::{KeptBoth, NotReplaced, Skipped};
+    let here = Disk::with(&["folder/a.txt"]);
+    let there = Disk::with(&[]);
+    std::fs::create_dir(there.home.join("to")).unwrap();
+    std::fs::write(here.home.join("folder/large.bin"), content()).unwrap();
+    std::fs::create_dir(here.home.join("partly")).unwrap();
+    std::fs::write(here.home.join("partly/large.bin"), content()).unwrap();
+    std::fs::write(here.home.join("partly/.env"), "TOKEN=1").unwrap();
+    let host = there.host().await;
+    let connection = host.connect(way).await;
+    let to = there.home.join("to");
+
+    for (from, same_name, name, outcome) in [
+        ("folder", None, "folder (1)", KeptBoth),
+        ("folder", Some(SameName::KeepBoth), "folder (1)", KeptBoth),
+        ("folder", Some(SameName::Skip), "folder", Skipped),
+        ("partly", Some(SameName::Replace), "partly", NotReplaced),
+    ] {
+        let theirs = to.join(from);
+        let (into, source) = (text(&to), here.home.join(from));
+        let uploaded = connection.upload_to(&into, &source, ASK, same_name, |_| {
+            if !theirs.exists() {
+                std::fs::create_dir(&theirs).unwrap();
+                std::fs::write(theirs.join("theirs.txt"), "theirs").unwrap();
+            }
+        });
+        let uploaded = within(uploaded).await.unwrap();
+        assert_eq!((uploaded.path, uploaded.same_name), (text(&to.join(name)), Some(outcome)), "{same_name:?}");
+        assert_eq!(inside(&theirs), ["theirs.txt"], "{same_name:?}");
+        shrinks_to(&to, if outcome == KeptBoth { 2 } else { 1 }).await;
+        for left in inside(&to) {
+            std::fs::remove_dir_all(to.join(left)).unwrap();
+        }
+    }
+}
+
+async fn a_new_folder_that_was_cancelled_leaves_nothing(way: Way) {
+    let here = Disk::with(&["folder/a.txt", "folder/inner/b.txt"]);
+    let there = Disk::with(&[]);
+    std::fs::create_dir(there.home.join("to")).unwrap();
+    std::fs::write(here.home.join("folder/large.bin"), vec![7; (9 * MIB) as usize]).unwrap();
+    let host = there.host().await;
+    let connection = host.connect(way).await;
+    let (to, folder) = (there.path("to"), here.home.join("folder"));
+
+    for same_name in [None, Some(SameName::KeepBoth), Some(SameName::Skip), Some(SameName::Replace)] {
+        for _ in 0..3 {
+            let mut told = 0;
+            let start = async |mut progress: Box<dyn FnMut() + Send>| {
+                let telling = |_| {
+                    told += 1;
+                    if told > 3 {
+                        progress();
+                    }
+                };
+                connection.upload_to(&to, &folder, ASK, same_name, telling).await
+            };
+            cancelled(start).await;
+        }
+    }
+    becomes_empty(&there.home.join("to")).await;
+}
+
+async fn a_file_that_changed_while_its_folder_was_going_there_is_left_out(way: Way) {
+    let here = Disk::with(&["folder/a.txt", "folder/z.txt"]);
+    let there = Disk::with(&[]);
+    std::fs::create_dir(there.home.join("to")).unwrap();
+    let changing = here.home.join("folder/large.bin");
+    std::fs::write(&changing, vec![7; (4 * MIB) as usize]).unwrap();
+    let host = there.host().await;
+    let connection = host.connect(way).await;
+
+    let mut has_changed = false;
+    let (into, source) = (there.path("to"), here.home.join("folder"));
+    let uploaded = connection.upload_to(&into, &source, ASK, None, |at| {
+        if at.done > MIB && !std::mem::replace(&mut has_changed, true) {
+            std::fs::write(&changing, "changed").unwrap();
+        }
+    });
+    let uploaded = within(uploaded).await.unwrap();
+
+    assert_eq!(skipped(&uploaded), [("large.bin", SkipReason::Failed(Error::FileChanged))]);
+    assert_eq!(inside(&there.home.join("to/folder")), ["a.txt", "z.txt"]);
+    shrinks_to(&there.home.join("to"), 1).await;
+}
+
+async fn a_folder_interrupted_by_a_restart_of_the_host_leaves_nothing(way: Way) {
+    let here = Disk::with(&["folder/a.txt"]);
+    let there = Disk::with(&[]);
+    std::fs::create_dir(there.home.join("to")).unwrap();
+    for number in 0..6 {
+        std::fs::write(here.home.join(format!("folder/{number}.bin")), vec![7; (4 * MIB) as usize]).unwrap();
+    }
+    let host = there.host().await;
+    let connection = Arc::new(host.connect(way).await);
+    let (arrived, first) = tokio::sync::oneshot::channel();
+    let uploading = tokio::spawn({
+        let (connection, to, from) = (connection.clone(), there.path("to"), here.home.join("folder"));
+        let mut arrived = Some(arrived);
+        async move {
+            let progress = |_| {
+                if let Some(arrived) = arrived.take() {
+                    let _ = arrived.send(());
+                }
+            };
+            connection.upload_to(&to, &from, ASK, None, progress).await
+        }
+    });
+    within(first).await.unwrap();
+    let host = host.restart().await;
+
+    assert_eq!(within(uploading).await.unwrap(), Err(Error::UploadFailed));
+    becomes_empty(&there.home.join("to")).await;
+    let again = within(connection.upload_to(&there.path("to"), &here.home.join("folder"), ASK, None, |_| ())).await;
+    assert_eq!(again.unwrap().path, text(&there.home.join("to").join("folder")));
+    drop(host);
+}
+
 async fn many_uploads_at_once_wait_for_their_turn(way: Way) {
     let names: Vec<String> = (0..12).map(|number| format!("{number:02}.txt")).collect();
     let here = Disk::with(&names.iter().map(String::as_str).collect::<Vec<_>>());
@@ -437,6 +587,11 @@ async fn a_file_that_became_large_while_its_folder_was_going_through_the_relay_i
 }
 
 crate::each_way! {
+    a_new_folder_appears_only_when_all_of_it_is_there
+    a_folder_with_the_same_name_that_turns_up_midway_is_left_alone
+    a_new_folder_that_was_cancelled_leaves_nothing
+    a_file_that_changed_while_its_folder_was_going_there_is_left_out
+    a_folder_interrupted_by_a_restart_of_the_host_leaves_nothing
     an_upload_replaces_keeps_both_or_is_left_out_as_asked
     cancelling_a_replacement_leaves_the_old_one
     many_uploads_at_once_wait_for_their_turn

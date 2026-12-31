@@ -52,6 +52,18 @@
 - 要有測試:凍結範例(`protocol/compat/<版本>/examples`)送進新主機服務，行為與回應形狀都與舊版相同;改成拒絕的，驗證舊 app 解得開那個錯誤、已配對的裝置照常(`host-service/service/tests/device_approval_compat.rs`)。
 - 代價要寫進 ADR:舊流程的權限下限(唯讀)、稽核，以及何時停止接受。
 
+## 送出識別碼保留多久
+
+app 為 `agent.prompt`、`agent.start` 與 `agent_source.create` 產生的 `idempotency_key`,主機服務記在資料夾的 `accepted-requests.json`(0.19.0 起,`host-service/service/src/accepted_requests.rs`):
+
+- 從收到時起保留 24 小時,主機服務重新啟動後仍有效。全主機最多 1000 筆,超過時先丟最舊的。
+- 識別碼屬於一支裝置。重新配對後是新的裝置,主機不認得先前的識別碼。
+- 保留期間重送同一個識別碼,不再交給 Agent,回第一次的結果。確定沒送到 herdr 的(`may_have_reached_herdr` 是 false)例外,會重新執行。
+- 重新啟動時還沒做完的,主機不知道 Agent 收到沒有,回 `request_interrupted`,不說成已經送達。
+- 主機忘記之後再送會當成新的請求,Agent 可能收到第二次,主機分辨不出來。所以要保存識別碼的 app 自己記建立時間並留餘裕:連線套件的 `OutgoingMessage` 在建立 23 小時後,或時鐘差了這麼多時,不送出並回 `Error::MessageExpired`。
+
+縮短保留時間會讓已發行的 app 重複送出,等於破壞協定契約。
+
 ## Swift 端 `.unrecognized` 慣例
 
 主機服務新增列舉值時，已發行的 app 若用封閉列舉會解碼失敗。因此 `protocol-codegen` 為每個字串列舉多產生一個 `unrecognized` 案例(Swift 端是 `case unrecognized`，Rust 端是 `Unrecognized`)，不認得的值解成它，整則訊息不因此失敗(spec #116);schema 本身不能用 `unrecognized` 這個值。從有這個案例的 app 起才能容忍新列舉值，更早的 app(0.56.0 前)是封閉列舉，所以 `host-service/service/src/legacy_app.rs` 依 hello 的 `app_version` 把新值換成舊 app 認得的。守門的測試是 `protocol_unknown_values` 與 codegen 的 `unknown_enum_values`。

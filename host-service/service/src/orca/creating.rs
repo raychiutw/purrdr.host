@@ -182,14 +182,28 @@ async fn bots(calls: &OrcaCalls) -> Result<Vec<AgentSourceBot>, ActFailure> {
     if list["botsEnabled"] == false {
         return Err(ActFailure::Unsupported);
     }
+    let projects = match rows(&list["bots"]).any(|bot| text(bot, "projectId").is_some()) {
+        true => ask(calls, "project.list", json!({}), CALL_TIMEOUT).await.unwrap_or_default(),
+        false => Value::Null,
+    };
     let bot = |bot: &Value| {
         Some(AgentSourceBot {
             id: text(bot, "id")?,
             name: text(bot, "name")?,
             agent: text(bot, "agent"),
+            project: text(bot, "projectId").and_then(|project| project_name(&projects, &project)),
         })
     };
     Ok(rows(&list["bots"]).filter_map(bot).collect())
+}
+
+/// 對不到剛好一個專案時是空的。
+fn project_name(projects: &Value, id: &str) -> Option<String> {
+    let mut found = rows(&projects["projects"]).filter(|project| project["id"].as_str() == Some(id));
+    match (found.next(), found.next()) {
+        (Some(project), None) => text(project, "displayName"),
+        _ => None,
+    }
 }
 
 /// `None` 是 Orca 這次沒有這種 Agent 的清單。
