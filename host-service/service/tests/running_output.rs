@@ -209,6 +209,39 @@ async fn a_background_command_is_read_by_its_own_id_and_its_output_stays() {
     assert_eq!((&ended["state"], &ended["text"]), (&json!("finished"), &json!("back 1\nback 2\n")), "{ended}");
 }
 
+/// 使用者可以把 Claude Code 的暫存資料夾改到別的地方;紀錄寫的位置要是這段對話的才讀。
+#[tokio::test]
+async fn a_background_command_is_read_where_the_transcript_says_and_ends_when_the_agent_stops_it() {
+    let fixture = Fixture::start("claude").await;
+    let elsewhere = under(fixture.root.path(), &format!("elsewhere/{PROJECT}/{SESSION}/tasks/bback.output"));
+    let another = under(fixture.root.path(), "elsewhere/-Users-demo-Projects-other/s2/tasks/bother.output");
+    write(&elsewhere, b"back 1\n");
+    write(&another, b"not yours\n");
+    let mut client = fixture.client().await;
+    let started = |call: &str, id: &str, path: &Path| {
+        let mut started = answers(call, &format!("Command running in background with ID: {id}"));
+        started["toolUseResult"] = json!({"stdout": "", "stderr": "", "backgroundTaskId": id, "backgroundOutputPath": path.to_string_lossy()});
+        started
+    };
+    let mut records = vec![
+        calls("m1", "call-1", "Bash", LONG_AGO),
+        started("call-1", "bback", &elsewhere),
+        calls("m2", "call-2", "Bash", LONG_AGO),
+        started("call-2", "bother", &another),
+    ];
+    fixture.records(&records);
+
+    let back = fixture.ask(&mut client, "call-1", None).await;
+    assert_eq!((&back["state"], &back["text"]), (&json!("running"), &json!("back 1\n")), "{back}");
+    assert_eq!(fixture.ask(&mut client, "call-2", None).await, unsupported(), "別段對話的檔案不讀");
+
+    let stopped = json!({"message": "Successfully stopped task: bback (make)", "task_id": "bback", "task_type": "local_bash", "command": "make"});
+    records.push(json!({"type": "user", "uuid": "u8", "timestamp": LONG_AGO, "toolUseResult": stopped, "message": {"role": "user", "content": []}}));
+    fixture.records(&records);
+    let ended = fixture.ask(&mut client, "call-1", None).await;
+    assert_eq!((&ended["state"], &ended["text"]), (&json!("finished"), &json!("back 1\n")), "{ended}");
+}
+
 #[tokio::test]
 async fn only_the_end_of_a_long_output_is_given_and_secrets_stay_hidden() {
     let fixture = Fixture::start("claude").await;

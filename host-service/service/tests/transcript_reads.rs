@@ -382,8 +382,11 @@ async fn workflow_run_tells_which_phase_it_is_in_and_whether_it_can_be_stopped_a
     let other_ended = two + &told("w2", "completed");
     fixture.claude_transcript(&other_ended);
     let alone_again = client.request(workflow_run("r4", &transcript, "wf_1", Some(&known))).await;
-    fixture.claude_transcript(&(other_ended + &told("w1", "killed")));
+    fixture.claude_transcript(&(other_ended.clone() + &told("w1", "killed")));
     let stopped = client.request(workflow_run("r5", &transcript, "wf_1", Some(&known))).await;
+    let stopped_by_agent = json!({"message": "Successfully stopped task: w1 (Check)", "task_id": "w1", "task_type": "local_workflow", "command": "Check"});
+    fixture.claude_transcript(&(other_ended + &format!("{}\n", json!({"type": "user", "toolUseResult": stopped_by_agent}))));
+    let stopped_by_agent = client.request(workflow_run("r6", &transcript, "wf_1", Some(&known))).await;
 
     assert_eq!(
         (&alone["run"]["current_phase"], &alone["run"]["phase_count"]),
@@ -395,6 +398,7 @@ async fn workflow_run_tells_which_phase_it_is_in_and_whether_it_can_be_stopped_a
     assert_eq!(with_same_name.get("run"), None, "{with_same_name}");
     assert_eq!(alone_again["can_stop"], true, "{alone_again}");
     assert_eq!(stopped.get("can_stop"), None, "{stopped}");
+    assert_eq!(stopped_by_agent.get("can_stop"), None, "{stopped_by_agent}");
 }
 
 #[tokio::test]

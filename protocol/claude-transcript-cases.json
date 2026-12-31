@@ -4158,7 +4158,7 @@
       "messages": [
         {
           "id": "x1",
-          "role": "user",
+          "role": "system",
           "date": "2026-12-31T05:01:00.000Z",
           "isSidechain": false,
           "parts": [
@@ -4173,7 +4173,7 @@
         },
         {
           "id": "x2",
-          "role": "user",
+          "role": "system",
           "date": "2026-12-31T05:01:00.000Z",
           "isSidechain": false,
           "parts": [
@@ -4188,7 +4188,7 @@
         },
         {
           "id": "x3",
-          "role": "user",
+          "role": "system",
           "date": "2026-12-31T05:01:00.000Z",
           "isSidechain": false,
           "parts": [
@@ -4202,7 +4202,7 @@
         },
         {
           "id": "x4",
-          "role": "user",
+          "role": "system",
           "date": "2026-12-31T05:01:00.000Z",
           "isSidechain": false,
           "parts": [
@@ -4216,7 +4216,7 @@
         },
         {
           "id": "x5",
-          "role": "user",
+          "role": "system",
           "date": "2026-12-31T05:01:00.000Z",
           "isSidechain": false,
           "parts": [
