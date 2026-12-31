@@ -49,6 +49,7 @@ const REQUESTS_INTERVAL: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const TURN_TIMEOUT: Duration = Duration::from_secs(8);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+const BOTS_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY: &str = "another action is still running in this terminal";
 
 #[derive(Clone)]
@@ -529,6 +530,7 @@ async fn next_status(statuses: &mut Option<Subscription>) -> Reply {
 async fn list_with_transcripts(calls: &OrcaCalls, chats: &mut Chats, transcripts: &TranscriptAccess) -> Result<(), CallFailure> {
     let readable = chats.readable_terminals();
     list(calls, chats).await?;
+    read_bots(calls, chats).await?;
     let _ = find_transcripts(calls, chats, transcripts).await;
     let is_out_of_step = readable
         .iter()
@@ -536,6 +538,20 @@ async fn list_with_transcripts(calls: &OrcaCalls, chats: &mut Chats, transcripts
     if is_out_of_step {
         list(calls, chats).await?;
         let _ = find_transcripts(calls, chats, transcripts).await;
+    }
+    Ok(())
+}
+
+/// 只用在持續列出的那一份:操作前的重列不需要知道哪些是 Bot。
+async fn read_bots(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), CallFailure> {
+    let Some(folder_chats) = chats.bots_due(LIST_INTERVAL) else {
+        return Ok(());
+    };
+    match calls.call_within("bots.list", Value::Null, BOTS_TIMEOUT).await {
+        Ok(list) => chats.set_bots(folder_chats, Some(&list)),
+        // 問不到只少了分類;對話照常。
+        Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => chats.set_bots(folder_chats, None),
+        Err(failure @ (CallFailure::NotSent | CallFailure::Disconnected)) => return Err(failure),
     }
     Ok(())
 }

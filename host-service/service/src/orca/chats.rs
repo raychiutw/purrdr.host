@@ -1,17 +1,20 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 
 use super::groups::Room;
 use super::link::OrcaFeatures;
 use super::prompts::TerminalPrompt;
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{SourceRequest, SourceSession};
-use crate::protocol::{AgentCapability, AgentSession, AgentStatus, TranscriptStreamEnd};
+use crate::protocol::{AgentCapability, AgentChatKind, AgentSession, AgentStatus, TranscriptStreamEnd};
 use crate::text_format::hex;
 
 const BOT_GROUP_PREFIX: &str = "bot-group-";
+const FOLDER_PREFIX: &str = "folder:";
 const PANE_KEY_PREFIX: &str = "structured-agent-session-";
 const WORKTREE_SEPARATOR: &str = "::";
 const WORKSPACE_INSTANCE_SEPARATOR: &str = "::workspace:";
@@ -31,6 +34,15 @@ struct Row {
     title: Option<String>,
     cwd: Option<String>,
     runs_here: bool,
+    /// 開在資料夾工作區裡的,那個工作區的 id。
+    folder: Option<String>,
+}
+
+/// 上次問到的 Bot,與問的時候有哪些資料夾工作區的對話。
+#[derive(Debug, Default)]
+struct Bots {
+    workspaces: HashSet<String>,
+    asked: Option<(Instant, HashSet<(String, String)>)>,
 }
 
 #[derive(Debug)]
@@ -54,6 +66,7 @@ pub(super) struct Chats {
     features: OrcaFeatures,
     rows: Vec<Row>,
     rooms: Vec<Room>,
+    bots: Bots,
     terminals: Vec<Terminal>,
     summaries: HashMap<String, Value>,
     requests: HashMap<String, Vec<SourceRequest>>,
@@ -66,6 +79,7 @@ impl Chats {
             features,
             rows: Vec::new(),
             rooms: Vec::new(),
+            bots: Bots::default(),
             terminals: Vec::new(),
             summaries: HashMap::new(),
             requests: HashMap::new(),
@@ -141,6 +155,31 @@ impl Chats {
         self.rooms = rooms;
     }
 
+    /// 現在該問一次 Bot 清單時,回傳要交給 [`Chats::set_bots`] 的資料夾工作區對話。
+    /// 這些對話變了馬上問;沒變時隔 `max_age` 才問,跟上只改 Bot 不動對話的情況。
+    pub fn bots_due(&self, max_age: Duration) -> Option<HashSet<(String, String)>> {
+        let folder_chats = self.rows.iter().filter_map(|row| Some((row.session_id.clone(), row.folder.clone()?)));
+        let folder_chats: HashSet<(String, String)> = folder_chats.collect();
+        let is_fresh = |(at, known): &(Instant, HashSet<(String, String)>)| at.elapsed() < max_age && *known == folder_chats;
+        (!folder_chats.is_empty() && !self.bots.asked.as_ref().is_some_and(is_fresh)).then_some(folder_chats)
+    }
+
+    /// `list` 是 `bots.list` 的回覆;`None` 是這次沒問到,留著先前的。
+    pub fn set_bots(&mut self, folder_chats: HashSet<(String, String)>, list: Option<&Value>) {
+        self.bots.asked = Some((Instant::now(), folder_chats));
+        let Some(bots) = list.and_then(|list| list["bots"].as_array()) else { return };
+        self.bots.workspaces = bots.iter().filter_map(|bot| text(bot, "folderWorkspaceId")).collect();
+    }
+
+    fn kind_of(&self, row: &Row, room: Option<&Room>) -> Option<AgentChatKind> {
+        if room.is_some() {
+            return Some(AgentChatKind::BotGroup);
+        }
+        // 已經不在任何群組的成員對話,說不出是哪一種。
+        let in_bot_workspace = row.folder.as_ref().is_some_and(|folder| self.bots.workspaces.contains(folder));
+        (in_bot_workspace && !row.session_id.starts_with(BOT_GROUP_PREFIX)).then_some(AgentChatKind::Bot)
+    }
+
     pub fn forget_statuses(&mut self) {
         self.summaries.clear();
     }
@@ -194,7 +233,9 @@ impl Chats {
             .map(|row| {
                 let requests = self.requests.get(&row.session_id);
                 let room = self.rooms.iter().find(|room| room.has(&row.session_id));
-                row.session(self.summaries.get(&row.session_id), requests, room, self.features)
+                let mut session = row.session(self.summaries.get(&row.session_id), requests, room, self.features);
+                session.chat_kind = self.kind_of(row, room);
+                session
             })
             .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
             .collect()
@@ -268,6 +309,7 @@ impl Row {
             title: text(row, "title"),
             cwd: cwd(row),
             runs_here: runs_here(row),
+            folder: row["worktreeId"].as_str().and_then(|id| id.strip_prefix(FOLDER_PREFIX)).map(str::to_owned),
         })
     }
 
@@ -296,6 +338,7 @@ impl Row {
             status: status(summary),
             title: self.title.clone(),
             group_name: room.map(|room| room.name.clone()),
+            chat_kind: None,
             cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
             runs_here: self.runs_here,
             session: agent_session(self.agent.as_ref(), Some(&self.session_id)),
@@ -334,6 +377,7 @@ impl Terminal {
             },
             title: text(row, "title"),
             group_name: None,
+            chat_kind: None,
             cwd: cwd(row),
             runs_here: runs_here(row),
             agent_session_id: None,
