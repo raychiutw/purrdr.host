@@ -1789,7 +1789,7 @@ pub struct ConversationOpenResult {
 pub struct ConversationPage {
     pub reset: bool,
     pub messages: Vec<String>,
-    /// 目前追蹤到的位置(主機服務產生,原樣帶回,不解讀);open、update 與 reset 為 true 的頁都有。主機服務重啟後仍有效。
+    /// 目前追蹤到的位置(主機服務產生,原樣帶回,不解讀);open、update 與 reset 為 true 的頁都有。同一版主機服務重啟後仍有效;換了版本就失效,重送快照。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     /// 往前翻用的游標,交給 conversation.older。快照與 older 的回應才會帶;沒有表示已到對話最前面。增量不帶。

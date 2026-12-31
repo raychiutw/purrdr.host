@@ -665,20 +665,22 @@ async fn paging_older_from_another_host_version_starts_over_without_gaps_or_over
     let opened = client.request(open_request("r2", "c1", &path, 1)).await;
     let cursor = opened["page"]["older_cursor"].as_str().unwrap();
     let (position, branch) = cursor.rsplit_once('~').expect("帶著分支接點");
-    let earlier = format!("{}~{branch}", position.rsplit('~').next().unwrap());
+    let unversioned = format!("{}~{branch}", position.rsplit('~').next().unwrap());
 
-    let mut page = older_page(&mut client, &path, &earlier).await;
-    assert_eq!(page["reset"], true, "{page}");
-    assert!(page["cursor"].is_string(), "{page}");
-    let mut seen = ids_of(&page);
-    while let Some(cursor) = page["older_cursor"].as_str() {
-        page = older_page(&mut client, &path, &cursor.to_owned()).await;
-        assert_eq!(page["reset"], false, "{page}");
-        seen.splice(0..0, ids_of(&page));
-        assert!(seen.len() < 10, "翻不完:{seen:?}");
+    for earlier in [unversioned.clone(), format!("0.31.0-beta.121~{unversioned}")] {
+        let mut page = older_page(&mut client, &path, &earlier).await;
+        assert_eq!(page["reset"], true, "{page}");
+        assert!(page["cursor"].is_string(), "{page}");
+        let mut seen = ids_of(&page);
+        while let Some(cursor) = page["older_cursor"].as_str() {
+            page = older_page(&mut client, &path, cursor).await;
+            assert_eq!(page["reset"], false, "{page}");
+            seen.splice(0..0, ids_of(&page));
+            assert!(seen.len() < 10, "翻不完:{seen:?}");
+        }
+
+        assert_eq!(seen, ["u1", "a1", "u2b", "a3"], "{earlier}");
     }
-
-    assert_eq!(seen, ["u1", "a1", "u2b", "a3"]);
 }
 
 async fn older_page(client: &mut TestClient, path: &str, cursor: &str) -> Value {

@@ -8,9 +8,9 @@ use super::agent_mail::AgentMail;
 use super::calls::{CallFailure, OrcaCalls, Subscription};
 use super::messages::{Message, is_withheld, message_ids, messages};
 use super::options::{self, ContextReading};
-use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE, position_from_this_version, versioned_cursor};
+use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
-use crate::conversation::MAX_PAGE_MESSAGES;
+use crate::conversation::{MAX_PAGE_MESSAGES, position_from_this_version, versioned_cursor};
 use crate::message_text::redact;
 use crate::protocol::{ConversationPage, ConversationProgress, ConversationSuggestion, TranscriptStreamEnd};
 

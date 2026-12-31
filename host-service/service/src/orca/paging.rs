@@ -7,16 +7,6 @@ use crate::transcript::TranscriptFailure;
 pub(super) const RESUBSCRIBE_AFTER: Duration = Duration::from_secs(1);
 pub(super) const UNREADABLE: SourceFailure = SourceFailure::Conversation(TranscriptFailure::Unreadable);
 
-const VERSION_PREFIX: &str = concat!(env!("CARGO_PKG_VERSION"), "~");
-
-pub(super) fn versioned_cursor(position: &str) -> String {
-    format!("{VERSION_PREFIX}{position}")
-}
-
-pub(super) fn position_from_this_version(cursor: &str) -> Option<&str> {
-    cursor.strip_prefix(VERSION_PREFIX)
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Bounds {
     pub limit: usize,

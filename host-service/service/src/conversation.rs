@@ -1,5 +1,5 @@
 //! 核心聊天通道(raychiutw/purrdr.host#158、ADR-0024):主機直接讀對話紀錄，送已解析的訊息、metadata 與進度。
-//! 對話紀錄是唯一正本。游標是「位置 + 檔案指紋」(路徑、檔頭、游標前內容的雜湊),主機產生、裝置原樣帶回;對不上就重送快照。
+//! 對話紀錄是唯一正本。游標是「主機版本 + 位置 + 檔案指紋」(路徑、檔頭、游標前內容的雜湊),主機產生、裝置原樣帶回;對不上就重送快照。
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -48,6 +48,16 @@ const PREVIEW_TEXT_LIMIT: usize = 200;
 
 // MARK: - 游標
 
+const VERSION_PREFIX: &str = concat!(env!("CARGO_PKG_VERSION"), "~");
+
+pub(crate) fn versioned_cursor(position: &str) -> String {
+    format!("{VERSION_PREFIX}{position}")
+}
+
+pub(crate) fn position_from_this_version(cursor: &str) -> Option<&str> {
+    cursor.strip_prefix(VERSION_PREFIX)
+}
+
 /// 游標綁定的檔頭長度。
 const HEAD_BYTES: u64 = 256;
 const FINGERPRINT_BYTES: usize = 16;
@@ -66,10 +76,11 @@ fn fingerprint(path: &Path, offset: u64, head: &[u8], anchor: &[u8]) -> String {
 }
 
 fn encode_cursor(path: &Path, offset: u64, head: &[u8], anchor: &[u8]) -> String {
-    format!("{offset}.{}", fingerprint(path, offset, head, anchor))
+    versioned_cursor(&format!("{offset}.{}", fingerprint(path, offset, head, anchor)))
 }
 
 fn decode_cursor(text: &str) -> Option<(u64, String)> {
+    let text = position_from_this_version(text)?;
     // `~` 之後是往前翻帶的分支接點(見 `claude_branch::Anchor`),不屬於位置與指紋。
     let text = text.split_once('~').map_or(text, |(position, _)| position);
     let (offset, fingerprint) = text.split_once('.')?;
@@ -795,6 +806,7 @@ fn cursor_at(path: &Path, offset: u64, branch: Option<&Anchor>) -> Result<String
 
 /// 游標帶的分支接點(沒有或格式不對 `None`)。
 fn cursor_branch(text: &str) -> Option<Anchor> {
+    let text = position_from_this_version(text)?;
     text.find('~').and_then(|at| claude_branch::parse_anchor_text(&text[at..]))
 }
 
