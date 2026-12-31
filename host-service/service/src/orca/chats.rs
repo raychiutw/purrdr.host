@@ -168,11 +168,10 @@ impl Chats {
         (!folder_chats.is_empty() && !self.bots.answered.as_ref().is_some_and(is_fresh)).then_some(folder_chats)
     }
 
-    /// Orca 對 `asked_at` 問的 `bots.list` 的回覆;`None` 是明確拒絕,留著先前的。
+    /// Orca 對 `asked_at` 問的 `bots.list` 的回覆;明確拒絕(`None`)或回覆裡沒有清單時留著先前的。
     /// 逾時與斷線不交進來,下次清單更新再問。
     pub fn set_bots(&mut self, asked_at: Instant, folder_chats: FolderChats, list: Option<&Value>) {
-        if let Some(list) = list {
-            let Some(bots) = list["bots"].as_array() else { return };
+        if let Some(bots) = list.and_then(|list| list["bots"].as_array()) {
             self.bots.bot_workspaces = bots.iter().filter_map(|bot| text(bot, "folderWorkspaceId")).collect();
         }
         self.bots.answered = Some((asked_at, folder_chats));

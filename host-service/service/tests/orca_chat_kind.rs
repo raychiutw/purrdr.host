@@ -199,6 +199,21 @@ async fn a_refusal_to_list_bots_is_an_answer() {
 }
 
 #[tokio::test]
+async fn a_reply_without_bots_is_an_answer() {
+    let orca = FakeOrca::start().await;
+    orca.open_folder_chat("chat-a", SESSION, ROSE);
+    orca.answers("bots.list", json!({ "botsEnabled": false }));
+    let (_service, mut client) = app(&orca).await;
+
+    for (chat, session) in [("chat-b", "session-b"), ("chat-c", "session-c")] {
+        orca.open_chat(chat, session);
+        kind_of(&mut client, chat, Value::Null).await;
+    }
+
+    assert_eq!(orca.requests("bots.list").len(), 1);
+}
+
+#[tokio::test]
 async fn known_bots_stay_bots_while_orca_is_reconnected() {
     let mut orca = FakeOrca::start().await;
     orca.add_bot("Rose", ROSE);
