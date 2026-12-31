@@ -27,7 +27,7 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>>;
     fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult>;
 
-    /// 對話最近的一輪是不是 Agent 之間的事(別的 Agent 或來源自己開始的,使用者沒有參與);分不出來時不是。
+    /// 對話最近做完的一輪是不是 Agent 之間的事(別的 Agent 或來源自己開始的,使用者沒有參與);分不出來時不是。
     fn is_between_agents(&self, _conversation: &str) -> BoxFuture<'static, bool> {
         std::future::ready(false).boxed()
     }

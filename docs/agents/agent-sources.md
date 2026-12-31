@@ -95,7 +95,7 @@
   - 主旨與內文依 `orchestration.messages[].content` 的範圍取,以 UTF-16 計。範圍缺漏或對不上就拿掉信封、任務代碼與指示行(`ORCA_INSTRUCTIONS`),新版 Orca 多了指示要補進去。
   - 信太長時 Orca 只送「有幾封信、用什麼指令看」,沒有信封也沒有範圍:只送寄件者名稱,內文是空的。
   - 安靜回覆只認整則就是 `NO_REPLY`。沒有帶 `accepts_agent_messages` 的 app 不送它;寫到一半的可能已經送出,寫完時要整頁重來,接回的連線也一樣(`may_hold`)。
-  - 送哪一種由 `ReadRequest::agent_messages` 決定;通知一律讀看得懂的那種:一輪由 Agent 訊息或 Orca 自己開始、途中使用者也沒說話(`is_between_agents`),或最後是安靜回覆時,不送「完成」通知(#598),「需要你」照送但不帶內容;讀不到對話時照常送。
+  - 送哪一種由 `ReadRequest::agent_messages` 決定;通知一律讀看得懂的那種:最近做完的一輪由 Agent 訊息或 Orca 自己開始、途中使用者也沒說話(`is_between_agents`,途中的訊息看 `turnScope`),或最後是安靜回覆時,不送「完成」通知(#598);「需要你」照送,最後是安靜回覆時不帶內容;讀不到對話時照常送。
   - 終端機 Agent 的對話沒有寄件者欄位,Agent 寄的訊息仍顯示成使用者的話。
 - 建議提示詞(#568;讀 1.4.326 原始碼,只用假 Orca 驗過):
   - 有 `agent-session.prompt-suggestions.v1` 才在 `agentSession.subscribe` 帶 `capabilities.promptSuggestions: 1`;較舊的 Orca 遇到不認得的參數會整個拒絕。

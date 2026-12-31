@@ -152,11 +152,9 @@ pub(super) fn passed_on(text: &str) -> Option<&str> {
 pub(super) fn own_words(text: &str) -> Option<&str> {
     let head = text.strip_prefix(PREAMBLE)?;
     let (_, head) = quoted_name(head)?;
-    let (name, head) = quoted_name(head.strip_prefix(" as ")?)?;
-    let (_, after) = head.split_once(HISTORY_END)?;
-    let (handoff, words) = after.split_once(OWN_WORDS)?;
-    let (_, words) = words.split_once(LABEL_END)?;
-    (handoff.is_empty() || handoff.ends_with("\n\n")).then(|| words.strip_prefix(asking(&name).as_str()).unwrap_or(words))
+    let (name, _) = quoted_name(head.strip_prefix(" as ")?)?;
+    let (_, words) = after_history(text)?.strip_prefix(OWN_WORDS)?.split_once(LABEL_END)?;
+    Some(words.strip_prefix(asking(&name).as_str()).unwrap_or(words))
 }
 
 fn quoted_name(text: &str) -> Option<(String, &str)> {

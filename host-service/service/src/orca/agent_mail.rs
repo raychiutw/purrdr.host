@@ -43,7 +43,10 @@ impl AgentMail {
             return None;
         }
         let text = text_of(body);
-        let items = Self::sent_by_an_agent(body, &text).or_else(|| Some(vec![told_by_orca(body, &text)?]))?;
+        let items = match Self::sent_by_an_agent(body, &text) {
+            Some(items) => items,
+            None => vec![told_by_orca(body, &text)?],
+        };
         Some(AgentMail {
             direction: AgentMessageDirection::Received,
             items,

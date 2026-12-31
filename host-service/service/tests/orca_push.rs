@@ -168,15 +168,17 @@ async fn a_turn_that_ends_with_nothing_to_say_is_not_pushed() {
     assert_eq!(setup.pushes(2).await, [blocked, done]);
 }
 
-/// 開始這一輪的訊息;Orca 把回合的項目寫在它後面。
-fn begun_by(orca: &FakeOrca, message: impl FnOnce(&FakeOrca)) {
+/// 開始這一輪的訊息;Orca 把回合的項目寫在它後面。回傳回合項目的識別。
+fn begun_by(orca: &FakeOrca, state: &str, message: impl FnOnce(&FakeOrca)) -> String {
     message(orca);
     let turn = orca.items_written("session-a");
+    let id = format!("legacy:claude:turn-{turn}");
     orca.write_item(
         "session-a",
-        json!({"itemId": format!("legacy:claude:turn-{turn}"), "revision": 1,
-            "body": {"kind": "turn", "turnId": format!("turn-{turn}"), "state": "running", "userItemId": format!("claude:{turn}")}}),
+        json!({"itemId": id, "revision": 1,
+            "body": {"kind": "turn", "turnId": format!("turn-{turn}"), "state": state, "userItemId": format!("claude:{turn}")}}),
     );
+    id
 }
 
 fn told_by(orca: &FakeOrca, id: &str, body: Value) {
@@ -218,8 +220,8 @@ async fn a_turn_another_agent_started_is_not_pushed_when_it_finishes() {
         ("背景回報", background_update),
     ] {
         let setup = Setup::start(LONG, |orca| {
-            begun_by(orca, |orca| orca.say("session-a", "user", "請看一下"));
-            begun_by(orca, started);
+            begun_by(orca, "completed", |orca| orca.say("session-a", "user", "請看一下"));
+            begun_by(orca, "completed", started);
             orca.say("session-a", "assistant", "收到,已處理");
         })
         .await;
@@ -234,28 +236,44 @@ async fn a_turn_another_agent_started_is_not_pushed_when_it_finishes() {
     }
 }
 
-/// 使用者開始的那一輪做完要通知:途中收到信、或 Agent 插進來的一輪裡使用者說了話都一樣。
+fn during(orca: &FakeOrca, turn: &str, mut body: Value) {
+    body["kind"] = json!("message");
+    body["role"] = json!("user");
+    let scope = json!({"kind": "turn", "turnItemId": turn});
+    orca.write_item(
+        "session-a",
+        json!({"itemId": format!("orca:during-{turn}"), "revision": 1, "body": body, "turnScope": scope}),
+    );
+}
+
+/// 使用者開始的那一輪做完要通知:途中收到信、別的 Agent 開始的一輪裡使用者說了話、做完後立刻有信進來都一樣。
 #[tokio::test]
 async fn a_turn_the_person_took_part_in_is_pushed_when_it_finishes() {
     let person = |orca: &FakeOrca| orca.say("session-a", "user", "請看一下");
+    let mail_body = || json!({"blocks": [{"type": "text", "text": "審查好了"}], "from": {"kind": "agent", "senders": []}});
     let mail_midway = move |orca: &FakeOrca| {
-        begun_by(orca, person);
-        mail(orca);
+        let turn = begun_by(orca, "completed", person);
+        during(orca, &turn, mail_body());
     };
     let person_midway = move |orca: &FakeOrca| {
-        begun_by(orca, mail);
-        person(orca);
+        let turn = begun_by(orca, "completed", mail);
+        during(orca, &turn, json!({"blocks": [{"type": "text", "text": "先停一下"}]}));
+    };
+    let mail_right_after = move |orca: &FakeOrca| {
+        begun_by(orca, "completed", person);
+        begun_by(orca, "running", mail);
     };
     let a_long_turn = move |orca: &FakeOrca| {
-        begun_by(orca, person);
+        let turn = begun_by(orca, "completed", person);
         for number in 0..250 {
             orca.say("session-a", "assistant", &format!("第 {number} 步"));
         }
-        mail(orca);
+        during(orca, &turn, mail_body());
     };
     for (name, happens) in [
         ("途中收到信", &mail_midway as &dyn Fn(&FakeOrca)),
         ("途中使用者說話", &person_midway),
+        ("做完後立刻有信進來", &mail_right_after),
         ("很長的一輪", &a_long_turn),
     ] {
         let setup = Setup::start(LONG, |orca| {
