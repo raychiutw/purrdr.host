@@ -364,7 +364,10 @@ async fn the_folder_around_an_unfinished_one_is_neither_moved_nor_copied_with_it
     assert_eq!(copied["results"][0]["ok"], true, "{copied}");
     assert_eq!(std::fs::read_dir(other.join("work/dest")).unwrap().count(), 1);
 
-    assert_eq!(landed(&finish(&mut client, &stage, None).await), (text(&work.join("dest/docs")).as_str(), None));
+    assert_eq!(
+        landed(&finish(&mut client, &stage, None).await),
+        (text(&work.join("dest").join("docs")).as_str(), None)
+    );
     let renamed = client
         .request(json!({"type": "files.rename", "request_id": "r", "path": text(&work), "new_name": "elsewhere"}))
         .await;

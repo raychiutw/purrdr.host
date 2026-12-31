@@ -1,6 +1,6 @@
 //! 檔名在主機的系統上不能用時有自己的原因,不當成找不到檔案。
 
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -31,13 +31,20 @@ async fn save_new(client: &mut TestClient, path: &Path) -> Value {
         .await
 }
 
+fn child(folder: &Path, name: &str) -> PathBuf {
+    PathBuf::from(format!("{}{MAIN_SEPARATOR}{name}", text(folder)))
+}
+
 async fn refused_everywhere(fixture: &Fixture, client: &mut TestClient, name: &str) {
     let file = fixture.home.join("a.txt");
     for choice in [None, Some("keep_both"), Some("replace"), Some("skip")] {
         let reply = rename(client, &file, name, choice).await;
         assert_eq!(why(&reply), REFUSED, "{name:?} {choice:?} {reply}");
     }
-    for reply in [mkdir(client, &fixture.home.join(name)).await, save_new(client, &fixture.home.join(name)).await] {
+    for reply in [
+        mkdir(client, &child(&fixture.home, name)).await,
+        save_new(client, &child(&fixture.home, name)).await,
+    ] {
         assert_eq!(why(&reply), REFUSED, "{name:?} {reply}");
     }
     assert_eq!(fixture.tree(), ["a.txt"], "{name:?}");
@@ -94,7 +101,7 @@ async fn names_windows_refuses_have_their_own_reason() {
     for kind in ["files.move", "files.copy"] {
         for name in ["CON", "a?b", "a:b"] {
             let reply = client
-                .request(json!({"type": kind, "request_id": "t", "paths": [text(&fixture.home.join(name))], "destination_directory": text(&fixture.home)}))
+                .request(json!({"type": kind, "request_id": "t", "paths": [text(&child(&fixture.home, name))], "destination_directory": text(&fixture.home)}))
                 .await;
             let item = &reply["results"][0];
             let why = (item["error_code"].as_str(), item["error_reason"].as_str());
