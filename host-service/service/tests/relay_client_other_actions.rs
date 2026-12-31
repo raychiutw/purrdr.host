@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use purrdr_host_service::agent_source::{
-    Action, Answer, Outcome, QuestionReply as SourceReply, RequestContent as SourceContent, SourceOption, SourceQuestion, SourceQuestionOption, SourceRequest,
-    SourceSession, Unavailable,
+    Action, Answer, BackgroundWork, Outcome, QuestionReply as SourceReply, RequestContent as SourceContent, SourceActivity, SourceOption, SourceQuestion,
+    SourceQuestionOption, SourceRequest, SourceSession, Unavailable,
 };
 use purrdr_host_service::protocol::{AgentCapability, AgentSession, AgentStatus, PermissionOptionSemantic};
 use purrdr_relay_client::{
-    Ability, AgentRequest, AnswerOutcome, CloseReason, Connection, Decision, Delivery, Error, OptionEffect, OtherChat, OtherStopOutcome, OutgoingMessage,
-    QuestionReply, Reply, RequestChange, RequestContent, Requests,
+    Ability, AgentRequest, AnswerOutcome, Capability, CloseReason, Connection, Decision, Delivery, Error, OptionEffect, OtherChat, OtherStopOutcome,
+    OutgoingMessage, QuestionReply, Reply, RequestChange, RequestContent, Requests,
 };
 use serde_json::json;
 
@@ -100,6 +100,46 @@ async fn a_message_and_a_stop_reach_the_tool_and_say_how_sure_it_is(way: Way) {
     }
 }
 
+async fn background_work_and_what_stopped_with_the_turn_are_told_apart_from_unknown(way: Way) {
+    let fixture = Fixture::start(way, TOOLS[0], chat(EVERYTHING)).await;
+    assert!(fixture.connection.supports(Capability::OtherBackgroundWork));
+    let unknown = fixture.chat().await;
+    assert_eq!((unknown.background, unknown.activity.as_ref(), unknown.group_members), (None, None, None));
+
+    fixture.tool.change(SourceSession {
+        background_work: Some(BackgroundWork::default()),
+        ..chat(EVERYTHING)
+    });
+    let none = fixture.chat_when(|chat| chat.background.is_some()).await;
+    assert_eq!(none.background.unwrap().total(), 0);
+
+    let work = BackgroundWork {
+        agents: 2,
+        shells: 1,
+        others: 3,
+    };
+    fixture.tool.change(SourceSession {
+        background_work: Some(work),
+        activity: Some(SourceActivity {
+            tool: "Bash".to_owned(),
+            detail: Some("cargo\ntest".to_owned()),
+        }),
+        ..chat(EVERYTHING)
+    });
+    let busy = fixture.chat_when(|chat| chat.activity.is_some()).await;
+    let background = busy.background.unwrap();
+    assert_eq!((background.agents, background.commands, background.others, background.total()), (2, 1, 3, 6));
+    let activity = busy.activity.clone().unwrap();
+    assert_eq!((activity.tool.as_str(), activity.detail.as_deref()), ("Bash", Some("cargotest")));
+
+    fixture.tool.act_with(Outcome::StoppedWith(work));
+    let stopped = within(fixture.connection.stop_other_and_report(&busy)).await.unwrap();
+    assert_eq!((stopped.outcome, stopped.stopped_background), (OtherStopOutcome::Stopped, Some(background)));
+    fixture.tool.act_with(Outcome::Confirmed);
+    let stopped = within(fixture.connection.stop_other_and_report(&busy)).await.unwrap();
+    assert_eq!((stopped.outcome, stopped.stopped_background), (OtherStopOutcome::Stopped, None));
+}
+
 async fn what_a_chat_cannot_do_is_not_sent(way: Way) {
     let fixture = Fixture::start(way, TOOLS[0], chat(&[AgentCapability::Read])).await;
     let looked = fixture.chat().await;
@@ -124,6 +164,7 @@ async fn what_a_chat_cannot_do_is_not_sent(way: Way) {
 async fn a_group_is_named_and_posting_to_it_is_not_sending(way: Way) {
     let member = SourceSession {
         group_name: Some("園藝".to_owned()),
+        group_member_count: Some(3),
         ..chat(&[AgentCapability::PostToGroup])
     };
     let fixture = Fixture::start(way, TOOLS[0], member).await;
@@ -132,6 +173,7 @@ async fn a_group_is_named_and_posting_to_it_is_not_sending(way: Way) {
         (chat.group.as_deref(), chat.can(Ability::PostToGroup), chat.can(Ability::Send)),
         (Some("園藝"), true, false)
     );
+    assert_eq!(chat.group_members, Some(3));
 
     assert_eq!(OutgoingMessage::to_other(&chat, "只給你").unwrap_err(), Error::ActionUnsupported);
     let post = OutgoingMessage::to_group_of(&chat, "大家好").unwrap();
@@ -396,6 +438,7 @@ async fn answer(connection: &Connection, asked: &AgentRequest) -> Result<AnswerO
 
 crate::each_way! {
     a_message_and_a_stop_reach_the_tool_and_say_how_sure_it_is
+    background_work_and_what_stopped_with_the_turn_are_told_apart_from_unknown
     what_a_chat_cannot_do_is_not_sent
     a_group_is_named_and_posting_to_it_is_not_sending
     what_was_not_done_says_why

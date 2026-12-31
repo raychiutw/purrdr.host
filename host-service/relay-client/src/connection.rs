@@ -47,11 +47,12 @@ use crate::sessions::{self, PastSessions};
 use crate::shells::{self, OpenedShell, Shell, ShellId};
 use crate::slash_commands::{self, SlashCommands};
 use crate::source_creation::{
-    self, AgentChoices, AgentFor, BotChat, NewBot, NewBotGroup, NewSourceChat, ProjectId, SourceAgents, SourceBot, SourceChatOutcome, SourceProject,
+    self, AgentChoices, AgentFor, BotChat, NewBot, NewBotGroup, NewPlainChat, NewSourceChat, PlainChatCreated, PlainChatForm, ProjectId, SourceAgents,
+    SourceBot, SourceChatOutcome, SourceProject,
 };
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::status_bar::{self, StatusBar};
-use crate::stop::{self, BackgroundAgent, ForceStopOutcome, OtherStopOutcome, StopOneOutcome, StopReport};
+use crate::stop::{self, BackgroundAgent, ForceStopOutcome, OtherStopOutcome, OtherStopReport, StopOneOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalOpening, TerminalSize};
 use crate::text_files::{self, TextFile, TextSave, TextVersion};
@@ -248,6 +249,23 @@ impl Connection {
         source_creation::create_chat(&self.host, new).await
     }
 
+    /// 新增不屬於專案的一般聊天時要填什麼、可以選哪些 Agent;每次都重新問。需要 [`Capability::PlainChatCreation`]。
+    /// 選了 Agent 之後用 [`Connection::plain_chat_choices`] 看它的模型。
+    pub async fn plain_chat_form(&self, source: &SourceId) -> Result<PlainChatForm, Error> {
+        source_creation::plain_chat_form(&self.host, source).await
+    }
+
+    /// 同 [`Connection::agent_choices`],用在一般聊天。
+    pub async fn plain_chat_choices(&self, source: &SourceId, agent: &AgentKind) -> Result<AgentChoices, Error> {
+        source_creation::plain_chat_choices(&self.host, source, agent).await
+    }
+
+    /// 在來源新增一段不屬於專案的一般聊天,可能要一兩分鐘;資料夾由來源決定。說明原因的錯誤都是什麼都沒建立。
+    /// 重送同 [`Connection::create_source_chat`]。
+    pub async fn create_plain_chat(&self, new: &NewPlainChat) -> Result<PlainChatCreated, Error> {
+        source_creation::create_plain_chat(&self.host, new).await
+    }
+
     /// 新增 Bot 並替它開一段聊天。重送同 [`Connection::create_source_chat`]。
     /// 名稱重複是 [`Error::NameTaken`],不能用是 [`Error::InvalidName`],Bot 功能關閉是 [`Error::FeatureTurnedOff`]。
     pub async fn create_bot(&self, new: &NewBot) -> Result<BotChat, Error> {
@@ -377,6 +395,11 @@ impl Connection {
     /// 停止 herdr 以外的聊天;沒有 [`Ability::Stop`](crate::Ability::Stop) 時是 [`Error::ActionUnsupported`]。和 [`Connection::stop`] 不同,背景工作可能會一起停:
     /// 有的工具只能結束整個 Agent,主機不說是哪一種,停之前先告訴使用者。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn stop_other(&self, chat: &OtherChat) -> Result<OtherStopOutcome, Error> {
+        Ok(stop::stop_other(&self.host, chat).await?.outcome)
+    }
+
+    /// 同 [`Connection::stop_other`],另外說有幾個背景工作跟著停了。
+    pub async fn stop_other_and_report(&self, chat: &OtherChat) -> Result<OtherStopReport, Error> {
         stop::stop_other(&self.host, chat).await
     }
 

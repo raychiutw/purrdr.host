@@ -1,11 +1,11 @@
-//! 在 herdr 以外的來源新增專案對話、Bot 與 Bot 群組。能選什麼都由主機說,這裡不補也不猜。
+//! 在 herdr 以外的來源新增一般聊天、專案對話、Bot 與 Bot 群組。能選什麼都由主機說,這裡不補也不猜。
 
 use std::time::Duration;
 
 use purrdr_protocol::{
     AdeCreatableKind, AgentSourceAddProject, AgentSourceCreate, AgentSourceCreateOptions, AgentSourceCreateOptionsResult, AgentSourceCreateOutcome,
     AgentSourceCreateReason, AgentSourceCreateResult, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat,
-    AgentSourceOpening, AgentSourceProjects, ClientMessage, ServerMessage,
+    AgentSourceNewPlainChat, AgentSourceOpening, AgentSourceProjects, ClientMessage, ServerMessage,
 };
 
 use crate::capability::Capability;
@@ -116,6 +116,15 @@ pub enum ChatOpening {
     Terminal,
 }
 
+impl ChatOpening {
+    fn asked(self) -> AgentSourceOpening {
+        match self {
+            ChatOpening::Chat => AgentSourceOpening::Chat,
+            ChatOpening::Terminal => AgentSourceOpening::Terminal,
+        }
+    }
+}
+
 /// 一種 Agent 的選項。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -189,10 +198,7 @@ impl NewSourceChat {
                 workspace_id,
                 new_workspace_name,
                 agent: agent.as_str().to_owned(),
-                opening: match opening {
-                    ChatOpening::Chat => AgentSourceOpening::Chat,
-                    ChatOpening::Terminal => AgentSourceOpening::Terminal,
-                },
+                opening: opening.asked(),
                 model: None,
                 effort: None,
                 first_message: None,
@@ -214,6 +220,88 @@ impl NewSourceChat {
         self.key = new_key()?;
         Ok(self)
     }
+}
+
+/// 新增不屬於專案的一般聊天時要填的東西。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PlainChatForm {
+    /// 依主機建議的順序。有必填的 [`PlainChatFieldName::Unknown`] 時這個版本填不了,請使用者更新;沒有列的不要給使用者填。
+    pub fields: Vec<PlainChatField>,
+    pub agents: SourceAgents,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PlainChatField {
+    pub name: PlainChatFieldName,
+    pub is_required: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlainChatFieldName {
+    Agent,
+    Opening,
+    Model,
+    Effort,
+    FirstMessage,
+    /// 較新版本才有的欄位。
+    Unknown,
+}
+
+/// 不屬於專案的一般聊天。再送的規則同 [`NewSourceChat`]。
+#[derive(Clone)]
+pub struct NewPlainChat {
+    source: SourceId,
+    chat: AgentSourceNewPlainChat,
+    key: String,
+}
+
+impl std::fmt::Debug for NewPlainChat {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("NewPlainChat").field("source", &self.source).finish_non_exhaustive()
+    }
+}
+
+impl NewPlainChat {
+    pub fn new(source: &SourceId, agent: &AgentKind, opening: ChatOpening) -> Result<Self, Error> {
+        Ok(NewPlainChat {
+            source: source.clone(),
+            chat: AgentSourceNewPlainChat {
+                agent: agent.as_str().to_owned(),
+                opening: opening.asked(),
+                model: None,
+                effort: None,
+                first_message: None,
+            },
+            key: new_key()?,
+        })
+    }
+
+    /// 同 [`NewSourceChat::with_options`],來自 [`Connection::plain_chat_choices`](crate::Connection::plain_chat_choices)。
+    pub fn with_options(mut self, model: Option<&SourceModel>, effort: Option<&str>) -> Result<Self, Error> {
+        (self.chat.model, self.chat.effort) = picked(model, effort);
+        self.key = new_key()?;
+        Ok(self)
+    }
+
+    /// 建立後馬上送的訊息;送到了沒有看 [`PlainChatCreated::first_message`]。內容不同就是新的一個。
+    pub fn with_first_message(mut self, text: &str) -> Result<Self, Error> {
+        self.chat.first_message = Some(text.to_owned());
+        self.key = new_key()?;
+        Ok(self)
+    }
+}
+
+/// 建立好的一般聊天。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PlainChatCreated {
+    /// 和 [`OtherChat::id`](crate::OtherChat::id) 相同;來源還沒列出來時是空的,等列表更新。
+    pub chat: Option<ChatId>,
+    /// 沒有帶第一則訊息時是空的。
+    pub first_message: Option<FirstMessage>,
 }
 
 fn picked(model: Option<&SourceModel>, effort: Option<&str>) -> (Option<String>, Option<String>) {
@@ -474,6 +562,18 @@ pub(crate) async fn create_chat(host: &Host, new: &NewSourceChat) -> Result<Sour
     }
 }
 
+pub(crate) async fn plain_chat_form(_host: &Host, _source: &SourceId) -> Result<PlainChatForm, Error> {
+    Err(Error::ActionUnsupported)
+}
+
+pub(crate) async fn plain_chat_choices(_host: &Host, _source: &SourceId, _agent: &AgentKind) -> Result<AgentChoices, Error> {
+    Err(Error::ActionUnsupported)
+}
+
+pub(crate) async fn create_plain_chat(_host: &Host, _new: &NewPlainChat) -> Result<PlainChatCreated, Error> {
+    Err(Error::ActionUnsupported)
+}
+
 pub(crate) async fn create_bot(host: &Host, new: &NewBot) -> Result<BotChat, Error> {
     let created = create(host, &new.source, &new.key, |request| request.bot = Some(new.bot.clone())).await?;
     let is_not_opened = created.chat_not_opened == Some(true);
@@ -505,6 +605,7 @@ async fn create(host: &Host, source: &SourceId, key: &str, fill: impl FnOnce(&mu
             project: None,
             bot: None,
             bot_group: None,
+            chat: None,
         };
         fill(&mut request);
         ClientMessage::AgentSourceCreate(request)
@@ -542,6 +643,9 @@ mod tests {
         let (source, project) = (SourceId::from("orca".to_owned()), ProjectId("p1".to_owned()));
         let place = ChatPlace::NewWorkspace("fix-login".to_owned());
         let chat = NewSourceChat::new(&source, &project, place, &AgentKind::from("claude".to_owned()), ChatOpening::Chat).unwrap();
+        let printed = format!("{:?}", chat.with_first_message("password is hunter2").unwrap());
+        assert!(printed.contains("orca") && !printed.contains("hunter2"), "{printed}");
+        let chat = NewPlainChat::new(&source, &AgentKind::from("claude".to_owned()), ChatOpening::Chat).unwrap();
         let printed = format!("{:?}", chat.with_first_message("password is hunter2").unwrap());
         assert!(printed.contains("orca") && !printed.contains("hunter2"), "{printed}");
     }
