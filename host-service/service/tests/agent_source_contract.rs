@@ -947,7 +947,8 @@ async fn a_turn_can_be_stopped<R: ActRig>() {
     let first = target(&rig, rig.first()).await;
     rig.begin_turn();
 
-    assert_eq!(act(&rig, &first, Action::Stop, "key").await, Ok(Outcome::Confirmed));
+    let stopped = act(&rig, &first, Action::Stop, "key").await;
+    assert!(matches!(stopped, Ok(Outcome::Confirmed | Outcome::StoppedWith(_))), "{stopped:?}");
     assert_eq!(rig.received(), 1);
 }
 

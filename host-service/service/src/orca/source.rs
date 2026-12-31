@@ -626,7 +626,7 @@ pub(super) async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), Cal
     // 問不到群組只影響群組發言;其他對話照常。
     match groups::rooms(calls).await {
         Ok(rooms) => chats.set_rooms(rooms),
-        Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => {}
+        Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => chats.forget_member_counts(),
         Err(failure @ (CallFailure::NotSent | CallFailure::Disconnected)) => return Err(failure),
     }
     Ok(())

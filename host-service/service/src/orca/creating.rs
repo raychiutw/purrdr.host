@@ -364,62 +364,45 @@ pub(super) async fn create(calls: &OrcaCalls, features: OrcaFeatures, new: NewIn
     }
 }
 
-/// 要開的 Agent 與它的選項。
-#[derive(Clone, Copy)]
-struct Launch<'a> {
-    agent: &'a str,
-    opening: AgentSourceOpening,
-    model: Option<&'a String>,
-    effort: Option<&'a String>,
-    first_message: Option<&'a String>,
-}
-
 /// 開不起來的原因;`workspace` 是 `None` 時看這台電腦預設的。
-async fn trouble(calls: &OrcaCalls, launch: Launch<'_>, workspace: Option<&str>) -> Result<Option<AgentSourceCreateReason>, ActFailure> {
+async fn launch_refusal(calls: &OrcaCalls, new: &AgentSourceNewPlainChat, workspace: Option<&str>) -> Result<Option<AgentSourceCreateReason>, ActFailure> {
     let (agents, _) = agents_for_chats(calls, workspace).await?;
-    let Some(agent) = agents.iter().find(|offered| offered.agent == launch.agent) else {
+    let Some(agent) = agents.iter().find(|offered| offered.agent == new.agent) else {
         return Ok(Some(AgentSourceCreateReason::AgentNotInstalled));
     };
-    if !agent.opens.contains(&launch.opening) {
+    if !agent.opens.contains(&new.opening) {
         return Ok(Some(AgentSourceCreateReason::ChatUnavailable));
     }
     let picked = Picked {
-        model: launch.model,
-        effort: launch.effort,
+        model: new.model.as_ref(),
+        effort: new.effort.as_ref(),
         mode: None,
-        is_chat: launch.opening == AgentSourceOpening::Chat,
+        is_chat: new.opening == AgentSourceOpening::Chat,
     };
-    let has_options = offers(calls, launch.agent, workspace, picked).await?;
+    let has_options = offers(calls, &new.agent, workspace, picked).await?;
     Ok((!has_options).then_some(AgentSourceCreateReason::OptionUnavailable))
 }
 
 async fn create_plain_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSourceNewPlainChat, key: &str) -> Result<CreateEnd, ActFailure> {
     require_plain_chats(calls, features).await?;
-    let new = Launch {
-        agent: &chat.agent,
-        opening: chat.opening,
-        model: chat.model.as_ref(),
-        effort: chat.effort.as_ref(),
-        first_message: chat.first_message.as_ref(),
-    };
-    if let Some(reason) = trouble(calls, new, None).await? {
+    if let Some(reason) = launch_refusal(calls, chat, None).await? {
         return Ok(CreateEnd::Refused(reason));
     }
-    match launch(calls, new, PLAIN_CHATS, key).await {
-        Ok(launched) => Ok(created(calls, features, new, &launched, None).await),
+    match launch(calls, chat, PLAIN_CHATS, key).await {
+        Ok(launched) => Ok(created(calls, features, chat, &launched, None).await),
         Err(failed) => failed.before_anything(),
     }
 }
 
 async fn create_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSourceNewChat, key: &str) -> Result<CreateEnd, ActFailure> {
-    let new = Launch {
-        agent: &chat.agent,
+    let new = &AgentSourceNewPlainChat {
+        agent: chat.agent.clone(),
         opening: chat.opening,
-        model: chat.model.as_ref(),
-        effort: chat.effort.as_ref(),
-        first_message: chat.first_message.as_ref(),
+        model: chat.model.clone(),
+        effort: chat.effort.clone(),
+        first_message: chat.first_message.clone(),
     };
-    if let Some(reason) = trouble(calls, new, chat.workspace_id.as_deref()).await? {
+    if let Some(reason) = launch_refusal(calls, new, chat.workspace_id.as_deref()).await? {
         return Ok(CreateEnd::Refused(reason));
     }
     let (workspace, is_new) = match (&chat.workspace_id, &chat.new_workspace_name) {
@@ -444,8 +427,8 @@ async fn create_chat(calls: &OrcaCalls, features: OrcaFeatures, chat: &AgentSour
     Ok(created(calls, features, new, &launched, Some(workspace)).await)
 }
 
-async fn created(calls: &OrcaCalls, features: OrcaFeatures, new: Launch<'_>, launched: &Value, workspace: Option<String>) -> CreateEnd {
-    let first_message = new.first_message.map(|_| match launched["prompt"]["outcome"].as_str() {
+async fn created(calls: &OrcaCalls, features: OrcaFeatures, new: &AgentSourceNewPlainChat, launched: &Value, workspace: Option<String>) -> CreateEnd {
+    let first_message = new.first_message.as_ref().map(|_| match launched["prompt"]["outcome"].as_str() {
         Some("journaled" | "handed-to-terminal") => AgentSourceFirstMessage::Delivered,
         Some("not-delivered") => AgentSourceFirstMessage::NotDelivered,
         _ => AgentSourceFirstMessage::Unknown,
@@ -488,7 +471,7 @@ async fn asks_about_setup(calls: &OrcaCalls, project: &str) -> bool {
     hooks["setupRunPolicy"] == "ask" && text(&hooks["hooks"]["scripts"], "setup").is_some()
 }
 
-async fn launch(calls: &OrcaCalls, new: Launch<'_>, workspace: &str, key: &str) -> Result<Value, Failed> {
+async fn launch(calls: &OrcaCalls, new: &AgentSourceNewPlainChat, workspace: &str, key: &str) -> Result<Value, Failed> {
     let mut params = json!({
         "operationId": operation_id(key, unix_millis(SystemTime::now())),
         "agent": new.agent,
@@ -496,15 +479,15 @@ async fn launch(calls: &OrcaCalls, new: Launch<'_>, workspace: &str, key: &str) 
         "surface": if new.opening == AgentSourceOpening::Chat { "chat" } else { "terminal" },
         "presentation": "background",
     });
-    let picked = [("model", new.model), ("effort", new.effort)];
+    let picked = [("model", &new.model), ("effort", &new.effort)];
     let picked: serde_json::Map<String, Value> = picked
         .into_iter()
-        .filter_map(|(option, value)| Some((option.to_owned(), json!(value?))))
+        .filter_map(|(option, value)| Some((option.to_owned(), json!(value.as_ref()?))))
         .collect();
     if !picked.is_empty() {
         params["sessionOptions"] = Value::Object(picked);
     }
-    if let Some(message) = new.first_message {
+    if let Some(message) = &new.first_message {
         params["prompt"] = json!({ "text": message, "delivery": "submit" });
     }
     calls.call_within("agent.launchReplay", params, LAUNCH_TIMEOUT).await.map_err(|failure| {

@@ -8,6 +8,7 @@ use super::supervisor::OrcaState;
 use crate::protocol::{AdeCannotCreate, AdeCannotCreateReason, AdeCreatableKind};
 
 pub(super) const BOTS_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const KINDS: [AdeCreatableKind; 4] = [
     AdeCreatableKind::Chat,
     AdeCreatableKind::Project,
@@ -60,7 +61,7 @@ pub(super) async fn plain_chats_trouble(calls: &OrcaCalls, features: OrcaFeature
     if !features.launches {
         return Some(AdeCannotCreateReason::Outdated);
     }
-    let status = calls.call_within("status.get", Value::Null, BOTS_LIST_TIMEOUT).await;
+    let status = calls.call_within("status.get", Value::Null, STATUS_TIMEOUT).await;
     match status.map(|status| status["floatingWorkspaceEnabled"].as_bool()) {
         Ok(Some(true)) => None,
         Ok(Some(false)) => Some(AdeCannotCreateReason::TurnedOff),

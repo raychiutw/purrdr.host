@@ -135,9 +135,9 @@
   - 連線要宣告 `agent-session.background-task-stop.v1`、`…-row-stop.v1` 與 `…-child-views.v1`。少了任何一個,Orca 會把有背景工作說成 `null` 或拿掉 `children`,看起來和沒有一樣。
   - 狀態訂閱的 `children` 只拿來知道該重讀了,不能拿來數:沒有時不帶,也不說完不完整。數量還不是 0 或讀不完整時每 3 秒再讀。沒有動靜的對話不讀,是不知道。
   - Orca 不說一個子 Agent 是不是主 Agent 正在等的,所以等著的也算在 `agents`。
-  - 停止時比對前後的 id,少了的就是一起停的;同一刻自己做完的分不出來。這一輪結束後最多再等 1 秒讓它們停。
-  - 正在用的工具是狀態訂閱的 `toolName` 與 `toolInput`,只在工作中才送,`toolInput` 經核心遮蔽。終端機 Agent 沒有這兩樣(`agent.list` 不帶)。
-- 群組成員數(#611)是 `bots.groups.list` 的 `members` 加 `remoteMembers`,討論串也回整個群組的。
+  - 停止時比對前後的 id,少了的就是一起停的;同一刻自己做完的分不出來。這一輪結束後最多再等 2 秒讓它們停,更晚才停的不算在內;最後一次讀不到就是不知道。
+  - 正在用的工具是狀態訂閱的 `toolName` 與 `toolInput`,只在工作中才送,`toolInput` 經核心遮蔽。終端機 Agent 的在 `session.tabs.listAll` 的 `agentStatus`,跟著清單每 5 秒讀一次;背景工作數 Orca 沒有給終端機 Agent。
+- 群組成員數(#611)是 `bots.groups.list` 的 `members` 加 `remoteMembers`,討論串也回整個群組的。這次問不到群組時是不知道,不留上次的數字。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

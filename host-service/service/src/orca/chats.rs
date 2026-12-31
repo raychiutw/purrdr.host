@@ -10,7 +10,7 @@ use super::groups::Room;
 use super::link::OrcaFeatures;
 use super::prompts::TerminalPrompt;
 use crate::agent_kind::AgentKind;
-use crate::agent_source::{SourceActivity, SourceRequest, SourceSession};
+use crate::agent_source::{BackgroundWork, SourceActivity, SourceRequest, SourceSession};
 use crate::protocol::{AgentCapability, AgentChatKind, AgentSession, AgentStatus, TranscriptStreamEnd};
 use crate::text_format::hex;
 
@@ -211,6 +211,13 @@ impl Chats {
         self.rooms = rooms;
     }
 
+    /// 這次問不到群組:成員數可能變了,其他照舊。
+    pub fn forget_member_counts(&mut self) {
+        for room in &mut self.rooms {
+            room.member_count = None;
+        }
+    }
+
     /// 現在該問一次 Bot 清單時,回傳要交給 [`Chats::set_bots`] 的資料夾工作區對話。
     /// 這些對話變了馬上問;沒變時隔 `max_age` 才問,跟上只改 Bot 不動對話的情況。
     pub fn bots_due(&self, max_age: Duration) -> Option<FolderChats> {
@@ -302,10 +309,8 @@ impl Chats {
                 let room = self.rooms.iter().find(|room| room.has(&row.session_id));
                 let kind = self.kind_of(row, room);
                 let known = self.backgrounds.get(&row.session_id);
-                SourceSession {
-                    background_work: known.and_then(|known| known.background.as_ref()?.work()),
-                    ..row.session(self.summaries.get(&row.session_id), requests, room, kind, self.features)
-                }
+                let work = known.and_then(|known| known.background.as_ref()?.work());
+                row.session(self.summaries.get(&row.session_id), requests, room, kind, work, self.features)
             })
             .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
             .collect()
@@ -327,6 +332,11 @@ impl Chats {
         let tabs = snapshots.flat_map(|snapshot| snapshot["tabs"].as_array().into_iter().flatten());
         let statuses: Vec<&Value> = tabs.filter(|tab| tab["type"] == "terminal").map(|tab| &tab["agentStatus"]).collect();
         for terminal in &mut self.terminals {
+            let own = statuses.iter().find(|status| status["paneKey"] == terminal.pane_key.as_str());
+            let is_working = terminal.session.status == AgentStatus::Working;
+            terminal.session.activity = own
+                .filter(|status| is_working && status["state"] == "working")
+                .and_then(|status| activity(status));
             let id = terminal.session.conversation.as_deref().filter(|_| terminal.is_named_once);
             let mut named = statuses.iter().filter(|status| id.is_some() && status["orcaSessionId"].as_str() == id);
             let only = named
@@ -405,6 +415,7 @@ impl Row {
         requests: Option<&Vec<SourceRequest>>,
         room: Option<&Room>,
         chat_kind: Option<AgentChatKind>,
+        background_work: Option<BackgroundWork>,
         features: OrcaFeatures,
     ) -> SourceSession {
         let launched_in = summary.and_then(|summary| summary["launchDirectory"].as_str()).map(str::to_owned);
@@ -417,8 +428,8 @@ impl Row {
             group_name: room.map(|room| room.name.clone()),
             group_member_count: room.and_then(|room| room.member_count),
             chat_kind,
-            background_work: None,
-            activity: summary.and_then(activity),
+            background_work,
+            activity: summary.filter(|summary| summary["status"] == "working").and_then(activity),
             cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
             runs_here: self.runs_here,
             session: agent_session(self.agent.as_ref(), Some(&self.session_id)),
@@ -431,11 +442,11 @@ impl Row {
     }
 }
 
-fn activity(summary: &Value) -> Option<SourceActivity> {
-    let tool = text(summary, "toolName").filter(|_| status(Some(summary)) == AgentStatus::Working)?;
+/// 對話的狀態摘要與終端機的 `agentStatus` 都這樣說正在用的工具。
+fn activity(reported: &Value) -> Option<SourceActivity> {
     Some(SourceActivity {
-        tool,
-        detail: text(summary, "toolInput"),
+        tool: text(reported, "toolName")?,
+        detail: text(reported, "toolInput"),
     })
 }
 

@@ -1285,7 +1285,11 @@ impl SharedHandlers {
                         let created = self.source_creation().create(request, new, &key).await;
                         creation_reply(request_id, created, ServerMessage::AgentSourceCreateResult)
                     }
-                    (None, _) => error(Some(request_id), ErrorCode::InvalidMessage, "give exactly one of project, bot and bot_group"),
+                    (None, _) => error(
+                        Some(request_id),
+                        ErrorCode::InvalidMessage,
+                        "give exactly one of chat, project, bot and bot_group",
+                    ),
                     (_, None) => error(Some(request_id), ErrorCode::InternalError, "cannot create a request key"),
                 }
             }
