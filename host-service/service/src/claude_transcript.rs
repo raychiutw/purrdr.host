@@ -608,7 +608,7 @@ fn exit_code(text: &str) -> Option<i64> {
     follows_output.then(|| code.trim().parse().ok()).flatten()
 }
 
-/// 「(Bash completed with no output)」視為空;HTML 跳脫只解一次,`<persisted-output>` 內不解;去 ANSI 與前後換行。
+/// 「(Bash completed with no output)」視為空;HTML 跳脫只解一次,`<persisted-output>` 內不解。
 fn shell_stream(raw: &str) -> (String, bool) {
     if raw.trim() == "(Bash completed with no output)" {
         return (String::new(), false);
@@ -625,7 +625,12 @@ fn shell_stream(raw: &str) -> (String, bool) {
         rest = &rest[body_start + close + "</persisted-output>".len()..];
     }
     decoded += &unescape_html(rest);
-    let text = strip_ansi(&decoded).trim_matches(['\r', '\n']).to_owned();
+    shell_text(&decoded)
+}
+
+/// 去 ANSI 與前後換行，超過上限截斷。
+pub(crate) fn shell_text(raw: &str) -> (String, bool) {
+    let text = strip_ansi(raw).trim_matches(['\r', '\n']).to_owned();
     if grapheme_count(&text) <= SHELL_OUTPUT_LIMIT {
         return (text, false);
     }
