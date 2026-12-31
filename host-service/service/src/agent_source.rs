@@ -12,9 +12,9 @@ use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
 use crate::protocol::{
-    AdeCannotCreate, AdeCreatableKind, AdePairingCommands, AdeSetup, AdeState, AgentCapability, AgentControlsState, AgentSession, AgentSourceAgent,
-    AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat,
-    AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
+    AdeCannotCreate, AdeCreatableKind, AdePairingCommands, AdeSetup, AdeState, AgentCapability, AgentChatKind, AgentControlsState, AgentSession,
+    AgentSourceAgent, AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup,
+    AgentSourceNewChat, AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
 };
 use crate::transcript::TranscriptFailure;
 
@@ -292,6 +292,7 @@ pub struct SourceSession {
     pub status: AgentStatus,
     pub title: Option<String>,
     pub group_name: Option<String>,
+    pub chat_kind: Option<AgentChatKind>,
     pub cwd: Option<String>,
     /// Agent 在這台主機上跑;在別台電腦上跑的,這台主機的檔案不是它看得到的。
     pub runs_here: bool,

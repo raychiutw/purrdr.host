@@ -200,6 +200,7 @@ fn source_session(agent: Agent) -> SourceSession {
         status: agent.status,
         title: agent.title,
         group_name: None,
+        chat_kind: None,
         cwd: agent.cwd,
         runs_here: true,
         agent_session_id: agent

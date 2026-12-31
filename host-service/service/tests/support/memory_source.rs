@@ -204,6 +204,7 @@ pub fn session(key: &str) -> SourceSession {
         status: AgentStatus::Idle,
         title: Some(format!("對話 {key}")),
         group_name: None,
+        chat_kind: None,
         cwd: Some("/Users/demo/Projects/seed-list".to_owned()),
         runs_here: true,
         session: None,

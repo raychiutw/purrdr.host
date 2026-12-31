@@ -45,6 +45,13 @@
   - Codex 的核准沒有 `toolName`,只有固定標題(`Run a command?`、`Apply file changes?`)對應成 `Bash`、`apply_patch`,其他標題原樣顯示。
   - 這個 Orca 不收我們的回答時(`invalid_argument` 或沒有這個方法),這條連線不再宣告 `answer`。
   - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
+- 對話的種類(`chat_kind`,#604;讀 Orca 1.4.326 原始碼):
+  - `bots.list` 的每個 Bot 有 `folderWorkspaceId`,它的對話都開在那個資料夾工作區,`agent.list` 的 `worktreeId` 是 `folder:<id>`。Orca 自己也是這樣從對話找 Bot。
+  - `bots.groups.list` 的成員 session(含討論串)是 `bot_group`,優先於資料夾。`bot-group-` 開頭但不在任何群組的、終端機對話、其他資料夾工作區(專案的資料夾)都不帶。
+  - `bots.list` 在背景問,清單與狀態不等它,回來後有變才推送;同時只有一個在途,重新連線時丟掉舊的。問的時機只有清單重讀之後:資料夾工作區的對話有變,或距上次問成功超過 30 秒。沒有資料夾工作區的對話就不問。
+  - Orca 明確拒絕(例如沒有這個方法、不允許)當成問過,照同樣的時機再問;5 秒沒回或斷線不算,下一次清單重讀再問。兩種情況都沿用上次成功的結果。
+  - 重新連上 Orca 時先用上次成功的結果,問到新的再換掉;服務剛啟動時清單先不帶分類。
+  - 只刪除 Bot、沒有其他變化時,靠清單的定期重讀(Orca 支援終端機畫面時 5 秒,否則 30 秒)發現,最晚約 60 秒。群組成員每次清單重讀都重問,刪除群組在下一次重讀就反映。
 - 在 bot 群組發言(`orca/groups.rs`,#499;以下都對真的 Orca 1.4.324 試過,除非另外註明):
   - 群組成員的對話(`bot-group-` 開頭)不能直接送訊息。主機用成員的 session 在 `bots.groups.list` 找出群組與討論串,經 `bots.groups.send` 發言;能力是 `post_to_group`,不是 `send`,舊版 app 不認得就不會提供輸入。
   - 只呼叫 `bots.list`(成員的名字只有這裡有)、`bots.groups.list`、`bots.groups.send`,發言不碰會建立、修改、刪除 bot 或群組的方法(新增在 `orca/creating.rs`)。

@@ -7,7 +7,7 @@ use super::link::OrcaFeatures;
 use super::supervisor::OrcaState;
 use crate::protocol::{AdeCannotCreate, AdeCannotCreateReason, AdeCreatableKind};
 
-const ASK_LIMIT: Duration = Duration::from_secs(5);
+pub(super) const BOTS_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const KINDS: [AdeCreatableKind; 3] = [AdeCreatableKind::Project, AdeCreatableKind::Bot, AdeCreatableKind::BotGroup];
 
 /// 現在能新增的,與不能新增的原因。
@@ -48,7 +48,7 @@ pub(super) async fn kinds(state: OrcaState, calls: Option<OrcaCalls>) -> (Vec<Ad
 }
 
 async fn bots_trouble(calls: &OrcaCalls) -> Option<AdeCannotCreateReason> {
-    match calls.call_within("bots.list", Value::Null, ASK_LIMIT).await {
+    match calls.call_within("bots.list", Value::Null, BOTS_LIST_TIMEOUT).await {
         Ok(listing) if listing["botsEnabled"] == false => Some(AdeCannotCreateReason::TurnedOff),
         Ok(_) => None,
         Err(_) => Some(AdeCannotCreateReason::Unknown),

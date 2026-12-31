@@ -917,6 +917,9 @@ pub struct Agent {
     /// 這段對話現在做得到什麼。有 source 就有(可能是空的,來源不能用時一定是空的);沒列的 app 不顯示入口,送了也會被拒。herdr 的 Agent 不帶,app 照舊判斷,不可當成沒有能力。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<AgentCapability>>,
+    /// 這段對話是 Bot 的,還是 Bot 群組成員的(raychiutw/purrdr.host#604)。只有其他來源的對話可能帶;專案聊天、命令列(終端機)對話、herdr 的 Agent、判斷不出來與舊版主機服務都不帶,app 沒收到就當一般聊天。新版本可能有新的值,不認得的也當一般聊天。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_kind: Option<AgentChatKind>,
     /// 這段對話所屬群組的名稱(raychiutw/purrdr.host#499)。不能從手機在群組發言時也會帶,能不能發言只看 capabilities 的 post_to_group。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_name: Option<String>,
@@ -940,6 +943,18 @@ pub enum AgentCapability {
     Terminal,
     #[serde(rename = "post_to_group")]
     PostToGroup,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// Agent 來源的對話屬於哪一種(raychiutw/purrdr.host#604):bot 是一個 Bot 自己的對話(巡視等背景工作各自一段,也算);bot_group 是 Bot 群組或它的討論串裡某個成員的對話。依來源的 Bot 與群組資料判斷,不看標題或訊息文字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentChatKind {
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "bot_group")]
+    BotGroup,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,

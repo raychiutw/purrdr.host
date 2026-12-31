@@ -1403,10 +1403,20 @@ pub async fn start_service_paired_with_orca(
     home: Option<PathBuf>,
     observer: Option<ObserverOptions>,
 ) -> TestHostService {
+    start_service_paired_with_orca_tuned(herdr_socket, orca, home, observer, |_| {}).await
+}
+
+pub async fn start_service_paired_with_orca_tuned(
+    herdr_socket: HerdrSocket,
+    orca: &fake_orca::FakeOrca,
+    home: Option<PathBuf>,
+    observer: Option<ObserverOptions>,
+    tune: impl FnOnce(&mut purrdr_host_service::orca::OrcaOptions),
+) -> TestHostService {
     use purrdr_host_service::orca::{OrcaOptions, Pairing, PairingStore};
     let state_root = tempfile::tempdir().unwrap();
     PairingStore::new(state_root.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
-    let config = HostServiceConfig {
+    let mut config = HostServiceConfig {
         herdr_cli: HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
         transcripts: TranscriptEnvironment {
             home,
@@ -1422,6 +1432,7 @@ pub async fn start_service_paired_with_orca(
         },
         ..test_config(herdr_socket, state_root.path().to_owned())
     };
+    tune(&mut config.orca);
     start_and_pair(config, state_root).await
 }
 
