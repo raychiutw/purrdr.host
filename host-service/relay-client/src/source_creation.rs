@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use purrdr_protocol::{
-    AdeCreatableKind, AgentSourceAddProject, AgentSourceCreate, AgentSourceCreateOptions, AgentSourceCreateOptionsResult, AgentSourceCreateOutcome,
-    AgentSourceCreateReason, AgentSourceCreateResult, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat,
-    AgentSourceNewPlainChat, AgentSourceOpening, AgentSourceProjects, ClientMessage, ServerMessage,
+    AdeCreatableKind, AgentSourceAddProject, AgentSourceCreate, AgentSourceCreateFieldName, AgentSourceCreateOptions, AgentSourceCreateOptionsResult,
+    AgentSourceCreateOutcome, AgentSourceCreateReason, AgentSourceCreateResult, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup,
+    AgentSourceNewChat, AgentSourceNewPlainChat, AgentSourceOpening, AgentSourceProjects, ClientMessage, ServerMessage,
 };
 
 use crate::capability::Capability;
@@ -407,6 +407,16 @@ pub enum FirstMessage {
     Unknown,
 }
 
+impl FirstMessage {
+    fn of(message: AgentSourceFirstMessage) -> Self {
+        match message {
+            AgentSourceFirstMessage::Delivered => FirstMessage::Delivered,
+            AgentSourceFirstMessage::NotDelivered => FirstMessage::NotDelivered,
+            AgentSourceFirstMessage::Unknown | AgentSourceFirstMessage::Unrecognized => FirstMessage::Unknown,
+        }
+    }
+}
+
 pub(crate) async fn projects(host: &Host, source: &SourceId) -> Result<Vec<SourceProject>, Error> {
     let ask = |request_id| {
         ClientMessage::AgentSourceProjects(AgentSourceProjects {
@@ -438,6 +448,7 @@ pub(crate) async fn projects(host: &Host, source: &SourceId) -> Result<Vec<Sourc
 
 async fn options(
     host: &Host,
+    capability: Capability,
     source: &SourceId,
     kind: AdeCreatableKind,
     agent: Option<&AgentKind>,
@@ -452,7 +463,7 @@ async fn options(
             workspace_id: workspace.map(|workspace| workspace.0.clone()),
         })
     };
-    match host.read_within(OPTIONS_LIMIT, Capability::SourceCreation, Error::ActionRefused, ask).await? {
+    match host.read_within(OPTIONS_LIMIT, capability, Error::ActionRefused, ask).await? {
         ServerMessage::AgentSourceCreateOptionsResult(options) => Ok(options),
         _ => Err(Error::ConnectionFailed),
     }
@@ -469,7 +480,11 @@ impl<'a> AgentFor<'a> {
 
 pub(crate) async fn agents(host: &Host, source: &SourceId, wanted: AgentFor<'_>) -> Result<SourceAgents, Error> {
     let (kind, workspace) = wanted.asked();
-    let options = options(host, source, kind, None, workspace).await?;
+    let options = options(host, Capability::SourceCreation, source, kind, None, workspace).await?;
+    Ok(offered_agents(options))
+}
+
+fn offered_agents(options: AgentSourceCreateOptionsResult) -> SourceAgents {
     let opening = |opening| match opening {
         AgentSourceOpening::Chat => Some(ChatOpening::Chat),
         AgentSourceOpening::Terminal => Some(ChatOpening::Terminal),
@@ -480,18 +495,19 @@ pub(crate) async fn agents(host: &Host, source: &SourceId, wanted: AgentFor<'_>)
         opens: agent.opens.into_iter().filter_map(opening).collect(),
         kind: AgentKind::from(agent.agent),
     });
-    Ok(SourceAgents {
+    SourceAgents {
         agents: agents.collect(),
         default: options.default_agent.map(AgentKind::from),
-    })
+    }
 }
 
 pub(crate) async fn choices(host: &Host, source: &SourceId, wanted: AgentFor<'_>, agent: &AgentKind) -> Result<AgentChoices, Error> {
     let (kind, workspace) = wanted.asked();
-    let choices = options(host, source, kind, Some(agent), workspace)
-        .await?
-        .choices
-        .ok_or(Error::OptionsUnavailable)?;
+    offered_choices(options(host, Capability::SourceCreation, source, kind, Some(agent), workspace).await?)
+}
+
+fn offered_choices(options: AgentSourceCreateOptionsResult) -> Result<AgentChoices, Error> {
+    let choices = options.choices.ok_or(Error::OptionsUnavailable)?;
     let modes = |modes: Vec<String>| modes.iter().filter_map(|mode| PermissionMode::from_controls(mode)).collect();
     let model = |model: purrdr_protocol::AgentSourceModel| SourceModel {
         id: model.value,
@@ -509,7 +525,7 @@ pub(crate) async fn choices(host: &Host, source: &SourceId, wanted: AgentFor<'_>
 }
 
 pub(crate) async fn bots(host: &Host, source: &SourceId) -> Result<Vec<SourceBot>, Error> {
-    let options = options(host, source, AdeCreatableKind::BotGroup, None, None).await?;
+    let options = options(host, Capability::SourceCreation, source, AdeCreatableKind::BotGroup, None, None).await?;
     let bots = options.bots.unwrap_or_default().into_iter().map(|bot| SourceBot {
         id: BotId(bot.id),
         name: printable(&bot.name),
@@ -538,16 +554,15 @@ pub(crate) async fn add_project(host: &Host, source: &SourceId, folder: &str) ->
 }
 
 pub(crate) async fn create_chat(host: &Host, new: &NewSourceChat) -> Result<SourceChatOutcome, Error> {
-    let created = create(host, &new.source, &new.key, |request| request.project = Some(new.chat.clone())).await?;
+    let created = create(host, Capability::SourceCreation, &new.source, &new.key, |request| {
+        request.project = Some(new.chat.clone())
+    })
+    .await?;
     match (created.outcome, created.workspace_id) {
         (AgentSourceCreateOutcome::Created, workspace) => Ok(SourceChatOutcome::Created {
             chat: created.conversation.map(ChatId),
             workspace: workspace.map(ProjectWorkspaceId),
-            first_message: created.first_message.map(|message| match message {
-                AgentSourceFirstMessage::Delivered => FirstMessage::Delivered,
-                AgentSourceFirstMessage::NotDelivered => FirstMessage::NotDelivered,
-                AgentSourceFirstMessage::Unknown | AgentSourceFirstMessage::Unrecognized => FirstMessage::Unknown,
-            }),
+            first_message: created.first_message.map(FirstMessage::of),
         }),
         (AgentSourceCreateOutcome::WorkspaceOnly, Some(workspace)) => Ok(SourceChatOutcome::WorkspaceOnly {
             workspace: ProjectWorkspaceId(workspace),
@@ -562,20 +577,44 @@ pub(crate) async fn create_chat(host: &Host, new: &NewSourceChat) -> Result<Sour
     }
 }
 
-pub(crate) async fn plain_chat_form(_host: &Host, _source: &SourceId) -> Result<PlainChatForm, Error> {
-    Err(Error::ActionUnsupported)
+pub(crate) async fn plain_chat_form(host: &Host, source: &SourceId) -> Result<PlainChatForm, Error> {
+    let options = options(host, Capability::PlainChatCreation, source, AdeCreatableKind::Chat, None, None).await?;
+    let fields = options.fields.iter().flatten().map(|field| PlainChatField {
+        name: match field.name {
+            AgentSourceCreateFieldName::Agent => PlainChatFieldName::Agent,
+            AgentSourceCreateFieldName::Opening => PlainChatFieldName::Opening,
+            AgentSourceCreateFieldName::Model => PlainChatFieldName::Model,
+            AgentSourceCreateFieldName::Effort => PlainChatFieldName::Effort,
+            AgentSourceCreateFieldName::FirstMessage => PlainChatFieldName::FirstMessage,
+            AgentSourceCreateFieldName::Unrecognized => PlainChatFieldName::Unknown,
+        },
+        is_required: field.is_required,
+    });
+    Ok(PlainChatForm {
+        fields: fields.collect(),
+        agents: offered_agents(options),
+    })
 }
 
-pub(crate) async fn plain_chat_choices(_host: &Host, _source: &SourceId, _agent: &AgentKind) -> Result<AgentChoices, Error> {
-    Err(Error::ActionUnsupported)
+pub(crate) async fn plain_chat_choices(host: &Host, source: &SourceId, agent: &AgentKind) -> Result<AgentChoices, Error> {
+    offered_choices(options(host, Capability::PlainChatCreation, source, AdeCreatableKind::Chat, Some(agent), None).await?)
 }
 
-pub(crate) async fn create_plain_chat(_host: &Host, _new: &NewPlainChat) -> Result<PlainChatCreated, Error> {
-    Err(Error::ActionUnsupported)
+pub(crate) async fn create_plain_chat(host: &Host, new: &NewPlainChat) -> Result<PlainChatCreated, Error> {
+    let fill = |request: &mut AgentSourceCreate| request.chat = Some(new.chat.clone());
+    let created = create(host, Capability::PlainChatCreation, &new.source, &new.key, fill).await?;
+    let first_message = created.first_message.map(FirstMessage::of);
+    Ok(PlainChatCreated {
+        chat: opened(created)?,
+        first_message,
+    })
 }
 
 pub(crate) async fn create_bot(host: &Host, new: &NewBot) -> Result<BotChat, Error> {
-    let created = create(host, &new.source, &new.key, |request| request.bot = Some(new.bot.clone())).await?;
+    let created = create(host, Capability::SourceCreation, &new.source, &new.key, |request| {
+        request.bot = Some(new.bot.clone())
+    })
+    .await?;
     let is_not_opened = created.chat_not_opened == Some(true);
     Ok(match opened(created)? {
         Some(chat) => BotChat::Opened(chat),
@@ -585,7 +624,12 @@ pub(crate) async fn create_bot(host: &Host, new: &NewBot) -> Result<BotChat, Err
 }
 
 pub(crate) async fn create_bot_group(host: &Host, new: &NewBotGroup) -> Result<Option<ChatId>, Error> {
-    opened(create(host, &new.source, &new.key, |request| request.bot_group = Some(new.group.clone())).await?)
+    opened(
+        create(host, Capability::SourceCreation, &new.source, &new.key, |request| {
+            request.bot_group = Some(new.group.clone())
+        })
+        .await?,
+    )
 }
 
 fn opened(created: AgentSourceCreateResult) -> Result<Option<ChatId>, Error> {
@@ -596,7 +640,13 @@ fn opened(created: AgentSourceCreateResult) -> Result<Option<ChatId>, Error> {
     }
 }
 
-async fn create(host: &Host, source: &SourceId, key: &str, fill: impl FnOnce(&mut AgentSourceCreate)) -> Result<AgentSourceCreateResult, Error> {
+async fn create(
+    host: &Host,
+    capability: Capability,
+    source: &SourceId,
+    key: &str,
+    fill: impl FnOnce(&mut AgentSourceCreate),
+) -> Result<AgentSourceCreateResult, Error> {
     let ask = |request_id| {
         let mut request = AgentSourceCreate {
             request_id,
@@ -610,7 +660,7 @@ async fn create(host: &Host, source: &SourceId, key: &str, fill: impl FnOnce(&mu
         fill(&mut request);
         ClientMessage::AgentSourceCreate(request)
     };
-    match host.change(Capability::SourceCreation, CREATE_LIMIT, Error::ActionRefused, ask).await? {
+    match host.change(capability, CREATE_LIMIT, Error::ActionRefused, ask).await? {
         ServerMessage::AgentSourceCreateResult(result) => Ok(result),
         _ => Err(Error::OutcomeUnknown),
     }

@@ -191,7 +191,7 @@ pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherSto
             };
             Ok(OtherStopReport {
                 outcome,
-                stopped_background: None,
+                stopped_background: result.stopped_background.as_ref().and_then(BackgroundWork::of),
             })
         }
         _ => Err(Error::OutcomeUnknown),

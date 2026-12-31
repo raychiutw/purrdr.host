@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use purrdr_protocol::{Agent, AgentCapability, AgentSourceState, AgentsListResult, ErrorCode, ServerMessage};
+use purrdr_protocol::{Agent, AgentActivity, AgentBackgroundWork, AgentCapability, AgentSourceState, AgentsListResult, ErrorCode, ServerMessage};
 
 use crate::capability::Capability;
 use crate::chats::{self, ChatId, ChatStatus, LastMessage, printable, shown};
@@ -132,6 +132,16 @@ pub struct BackgroundWork {
 }
 
 impl BackgroundWork {
+    /// 數字不合理時當成不知道。
+    pub(crate) fn of(work: &AgentBackgroundWork) -> Option<Self> {
+        let count = |count: i64| u64::try_from(count).ok();
+        Some(BackgroundWork {
+            agents: count(work.agents)?,
+            commands: count(work.shells)?,
+            others: count(work.others)?,
+        })
+    }
+
     pub fn total(&self) -> u64 {
         self.agents.saturating_add(self.commands).saturating_add(self.others)
     }
@@ -145,6 +155,15 @@ pub struct Activity {
     pub tool: String,
     /// 工具內容的摘要,例如指令,主機已遮蔽機密;來源沒說時是空的。
     pub detail: Option<String>,
+}
+
+impl Activity {
+    fn of(activity: AgentActivity) -> Option<Self> {
+        Some(Activity {
+            tool: shown(Some(activity.tool))?,
+            detail: shown(activity.detail),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -233,9 +252,9 @@ fn other_chat(agent: Agent, sources: &[ChatSource]) -> Option<OtherChat> {
         status: ChatStatus::of(agent.status),
         abilities: agent.capabilities.unwrap_or_default().into_iter().filter_map(Ability::of).collect(),
         group: shown(agent.group_name),
-        group_members: None,
-        background: None,
-        activity: None,
+        group_members: agent.group_member_count.and_then(|count| u64::try_from(count).ok()),
+        background: agent.background_work.and_then(|work| BackgroundWork::of(&work)),
+        activity: agent.activity.and_then(Activity::of),
         folder: agent.cwd.filter(|folder| !folder.is_empty() && printable(folder) == *folder),
         conversation: agent.conversation.map(ConversationId::of_reference),
         last_message: None,
