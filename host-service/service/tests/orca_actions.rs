@@ -85,7 +85,7 @@ async fn a_message_reaches_the_chat_the_way_orca_expects_it() {
     agent_until(&mut client, |agent| agent["status"] == "working").await;
 }
 
-async fn stop(client: &mut TestClient) -> Value {
+pub(crate) async fn stop(client: &mut TestClient) -> Value {
     client
         .request(json!({"type": "agent.stop", "request_id": "stop", "pane_id": CHAT, "target": "turn", "expected_session": SESSION}))
         .await
