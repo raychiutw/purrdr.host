@@ -609,6 +609,17 @@ impl AgentSource for OrcaSource {
         .boxed()
     }
 
+    fn is_between_agents(&self, conversation: &str) -> BoxFuture<'static, bool> {
+        let found = self.conversation(conversation);
+        async move {
+            match found {
+                Ok((_, Found::Chat(conversation))) => conversation.is_between_agents().await,
+                _ => false,
+            }
+        }
+        .boxed()
+    }
+
     fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult> {
         self.acts.run(key, self.clone().act_now(target, action, key.to_owned()))
     }

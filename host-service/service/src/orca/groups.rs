@@ -16,6 +16,7 @@ const PREAMBLE: &str = "You are responding in the shared group ";
 const HISTORY_END: &str = "\n</quoted_room_history>\n\n";
 const OWN_WORDS: &str = "Original human instruction (room message ";
 const LABEL_END: &str = "):\n";
+const MENTIONED: &str = " mentioned you with @";
 
 /// 一個群組,或群組裡的一個討論串。
 #[derive(Debug, Clone, PartialEq)]
@@ -132,15 +133,28 @@ fn message_id(key: &str) -> String {
     format!("{}-{}-{}-{}-{}", &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..32])
 }
 
+/// Orca 交給成員的訊息裡,群組說明與紀錄之後的部分。
+fn after_history(text: &str) -> Option<&str> {
+    Some(text.strip_prefix(PREAMBLE)?.split_once(HISTORY_END)?.1)
+}
+
+/// 點名這個成員接話的另一個成員;使用者直接說的是 `None`。
+pub(super) fn asked_by(text: &str) -> Option<&str> {
+    Some(after_history(text)?.lines().next()?.split_once(MENTIONED)?.0)
+}
+
+/// 不是使用者說的、Orca 轉進群組的內容。
+pub(super) fn passed_on(text: &str) -> Option<&str> {
+    Some(after_history(text)?.split_once(LABEL_END)?.1)
+}
+
 /// Orca 交給成員的訊息裡,使用者在群組打的那一段。
 pub(super) fn own_words(text: &str) -> Option<&str> {
     let head = text.strip_prefix(PREAMBLE)?;
     let (_, head) = quoted_name(head)?;
-    let (name, head) = quoted_name(head.strip_prefix(" as ")?)?;
-    let (_, after) = head.split_once(HISTORY_END)?;
-    let (handoff, words) = after.split_once(OWN_WORDS)?;
-    let (_, words) = words.split_once(LABEL_END)?;
-    (handoff.is_empty() || handoff.ends_with("\n\n")).then(|| words.strip_prefix(asking(&name).as_str()).unwrap_or(words))
+    let (name, _) = quoted_name(head.strip_prefix(" as ")?)?;
+    let (_, words) = after_history(text)?.strip_prefix(OWN_WORDS)?.split_once(LABEL_END)?;
+    Some(words.strip_prefix(asking(&name).as_str()).unwrap_or(words))
 }
 
 fn quoted_name(text: &str) -> Option<(String, &str)> {

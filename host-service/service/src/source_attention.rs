@@ -15,6 +15,7 @@ use crate::device_store::DeviceStore;
 use crate::protocol::AgentStatus;
 use crate::update_push::{HttpPushTransport, pairings};
 
+const DONE: &str = "done";
 const PREVIEW_MESSAGES: usize = 20;
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -53,7 +54,22 @@ impl SourcePushes {
             };
             let mut pairings = pairings(&home.join(".purrdr"));
             pairings.retain(|pairing| pairing.push_device_id().is_some_and(|id| accepting.contains(&id)));
-            let mut preview_source = || runtime.block_on(last_reply(source.as_ref(), conversation.as_deref()?));
+            if pairings.is_empty() {
+                return;
+            }
+            let read = || runtime.block_on(last_reply(source.as_ref(), conversation.as_deref()));
+            // Agent 之間的事做完、或沒有話要說,就不通知;讀不到時照常送,不漏掉通知。
+            if status == DONE && runtime.block_on(is_between_agents(source.as_ref(), conversation.as_deref())) {
+                return;
+            }
+            let mut finished_with = (status == DONE).then(read);
+            if matches!(finished_with, Some(LastReply::Quiet)) {
+                return;
+            }
+            let mut preview_source = || match finished_with.take().unwrap_or_else(read) {
+                LastReply::Text(text) => Some(text),
+                LastReply::Quiet | LastReply::Unknown => None,
+            };
             agent_push::send_to(
                 &pairings,
                 &mut HttpPushTransport::default(),
@@ -149,17 +165,38 @@ impl SourceAttention {
     }
 }
 
-async fn last_reply(source: &dyn AgentSource, conversation: &str) -> Option<String> {
+/// 主 Agent 最後說的話。
+enum LastReply {
+    Text(String),
+    /// 表示這一輪沒有要說的話。
+    Quiet,
+    /// 讀不到,或最後不是 Agent 說的話。
+    Unknown,
+}
+
+async fn is_between_agents(source: &dyn AgentSource, conversation: Option<&str>) -> bool {
+    let Some(conversation) = conversation else { return false };
+    let checked = tokio::time::timeout(PREVIEW_TIMEOUT, source.is_between_agents(conversation)).await;
+    checked.unwrap_or(false)
+}
+
+async fn last_reply(source: &dyn AgentSource, conversation: Option<&str>) -> LastReply {
+    let Some(conversation) = conversation else { return LastReply::Unknown };
     let request = ReadRequest {
         at: ReadAt::Latest,
         limit: PREVIEW_MESSAGES,
         max_bytes: None,
         agent_messages: true,
     };
-    let reading = tokio::time::timeout(PREVIEW_TIMEOUT, source.read(conversation, request)).await.ok()?.ok()?;
+    let Ok(Ok(reading)) = tokio::time::timeout(PREVIEW_TIMEOUT, source.read(conversation, request)).await else {
+        return LastReply::Unknown;
+    };
     if ends_quietly(&reading.page) {
-        return None;
+        return LastReply::Quiet;
     }
     let preview = preview_of_page(&reading.page, String::new(), None);
-    preview.text.filter(|_| preview.is_from_user == Some(false))
+    preview
+        .text
+        .filter(|_| preview.is_from_user == Some(false))
+        .map_or(LastReply::Unknown, LastReply::Text)
 }
