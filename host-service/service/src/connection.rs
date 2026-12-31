@@ -73,9 +73,9 @@ use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
     AdeStatusResult, Agent, AgentActionOutcome, AgentBackgroundResult, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome,
     AgentStopResult, AgentStopTarget, AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult,
-    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, ErrorReason, EventsEnded, EventsSubscribe, EventsSubscribeResult,
-    EventsUnsubscribeResult, FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult,
-    FileUploadStart, FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
+    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult,
+    FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
+    FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
     FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
     HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, HerdrUpdateResult, HerdrUpdateStatusResult, PROTOCOL_VERSION, PairedDevice,
     PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
@@ -3945,10 +3945,7 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
     match failure {
         FolderUploadFailure::TooLarge(message) => error(Some(request_id), ErrorCode::UploadTooLarge, &message),
         FolderUploadFailure::Invalid(message) => error(Some(request_id), ErrorCode::InvalidMessage, &message),
-        FolderUploadFailure::UnusableName => ServerMessage::ErrorMessage(ErrorMessage {
-            reason: Some(ErrorReason::NameNotAllowed),
-            ..error_message(Some(request_id), ErrorCode::InvalidMessage, files_api::UNUSABLE_NAME)
-        }),
+        FolderUploadFailure::UnusableName => ServerMessage::ErrorMessage(file_replacement::refusal_message(request_id, file_replacement::UNUSABLE_NAME)),
         FolderUploadFailure::NotFound => error(Some(request_id), ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"),
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
         FolderUploadFailure::KindMismatch => error(Some(request_id), ErrorCode::FilesKindMismatch, "a folder with the same name is there"),

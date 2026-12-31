@@ -107,11 +107,14 @@ pub const MAXIMUM_NAME_BYTES: usize = 200;
 
 /// 檢查檔名;`folder` 是已解析的目標資料夾(`.git/config` 這類要連資料夾一起看)。
 pub fn check_file_name(folder: &str, name: &str, windows: bool) -> Result<(), NameProblem> {
-    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") || name == "." {
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
         return Err(NameProblem::Invalid);
     }
     if name.len() > MAXIMUM_NAME_BYTES || !is_usable_name(name, windows) {
         return Err(NameProblem::Unusable);
+    }
+    if name.contains("..") {
+        return Err(NameProblem::Invalid);
     }
     let folded_name = folded(name);
     if SENSITIVE_FILE_NAMES.contains(&folded_name.as_str()) || is_excluded_text(&format!("{folder}/{name}")) {

@@ -279,12 +279,18 @@ pub struct UpdateRecord {
 }
 
 impl UpdateRecord {
-    /// 是失敗,而那個版本或更新的後來裝好了(例如重新執行安裝程式)。
-    pub(crate) fn is_failure_of(&self, installed: Version) -> bool {
+    /// 是失敗,而之後裝了別的版本(例如重新執行安裝程式)。
+    pub(crate) fn is_failure_before(&self, installed: Version) -> bool {
         self.details.as_ref().is_some_and(|details| {
-            let target = details.to_version.as_ref().and_then(|version| version.parse::<Version>().ok());
-            matches!(details.outcome, RecordedOutcome::Failed(_)) && target.is_some_and(|target| target <= installed)
+            let changed = details.installed.as_ref().is_some_and(|before| *before != installed.to_string());
+            matches!(details.outcome, RecordedOutcome::Failed(_)) && changed
         })
+    }
+
+    fn is_failed_start_of(&self, version: Version) -> bool {
+        self.details
+            .as_ref()
+            .is_some_and(|details| details.outcome == RecordedOutcome::Failed(FailedStep::Start) && details.to_version.as_ref() == Some(&version.to_string()))
     }
 }
 
@@ -296,6 +302,8 @@ pub struct UpdateDetails {
     pub outcome: RecordedOutcome,
     /// 想更新到的版本。
     pub to_version: Option<String>,
+    /// 開始時已安裝的版本。
+    pub installed: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -693,7 +701,8 @@ pub struct Updater<R: ReleaseSource, L: InstallLocation> {
     /// 這次只看這個頻道的最新版(`update --check --channel`),不改安裝紀錄。
     channel_override: Option<Channel>,
     is_by_hand: bool,
-    /// 這次想更新到的版本與進行到的步驟,失敗時記下來。
+    /// 開始時已安裝的版本、想更新到的版本與進行到的步驟,失敗時記下來。
+    installed: Option<Version>,
     target: Option<Version>,
     step: FailedStep,
 }
@@ -705,6 +714,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             location,
             channel_override: None,
             is_by_hand: false,
+            installed: None,
             target: None,
             step: FailedStep::Check,
         }
@@ -732,6 +742,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             id,
             outcome,
             to_version: self.target.map(|version| version.to_string()),
+            installed: self.installed.map(|version| version.to_string()),
         });
         self.location.record_result(&UpdateRecord {
             checked_at: SystemTime::now(),
@@ -752,6 +763,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
 
     /// 新的一次檢查或更新。
     fn begin(&mut self) {
+        self.installed = None;
         self.target = None;
         self.step = FailedStep::Check;
     }
@@ -762,6 +774,7 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             Err(UpdateError::NotInstalled) => None,
             installed => Some(installed?),
         };
+        self.installed = installed;
         let (auto_update, last_result, channel) = match installed {
             Some(_) => (Some(self.location.auto_update()?), self.location.last_result(), self.location.channel()?),
             None => (None, None, Channel::Stable),
@@ -853,6 +866,12 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
                 }
             },
         };
+        // 退回的原因還在紀錄裡時留著。
+        if let AutomaticOutcome::Skipped(version) = &outcome
+            && self.location.last_result().is_some_and(|last| last.is_failed_start_of(*version))
+        {
+            return outcome;
+        }
         let (result, recorded) = match &outcome {
             AutomaticOutcome::UpToDate(installed) => (format!("up to date ({installed})"), RecordedOutcome::UpToDate),
             AutomaticOutcome::Failed(error) => (format!("check failed: {}", error.summary()), self.failed(error)),

@@ -327,8 +327,8 @@ async fn stop_workflow_in_pane(state: &HerdrState, environment: &TranscriptEnvir
     let (name, task) = match standing {
         Ok(WorkflowStanding::Running { name, task }) => (name, task),
         Ok(WorkflowStanding::Ambiguous) => return Ok(Report::without_counts(AgentStopOutcome::Ambiguous)),
-        Ok(WorkflowStanding::Gone) => return Ok(Report::without_counts(AgentStopOutcome::Gone)),
-        Err(_) => return Ok(Report::without_counts(AgentStopOutcome::Unreadable)),
+        Ok(WorkflowStanding::Ended) => return Ok(Report::without_counts(AgentStopOutcome::Gone)),
+        Ok(WorkflowStanding::Unknown) | Err(_) => return Ok(Report::without_counts(AgentStopOutcome::Unreadable)),
     };
     let mut pane = LivePane::new(state.client(), pane_id);
     let seen = agent_stop_one::stop_one(&mut pane, &Target::workflow(&name)).await;

@@ -108,7 +108,7 @@ impl<S: HostSystem> HostServiceManagement for InstalledServiceManagement<S> {
         let installed = check.installed;
         check.last_result = check
             .last_result
-            .filter(|last| !installed.is_some_and(|installed| last.is_failure_of(installed)));
+            .filter(|last| !installed.is_some_and(|installed| last.is_failure_before(installed)));
         if let Some(last) = &mut check.last_result {
             last.result = hide_home(&last.result, &self.environment.home);
         }

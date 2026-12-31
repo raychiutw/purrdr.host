@@ -52,6 +52,7 @@ impl Installed {
                 id: "a1".to_owned(),
                 outcome: RecordedOutcome::Failed(FailedStep::Start),
                 to_version: Some("0.5.1".to_owned()),
+                installed: Some("0.5.0".to_owned()),
             }),
         });
     }

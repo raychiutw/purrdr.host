@@ -110,6 +110,12 @@ pub(crate) fn reason(code: ErrorCode, requested: &[&str]) -> Option<ErrorReason>
     (code == ErrorCode::InvalidMessage && requested.iter().all(is_path)).then_some(ErrorReason::NameNotAllowed)
 }
 
+/// 同 [`reason`],但 `requested` 是已經有的項目:控制字元的名稱是主機不處理,不是系統不收。
+pub(crate) fn reason_about_existing(code: ErrorCode, requested: &[&str]) -> Option<ErrorReason> {
+    let has_control = requested.iter().any(|path| path.chars().any(char::is_control));
+    reason(code, requested).filter(|_| !has_control)
+}
+
 /// 對 `requested` 做的事失敗了;名稱不能用時說明原因。
 pub(crate) fn error_about(request_id: String, code: ErrorCode, message: &str, requested: &str) -> ServerMessage {
     ServerMessage::ErrorMessage(ErrorMessage {

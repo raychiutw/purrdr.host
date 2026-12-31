@@ -164,7 +164,7 @@ fn recent_transcripts(main: &Path, started: SystemTime, works: &mut OpenWorks) -
     let work = caught_up(works, main)?;
     let folder = subagents_folder(main);
     let runs = entries(&folder.join("workflows")).map(|run| {
-        let is_running = work.workflow(&name_of(&run)) != WorkflowStanding::Gone;
+        let is_running = matches!(work.workflow(&name_of(&run)), WorkflowStanding::Running { .. } | WorkflowStanding::Ambiguous);
         (run, is_running)
     });
     let folders: Vec<(PathBuf, bool)> = std::iter::once((folder, true)).chain(runs).collect();

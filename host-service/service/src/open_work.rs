@@ -64,8 +64,9 @@ pub(crate) enum WorkflowStanding {
     },
     /// 還在跑,但畫面上分不出是哪一個。
     Ambiguous,
-    /// 結束了,或這份紀錄沒有它。
-    Gone,
+    Ended,
+    /// 這份紀錄沒有它。
+    Unknown,
 }
 
 impl OpenWork {
@@ -128,7 +129,8 @@ impl OpenWork {
     pub fn workflow(&self, run: &str) -> WorkflowStanding {
         let is_running = |workflow: &&Workflow| self.has_ended(&workflow.task) == Some(false);
         let Some(found) = self.workflows.iter().filter(is_running).find(|workflow| workflow.run == run) else {
-            return WorkflowStanding::Gone;
+            let was_launched = self.workflows.iter().any(|workflow| workflow.run == run);
+            return if was_launched { WorkflowStanding::Ended } else { WorkflowStanding::Unknown };
         };
         let same_names = self.workflows.iter().filter(is_running).filter(|other| is_shown_as(&other.name, &found.name));
         if found.name.trim().is_empty() || same_names.count() > 1 {

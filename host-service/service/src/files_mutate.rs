@@ -16,7 +16,7 @@ use crate::files_api::{self, TreeCounts, code_name, error, io_code, scope_code};
 use crate::files_transfer::{self, Mode};
 use crate::folder_upload_policy::{is_impossible_name, is_usable_name};
 use crate::protocol::{
-    ClientMessage, ErrorCode, FileConflictChoice, FileConflictResult, FilesCount, FilesDelete, FilesDeleteResult, FilesItemResult, FilesMkdir,
+    ClientMessage, ErrorCode, ErrorMessage, FileConflictChoice, FileConflictResult, FilesCount, FilesDelete, FilesDeleteResult, FilesItemResult, FilesMkdir,
     FilesMkdirResult, FilesRename, FilesRenameResult, ServerMessage,
 };
 
@@ -156,7 +156,10 @@ impl Context<'_> {
                 path: request.path,
                 conflict,
             }),
-            Err(code) => files_api::error_about(request.request_id, code, "files.rename failed", &request.path),
+            Err(code) => ServerMessage::ErrorMessage(ErrorMessage {
+                reason: files_api::reason_about_existing(code, &[&request.path]),
+                ..files_api::error_message(Some(request.request_id), code, "files.rename failed")
+            }),
         }
     }
 
