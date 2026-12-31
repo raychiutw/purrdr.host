@@ -1042,6 +1042,29 @@ impl FakeOrca {
         self.change_chats(members);
     }
 
+    /// 一個有自己資料夾工作區的 Bot(Orca 1.4.326:`bots.list` 的 `folderWorkspaceId`)。
+    pub fn add_bot(&self, name: &str, workspace: &str) {
+        self.change_chats(|chats| {
+            chats
+                .bots
+                .push(json!({ "id": format!("bot-{name}"), "name": name, "folderWorkspaceId": workspace }))
+        });
+    }
+
+    pub fn remove_bot(&self, name: &str) {
+        self.change_chats(|chats| chats.bots.retain(|bot| bot["name"] != name));
+    }
+
+    pub fn delete_groups(&self) {
+        self.change_chats(|chats| chats.groups.clear());
+    }
+
+    /// 開在資料夾工作區裡的對話;`agent.list` 的 `worktreeId` 是 `folder:<id>`。
+    pub fn open_folder_chat(&self, root: &str, session: &str, workspace: &str) {
+        self.open_chat(root, session);
+        self.change_row(root, json!({ "worktreeId": format!("folder:{workspace}"), "workspace": workspace }));
+    }
+
     pub fn change_group(&self, change: impl FnOnce(&mut Value)) {
         self.change_chats(|chats| change(&mut chats.groups[0]));
     }
