@@ -64,7 +64,7 @@ fn creation() -> Creation {
             ]),
             fields: Some(vec![
                 field(AgentSourceCreateFieldName::Agent, true),
-                field(AgentSourceCreateFieldName::Unrecognized, false),
+                field(AgentSourceCreateFieldName::Model, false),
                 field(AgentSourceCreateFieldName::FirstMessage, false),
             ]),
         },
@@ -274,7 +274,7 @@ async fn a_plain_chat_needs_no_project_and_is_not_made_twice(way: Way) {
         fields,
         [
             (PlainChatFieldName::Agent, true),
-            (PlainChatFieldName::Unknown, false),
+            (PlainChatFieldName::Model, false),
             (PlainChatFieldName::FirstMessage, false)
         ]
     );
