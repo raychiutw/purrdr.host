@@ -1,0 +1,11 @@
+{
+  "type": "agent.stop.result",
+  "request_id": "r1",
+  "target": "turn",
+  "outcome": "stopped",
+  "stopped_background": {
+    "agents": 2,
+    "shells": 0,
+    "others": 0
+  }
+}
