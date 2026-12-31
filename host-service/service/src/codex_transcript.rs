@@ -45,7 +45,17 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
     let call_id = || string(payload, "call_id").map(str::to_owned);
     match (string(&object, "type"), kind) {
         (Some("event_msg"), "image_generation_end") => message(Role::Assistant, false, generated_image(payload).into_iter().collect()),
-        (Some("event_msg"), "item_completed") => message(Role::User, false, user_shell_parts(payload.get("item"))),
+        (Some("event_msg"), "item_completed") => {
+            let Some((input, output)) = user_shell(payload.get("item")) else {
+                return Vec::new();
+            };
+            let mut messages = message(Role::User, false, vec![input]);
+            messages.extend(message(Role::System, false, vec![output]).into_iter().map(|output| TranscriptMessage {
+                id: format!("{}:output", output.id),
+                ..output
+            }));
+            messages
+        }
         (Some("response_item"), "message") => {
             if string(payload, "channel") == Some("analysis") {
                 return Vec::new();
@@ -315,28 +325,24 @@ fn question_item_call_id(item_id: &str) -> Option<String> {
         .flatten()
 }
 
-/// 使用者以 `!` 執行的指令。Codex 另外寫給模型看的 `<user_shell_command>` 是同一次的重複，也可能截斷過，不用。
-fn user_shell_parts(item: Option<&Value>) -> Vec<TranscriptPart> {
-    let Some(item) = item.and_then(Value::as_object) else {
-        return Vec::new();
-    };
+/// 使用者以 `!` 執行的指令與輸出。Codex 另外寫給模型看的 `<user_shell_command>` 是同一次的重複，也可能截斷過，不用。
+fn user_shell(item: Option<&Value>) -> Option<(TranscriptPart, TranscriptPart)> {
+    let item = item?.as_object()?;
     if string(item, "type") != Some("CommandExecution") || string(item, "source") != Some("user_shell") {
-        return Vec::new();
+        return None;
     }
-    let argv = strings(item.get("command")).unwrap_or_default();
-    let Some(command) = argv.last().map(|command| command.trim()).filter(|command| !command.is_empty()) else {
-        return Vec::new();
-    };
+    let command = strings(item.get("command"))?.last()?.trim();
+    if command.is_empty() {
+        return None;
+    }
     let (stdout, is_truncated) = shell_text(string(item, "aggregated_output").unwrap_or_default());
-    vec![
-        TranscriptPart::ShellInput { command: command.to_owned() },
-        TranscriptPart::ShellOutput {
-            stdout,
-            stderr: String::new(),
-            is_truncated,
-            exit_code: item.get("exit_code").and_then(Value::as_i64),
-        },
-    ]
+    let output = TranscriptPart::ShellOutput {
+        stdout,
+        stderr: String::new(),
+        is_truncated,
+        exit_code: item.get("exit_code").and_then(Value::as_i64),
+    };
+    Some((TranscriptPart::ShellInput { command: command.to_owned() }, output))
 }
 
 /// Codex 記明是使用者打的(`user.text`)`<user_shell_command>` 文字，不是它自己加的標記。
