@@ -6,12 +6,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use purrdr_host_service::HostServiceConfig;
+use purrdr_host_service::agent_source::Unavailable;
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
 use purrdr_host_service::orca::OrcaOptions;
 use purrdr_relay_client::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreateReason, Connection, CreatableKind};
 use serde_json::Value;
 use support::fake_orca::FakeOrca;
+use support::memory_source::MemorySource;
 use support::relay_host::{RelayHost, Way, within};
 use tempfile::TempDir;
 
@@ -65,13 +67,55 @@ async fn the_ades_of_the_host_are_listed_again_each_time(way: Way) {
     assert_eq!((only_herdr[0].name.as_str(), only_herdr[0].version.as_deref()), ("herdr", Some("0.9.5")));
     assert_eq!((only_herdr[1].name.as_str(), only_herdr[1].version.as_deref()), ("Orca", None));
 
+    assert!(only_herdr.iter().all(|ade| ade.pairing_commands.is_none()));
+
     install_orca(&computer);
     let unpaired = within(connection.ades()).await.unwrap();
     assert_eq!(states(&unpaired), [herdr, ("orca", AdeState::NotPaired)]);
+    assert_eq!(
+        commands(&unpaired),
+        [None, Some(("orca pair --mobile --address 127.0.0.1", "purrdr orca connect"))]
+    );
 
     orca_command(&host.service, "connect", &orca.link());
     let both = ades_until(&connection, |ades| ades[1].state == AdeState::Available).await;
     assert_eq!((both[0].state, both[1].version.as_deref()), (AdeState::Available, Some("1.4.319")));
+    assert_eq!(commands(&both), [None, None]);
+}
+
+fn commands(ades: &[Ade]) -> Vec<Option<(&str, &str)>> {
+    let shown = ades.iter().map(|ade| ade.pairing_commands.as_ref());
+    shown
+        .map(|commands| commands.map(|commands| (commands.create_link.as_str(), commands.connect.as_str())))
+        .collect()
+}
+
+async fn a_tool_of_any_name_brings_its_own_pairing_commands(way: Way) {
+    let nestor = MemorySource::new("nestor", "Nestor", vec![]);
+    nestor.is_paired_with("nest link --local", "purrdr nestor connect");
+    let quill = MemorySource::new("quill", "Quill", vec![]);
+    let sources = [nestor.clone(), quill.clone()];
+    let configure = move |config| HostServiceConfig {
+        agent_sources: sources.iter().map(|source| source.clone() as _).collect(),
+        ..config
+    };
+    let host = RelayHost::start_with(herdr_with(snapshot(&[])).await, configure).await;
+    let connection = host.connect_read_only(way).await;
+    for (why, state, expected) in [
+        (
+            Unavailable::ReconnectRequired,
+            AdeState::ReconnectRequired,
+            Some(("nest link --local", "purrdr nestor connect")),
+        ),
+        (Unavailable::NotRunning, AdeState::NotRunning, None),
+        (Unavailable::UnsupportedVersion, AdeState::UnsupportedVersion, None),
+    ] {
+        nestor.unavailable(why);
+        quill.unavailable(why);
+        let ades = ades_until(&connection, |ades| ades.iter().filter(|ade| ade.state == state).count() == 2).await;
+        let named = |name: &str| commands(&ades)[ades.iter().position(|ade| ade.id.as_str() == name).unwrap()];
+        assert_eq!((named("nestor"), named("quill")), (expected, None), "{state:?}");
+    }
 }
 
 fn expected_kind(kind: &Value) -> CreatableKind {
@@ -191,6 +235,7 @@ async fn what_can_be_created_changes_with_the_tools(way: Way) {
 }
 
 crate::each_way! {
+    a_tool_of_any_name_brings_its_own_pairing_commands
     the_ades_of_the_host_are_listed_again_each_time
     what_can_be_created_follows_the_shared_cases
     what_can_be_created_changes_with_the_tools

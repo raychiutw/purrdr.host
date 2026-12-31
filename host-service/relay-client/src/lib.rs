@@ -88,7 +88,7 @@ use tokio::sync::oneshot;
 
 use crate::traffic::TrafficCounter;
 
-pub use ades::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreate, CannotCreateReason, CreatableKind};
+pub use ades::{Ade, AdeCreation, AdeSetup, AdeState, CannotCreate, CannotCreateReason, CreatableKind, PairingCommands};
 pub use agent_activation::{ActivationItem, ActivationItemKind, ActivationItemState, ActivationProblem, AgentActivation};
 pub use attachments::Attachment;
 pub use capability::{Capability, HostOs, ReleaseVersion};

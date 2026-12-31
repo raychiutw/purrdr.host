@@ -5571,6 +5571,63 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_restored_message_keeps_its_key_until_the_host_may_have_forgotten_it() {
+        let (_relay, connection, mut host) = connected().await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        let made_at = |hours: i64| {
+            let mut saved: Value = serde_json::from_str(&OutgoingMessage::to(&chat, "一次").unwrap().to_saved_string()).unwrap();
+            saved["created_at"] = json!(saved["created_at"].as_i64().unwrap() + hours * 3600);
+            OutgoingMessage::from_saved_string(&saved.to_string()).unwrap()
+        };
+        for hours in [0, -22, 1] {
+            let message = made_at(hours);
+            let mut keys = Vec::new();
+            for _ in 0..2 {
+                let answering = async {
+                    let asked = host.request().await;
+                    host.reply(json!({"type": "agent.prompt.result", "request_id": asked["request_id"], "delivery": "written_to_pty"}))
+                        .await;
+                    asked["idempotency_key"].clone()
+                };
+                let restored = OutgoingMessage::from_saved_string(&message.to_saved_string()).unwrap();
+                let (sent, key) = tokio::join!(connection.send(&restored), answering);
+                assert_eq!(sent, Ok(Delivery::Sent), "{hours}");
+                keys.push(key);
+            }
+            assert_eq!(keys[0], keys[1], "{hours}");
+        }
+        for hours in [-23, -24, -24 * 30, 24] {
+            assert_eq!(connection.send(&made_at(hours)).await, Err(Error::MessageExpired), "{hours}");
+        }
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_host_is_not_a_failed_attachment() {
+        let (_relay, connection, mut host) = connected().await;
+        for (code, expected) in [("internal_error", Error::HostBusy), ("invalid_message", Error::UploadFailed)] {
+            for accepts_the_start in [false, true] {
+                let answering = async {
+                    if accepts_the_start {
+                        let asked = host.request().await;
+                        host.reply(json!({"type": "file.upload.start.result", "request_id": asked["request_id"], "upload_id": "u"}))
+                            .await;
+                    }
+                    let asked = host.request().await;
+                    host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": code, "message": ""}))
+                        .await;
+                };
+                let (uploaded, ()) = tokio::join!(connection.upload(b"x", None, |_| ()), answering);
+                assert_eq!(uploaded, Err(expected), "{code} {accepts_the_start}");
+            }
+        }
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn terminal_input_goes_before_the_close_and_is_never_sent_to_a_new_session() {
         let (mut relay, connection, mut host) = connected().await;
         let chat = list(&connection);

@@ -69,7 +69,7 @@ pub(crate) async fn upload(host: &Host, content: &[u8], extension: Option<&str>,
 async fn ask(host: &Host, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
     let answer = host.change(Capability::Attachments, CHUNK_TIMEOUT, Error::UploadFailed, message).await;
     answer.map_err(|error| match error {
-        Error::OutcomeUnknown | Error::HostBusy => Error::UploadFailed,
+        Error::OutcomeUnknown => Error::UploadFailed,
         error => error,
     })
 }

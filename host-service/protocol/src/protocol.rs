@@ -2594,7 +2594,7 @@ pub struct AgentPrompt {
     /// app 看到的畫面指紋(pane.read 以 source visible、format text 回的 screen)。帶了就先讀畫面比對，不同時不送，回 pane_changed;回答選擇題時用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_screen: Option<String>,
-    /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完);第一次的結果說 may_have_reached_herdr 是 false 時例外,會重新執行。識別碼記在主機服務資料夾，重啟後仍有效，保留 24 小時;重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
+    /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完);第一次的結果說 may_have_reached_herdr 是 false 時例外,會重新執行。識別碼記在主機服務資料夾，重啟後仍有效，從收到時起保留 24 小時,全主機最多 1000 筆(超過時先丟最舊的);不記得之後再送會當成新的請求。重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 }
@@ -5919,6 +5919,18 @@ pub struct Ade {
     /// 怎麼讓這個 ADE 可以用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<AdeSetup>,
+    /// state 是 not_paired 或 reconnect_required 時,使用者在這台主機上配對要執行的指令(raychiutw/purrdr.host#603)。省略是不需要配對、主機不知道指令,或主機較舊;app 不可自己組出指令。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_commands: Option<AdePairingCommands>,
+}
+
+/// 配對一個 ADE 的兩個步驟,都由使用者在主機的終端機執行。名稱依主機的系統(例如 Orca 在 Linux 是 orca-ide);不含配對連結、密碼或金鑰。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdePairingCommands {
+    /// 第一步:讓這個 ADE 產生配對連結。產生的連結等同密碼,app 不接收。
+    pub create_link: String,
+    /// 第二步:把連結交給主機服務;執行後才貼上連結,連結不是參數。
+    pub connect: String,
 }
 
 /// 能新增的種類:chat(在資料夾或 workspace 開新的聊天)、project(在專案開新的 Agent 對話,也可以加入專案)、bot(固定的助手)、bot_group(多個 bot 的群組)。
@@ -6108,6 +6120,9 @@ pub struct AgentSourceBot {
     /// 不知道就省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// 這個 Bot 所在專案的名稱(raychiutw/purrdr.host#595)。省略是沒有綁專案、來源沒有說或說不準,或主機較舊;app 不可自己猜。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// 把主機上的一個資料夾加入成來源的專案。只能是允許的根目錄(files.roots)裡的現有資料夾;要新的資料夾先用 files.mkdir 建立。已經是專案時回原本的那個,所以可以安全重送。標 x-write,唯讀裝置被拒。錯誤同 agent_source.projects。

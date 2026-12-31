@@ -12,9 +12,9 @@ use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
 use crate::protocol::{
-    AdeCannotCreate, AdeCreatableKind, AdeSetup, AdeState, AgentCapability, AgentControlsState, AgentSession, AgentSourceAgent, AgentSourceAgentChoices,
-    AgentSourceBot, AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat, AgentSourceProject,
-    AgentStatus, AgentSwitchControl, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
+    AdeCannotCreate, AdeCreatableKind, AdePairingCommands, AdeSetup, AdeState, AgentCapability, AgentControlsState, AgentSession, AgentSourceAgent,
+    AgentSourceAgentChoices, AgentSourceBot, AgentSourceCreateReason, AgentSourceFirstMessage, AgentSourceNewBot, AgentSourceNewBotGroup, AgentSourceNewChat,
+    AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd,
 };
 use crate::transcript::TranscriptFailure;
 
@@ -74,6 +74,8 @@ pub struct SourcePresence {
     pub cannot_create: Vec<AdeCannotCreate>,
     /// 還不能用時,怎麼讓它可以用。
     pub setup: AdeSetup,
+    /// 需要配對時使用者要執行的指令;不知道時是空的。
+    pub pairing_commands: Option<AdePairingCommands>,
 }
 
 impl SourcePresence {
@@ -84,6 +86,7 @@ impl SourcePresence {
             creates: Vec::new(),
             cannot_create: Vec::new(),
             setup,
+            pairing_commands: None,
         }
     }
 }

@@ -254,6 +254,8 @@ pub enum Error {
     /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
     /// 請求確定沒有送到 herdr 時不是這個,而是 [`Error::HerdrStopped`] 這類原因。較舊的主機說不出有沒有送到,建立、啟動、改名與關閉遇到 herdr 停止時一律是這個;重新讀取 [`Connection::workspaces`](crate::Connection::workspaces) 會說原因。
     OutcomeUnknown,
+    /// 這則訊息太久以前就建立了,主機可能已經不記得它,再送 Agent 可能會收到兩次;什麼都沒送。
+    MessageExpired,
     /// 其他原因,連線沒有完成。
     ConnectionFailed,
 }
@@ -575,6 +577,9 @@ impl std::fmt::Display for Error {
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The host did not confirm the change, so it may or may not have happened; check on the host before trying again."
+            }
+            Error::MessageExpired => {
+                "This message is too old to send again safely, so nothing was sent; check the chat, then send it as a new message if it is not there."
             }
             Error::ConnectionFailed => {
                 "Could not complete the connection to the host, and the cause is not known; check that the host is online and try again."

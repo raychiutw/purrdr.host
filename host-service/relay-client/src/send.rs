@@ -1,9 +1,10 @@
 //! 送訊息給 Agent。每一則帶自己的識別碼,重送時主機不會再做一次。
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use purrdr_protocol::{AgentActionOutcome, AgentPrompt, AgentStatus, ClientMessage, PromptWait, ServerMessage};
+use serde::{Deserialize, Serialize};
 
 use crate::attachments::Attachment;
 use crate::capability::Capability;
@@ -18,7 +19,10 @@ const REACTION_WAIT_MS: i64 = 8000;
 /// 等結果的上限,包括主機等反應與途中重新連線。
 const SEND_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// 要送的一則訊息。同一則可以放心再送;改了內容就是新的一則。
+/// 主機從收到起記得識別碼 24 小時;留一小時給傳送與兩邊時鐘的誤差。
+const SAFE_TO_RESEND: Duration = Duration::from_secs(23 * 60 * 60);
+
+/// 要送的一則訊息。建立後 23 小時內同一則可以放心再送,之後是 [`Error::MessageExpired`];改了內容就是新的一則。
 #[derive(Clone)]
 pub struct OutgoingMessage {
     pane: String,
@@ -26,9 +30,11 @@ pub struct OutgoingMessage {
     expected_session: Option<String>,
     key: String,
     recipient: Recipient,
+    created_at: SystemTime,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Recipient {
     Chat,
     /// 剛啟動、還沒出現在列表上的 Agent。
@@ -60,6 +66,7 @@ impl OutgoingMessage {
             expected_session: chat.conversation.as_ref().and_then(|conversation| conversation.session().map(str::to_owned)),
             key: new_key()?,
             recipient: Recipient::Chat,
+            created_at: SystemTime::now(),
         })
     }
 
@@ -81,6 +88,7 @@ impl OutgoingMessage {
             expected_session: chat.session.clone(),
             key: new_key()?,
             recipient: Recipient::OtherChat,
+            created_at: SystemTime::now(),
         })
     }
 
@@ -92,6 +100,7 @@ impl OutgoingMessage {
             expected_session: None,
             key: new_key()?,
             recipient: Recipient::NewAgent,
+            created_at: SystemTime::now(),
         })
     }
 
@@ -106,7 +115,58 @@ impl OutgoingMessage {
         self.key = new_key()?;
         Ok(self)
     }
+
+    /// 還不確定送達時存起來的內容,含訊息原文;送出之前就存,途中關掉才還原得回來。
+    pub fn to_saved_string(&self) -> String {
+        let created_at = self.created_at.duration_since(UNIX_EPOCH).unwrap_or_default();
+        serde_json::json!(Saved {
+            version: SAVED_VERSION,
+            pane: self.pane.clone(),
+            text: self.text.clone(),
+            expected_session: self.expected_session.clone(),
+            key: self.key.clone(),
+            recipient: self.recipient,
+            created_at: created_at.as_secs(),
+        })
+        .to_string()
+    }
+
+    /// 讀回 [`Self::to_saved_string`] 的內容,是同一則訊息,以同一份憑證在同一台主機再送時 Agent 不會收到兩次;重新配對後主機不認得。讀不懂時是空的。
+    pub fn from_saved_string(text: &str) -> Option<Self> {
+        let saved: Saved = serde_json::from_str(text).ok()?;
+        let is_known = saved.version == SAVED_VERSION && (1..=MAXIMUM_KEY_LENGTH).contains(&saved.key.len());
+        is_known.then_some(OutgoingMessage {
+            pane: saved.pane,
+            text: saved.text,
+            expected_session: saved.expected_session,
+            key: saved.key,
+            recipient: saved.recipient,
+            created_at: UNIX_EPOCH.checked_add(Duration::from_secs(saved.created_at))?,
+        })
+    }
+
+    /// 主機還記得這則訊息的識別碼;時鐘往前或往後調過太多就說不準,當成不記得。
+    fn is_remembered(&self) -> bool {
+        let now = SystemTime::now();
+        let apart = now.duration_since(self.created_at).unwrap_or_else(|ahead| ahead.duration());
+        apart < SAFE_TO_RESEND
+    }
 }
+
+/// 存起來的樣子;`version` 不認得就當成沒有。
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    version: u32,
+    pane: String,
+    text: String,
+    expected_session: Option<String>,
+    key: String,
+    recipient: Recipient,
+    created_at: u64,
+}
+
+const SAVED_VERSION: u32 = 1;
+const MAXIMUM_KEY_LENGTH: usize = 128;
 
 /// 重送時讓主機認得是同一件事的識別碼。
 pub(crate) fn new_key() -> Result<String, Error> {
@@ -117,6 +177,9 @@ pub(crate) fn new_key() -> Result<String, Error> {
 
 pub(crate) async fn send(host: &Host, message: &OutgoingMessage) -> Result<Delivery, Error> {
     host.may_write()?;
+    if !message.is_remembered() {
+        return Err(Error::MessageExpired);
+    }
     let is_other_chat = message.recipient == Recipient::OtherChat;
     if is_other_chat {
         host.require(Capability::OtherSources)?;
@@ -179,6 +242,55 @@ fn expects_reaction(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn message(recipient: Recipient) -> OutgoingMessage {
+        OutgoingMessage {
+            pane: "w1:p1".to_owned(),
+            text: "下一步\n\"第二行\"".to_owned(),
+            expected_session: None,
+            key: new_key().unwrap(),
+            recipient,
+            created_at: SystemTime::now(),
+        }
+    }
+
+    #[test]
+    fn a_saved_message_comes_back_the_same_whoever_it_is_for() {
+        for recipient in [Recipient::Chat, Recipient::NewAgent, Recipient::OtherChat] {
+            for expected_session in [None, Some("s".to_owned())] {
+                let message = OutgoingMessage {
+                    expected_session,
+                    ..message(recipient)
+                };
+                let restored = OutgoingMessage::from_saved_string(&message.to_saved_string()).unwrap();
+                assert_eq!(
+                    (restored.key, restored.recipient, restored.pane, restored.text, restored.expected_session),
+                    (message.key, message.recipient, message.pane, message.text, message.expected_session)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_read_back_is_not_guessed() {
+        let saved: serde_json::Value = serde_json::from_str(&message(Recipient::Chat).to_saved_string()).unwrap();
+        let with = |field: &str, value: serde_json::Value| {
+            let mut changed = saved.clone();
+            changed[field] = value;
+            changed.to_string()
+        };
+        let unreadable = [
+            String::new(),
+            "{}".to_owned(),
+            with("version", 2.into()),
+            with("recipient", "someone_new".into()),
+            with("key", "".into()),
+            with("key", serde_json::Value::Null),
+        ];
+        for text in unreadable {
+            assert!(OutgoingMessage::from_saved_string(&text).is_none(), "{text}");
+        }
+    }
 
     #[test]
     fn commands_are_not_expected_to_start_the_agent_but_paths_are_text() {

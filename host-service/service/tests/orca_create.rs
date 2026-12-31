@@ -232,6 +232,46 @@ async fn a_group_offers_the_existing_bots() {
 }
 
 #[tokio::test]
+async fn a_bot_is_listed_with_its_project_only_when_orca_is_sure() {
+    let orca = orca().await;
+    orca.answers(
+        "bots.list",
+        json!({"botsEnabled": true, "bots": [
+            {"id": "bot-a", "name": "甲", "agent": "claude", "projectId": "project-1"},
+            {"id": "bot-b", "name": "乙"},
+            {"id": "bot-c", "name": "丙", "projectId": "gone"},
+            {"id": "bot-d", "name": "丁", "projectId": "nameless"},
+            {"id": "bot-e", "name": "戊", "projectId": "twice"},
+        ]}),
+    );
+    let project = |id: &str, name: Value| json!({"id": id, "displayName": name, "sourceRepoIds": [], "members": []});
+    let projects = [
+        project("project-1", json!("seed-list")),
+        project("nameless", Value::Null),
+        project("twice", json!("one")),
+        project("twice", json!("two")),
+    ];
+    orca.answers("project.list", json!({ "projects": projects }));
+    let (_service, mut client) = app(&orca, None).await;
+    let options = json!({"type": "agent_source.create_options", "kind": "bot_group"});
+    let listed = |project: Value| {
+        let mut bots = json!([{"id": "bot-a", "name": "甲", "agent": "claude"}, {"id": "bot-b", "name": "乙"}, {"id": "bot-c", "name": "丙"},
+            {"id": "bot-d", "name": "丁"}, {"id": "bot-e", "name": "戊"}]);
+        if !project.is_null() {
+            bots[0]["project"] = project;
+        }
+        bots
+    };
+
+    let reply = ask(&mut client, options.clone()).await;
+    assert_eq!(reply["bots"], listed(json!("seed-list")), "{reply}");
+
+    orca.refuse_with("project.list", "runtime_error");
+    let reply = ask(&mut client, options).await;
+    assert_eq!(reply["bots"], listed(Value::Null), "問不到專案時 Bot 照樣列出:{reply}");
+}
+
+#[tokio::test]
 async fn a_chat_in_an_existing_workspace_can_be_opened_right_away() {
     let orca = orca().await;
     let (_service, mut client) = app(&orca, None).await;

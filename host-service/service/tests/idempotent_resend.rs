@@ -253,6 +253,36 @@ async fn resend_of_a_prompt_unfinished_at_restart_is_reported_interrupted_withou
 }
 
 #[tokio::test]
+async fn a_key_is_remembered_for_24_hours_even_across_restarts() {
+    let hour = 60 * 60;
+    for (age, is_remembered) in [(23 * hour, true), (24 * hour + 60, false)] {
+        let herdr = herdr_with_prompt_delay(Duration::ZERO).await;
+        let state_root = tempfile::tempdir().unwrap();
+        let before_restart = service_in(&herdr, Some(state_root.path().to_owned())).await;
+        let mut client = connected(&before_restart).await;
+        client.send(prompt("p1", Some("key-1"))).await;
+        client.receive().await;
+        client.receive().await;
+        let device_token = before_restart.device_token.clone();
+        let file = before_restart.state_path.join("accepted-requests.json");
+        drop(client);
+        drop(before_restart);
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved[0]["accepted_at"] = json!(saved[0]["accepted_at"].as_u64().unwrap() - age);
+        std::fs::write(&file, saved.to_string()).unwrap();
+
+        let after_restart = service_in(&herdr, Some(state_root.path().to_owned())).await;
+        let mut client = TestClient::connect_with_token(&after_restart, Some(&device_token)).await;
+        client.request(hello()).await;
+        client.send(prompt("p2", Some("key-1"))).await;
+
+        assert_eq!(client.receive().await["repeated"], is_remembered, "{age}");
+        assert_eq!(client.receive().await["type"], "agent.prompt.result");
+        assert_eq!(forwarded_count(&herdr, "agent.prompt"), if is_remembered { 1 } else { 2 }, "{age}");
+    }
+}
+
+#[tokio::test]
 async fn saved_keys_do_not_contain_the_prompt_text() {
     let herdr = herdr_with_prompt_delay(Duration::ZERO).await;
     let service = service_in(&herdr, None).await;

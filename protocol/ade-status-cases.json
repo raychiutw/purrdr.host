@@ -30,7 +30,8 @@
       "situation": "沒有安裝 herdr,有安裝 Orca 但還沒連接",
       "ades": [
         { "id": "herdr", "name": "herdr", "state": "not_installed", "setup": "by_purrdr" },
-        { "id": "orca", "name": "Orca", "state": "not_paired", "setup": "manual" }
+        { "id": "orca", "name": "Orca", "state": "not_paired", "setup": "manual",
+          "pairing_commands": { "create_link": "orca pair --mobile --address 127.0.0.1", "connect": "purrdr orca connect" } }
       ]
     },
     {

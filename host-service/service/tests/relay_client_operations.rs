@@ -8,8 +8,8 @@ use std::sync::Arc;
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
-    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, ForceStopOutcome, LastMessage, Message,
-    OutgoingMessage, Part, Role, StopOutcome, StopReport, TabId,
+    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Credentials, Delivery, Error, ForceStopOutcome, LastMessage,
+    Message, OutgoingMessage, Part, Role, StopOutcome, StopReport, TabId,
 };
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, Way, within};
@@ -573,6 +573,66 @@ async fn a_message_the_host_was_working_on_when_it_restarted_has_an_unknown_outc
     assert_eq!(host.herdr.count("agent.prompt"), 1, "不自動重做");
 }
 
+/// 送出一則訊息,在 herdr 收到、主機還沒有結果時關掉 app;回存起來的訊息。
+async fn closed_while_sending(host: &RelayHost, way: Way, credentials: &Credentials) -> String {
+    let connection = Arc::new(host.reopen(way, credentials).await);
+    let message = Arc::new(OutgoingMessage::to(&first_chat(&connection).await, "只要一次").unwrap());
+    let saved = message.to_saved_string();
+    let sending = sending(&connection, &message);
+    host.herdr.wait_until(|herdr| herdr.count("agent.prompt") == 1).await;
+    sending.abort();
+    let _ = sending.await;
+    drop(connection);
+    saved
+}
+
+async fn a_message_saved_before_the_app_closed_is_not_given_to_the_agent_twice(way: Way) {
+    let host = RelayHost::start(herdr_for_prompts().await).await;
+    let credentials = host.join(way).await;
+    let gate = host.herdr.hold_next("agent.prompt");
+    let saved = closed_while_sending(&host, way, &credentials).await;
+    gate.release();
+
+    let restored = OutgoingMessage::from_saved_string(&saved).unwrap();
+    let reopened = host.reopen(way, &credentials).await;
+    assert_eq!(within(reopened.send(&restored)).await, Ok(Delivery::Confirmed), "已經送達");
+    drop(reopened);
+
+    let host = host.restart().await;
+    let restored = OutgoingMessage::from_saved_string(&restored.to_saved_string()).unwrap();
+    let reopened = host.reopen(way, &credentials).await;
+    assert_eq!(within(reopened.send(&restored)).await, Ok(Delivery::Confirmed), "主機重新啟動後還記得");
+    assert_eq!(host.herdr.count("agent.prompt"), 1);
+}
+
+async fn a_saved_message_the_host_was_working_on_when_it_restarted_is_not_said_to_be_delivered(way: Way) {
+    let host = RelayHost::start(herdr_for_prompts().await).await;
+    let credentials = host.join(way).await;
+    let _gate = host.herdr.hold_next("agent.prompt");
+    let saved = closed_while_sending(&host, way, &credentials).await;
+
+    let host = host.restart().await;
+    let reopened = host.reopen(way, &credentials).await;
+    let restored = OutgoingMessage::from_saved_string(&saved).unwrap();
+    assert_eq!(within(reopened.send(&restored)).await, Err(Error::OutcomeUnknown));
+    assert_eq!(host.herdr.count("agent.prompt"), 1);
+}
+
+async fn a_saved_message_the_host_never_got_is_sent_once(way: Way) {
+    let host = RelayHost::start(herdr_for_prompts().await).await;
+    let credentials = host.join(way).await;
+    let connection = host.reopen(way, &credentials).await;
+    let saved = OutgoingMessage::to(&first_chat(&connection).await, "還沒送").unwrap().to_saved_string();
+    drop(connection);
+
+    let reopened = host.reopen(way, &credentials).await;
+    for _ in 0..2 {
+        let restored = OutgoingMessage::from_saved_string(&saved).unwrap();
+        assert_eq!(within(reopened.send(&restored)).await, Ok(Delivery::Confirmed));
+    }
+    assert_eq!(host.herdr.count("agent.prompt"), 1);
+}
+
 async fn a_message_that_was_not_sent_says_why(way: Way) {
     let host = RelayHost::start(herdr_for_prompts().await).await;
     let connection = host.connect(way).await;
@@ -784,6 +844,9 @@ crate::each_way! {
     a_message_is_sent_to_the_chat_and_confirmed
     a_message_interrupted_by_a_drop_is_delivered_once
     a_message_the_host_was_working_on_when_it_restarted_has_an_unknown_outcome
+    a_message_saved_before_the_app_closed_is_not_given_to_the_agent_twice
+    a_saved_message_the_host_was_working_on_when_it_restarted_is_not_said_to_be_delivered
+    a_saved_message_the_host_never_got_is_sent_once
     a_message_that_was_not_sent_says_why
     an_agent_is_stopped_and_what_still_runs_is_reported
     an_agent_the_host_cannot_stop_is_interrupted_only_while_it_works
