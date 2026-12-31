@@ -245,6 +245,10 @@ _Avoid_: 子代理、Bot(Orca 裡使用者自己建立的 Agent)
 主 Agent 不等它做完、還在跑的子 Agent。主回合停下來之後它仍可能繼續,可以全部停止或只停一個。Agent 在背景跑的指令不是背景 Agent。
 _Avoid_: 背景子代理、背景工作(包含背景指令)
 
+**背景工作**(Background work):
+一段對話裡還在跑的子 Agent、背景指令與其他工作(例如 Workflow)的總稱。數量分成確定沒有、有幾個、不知道三種;不知道不能當成沒有。停止一輪時可能一起停,也可能留著。
+_Avoid_: 背景任務、背景 Agent(只有子 Agent)
+
 **Workflow**:
 Claude Code 依腳本分階段執行的一件工作,一次可以動用許多子 Agent;有自己的進度與結果,不是一段對話。
 _Avoid_: 流程、排程、GitHub Actions 的 workflow
@@ -268,6 +272,10 @@ _Avoid_: Workspace(herdr 的一組 Tab)、分支
 **專案對話**(Project chat):
 在 Orca 某個專案的工作區裡開的對話,打開時是聊天畫面或命令列。與 Bot 的對話、Bot 群組不同。
 _Avoid_: Bot、終端機
+
+**一般聊天**(Plain chat):
+在 Orca 開、不屬於任何專案與 Bot 的對話,資料夾由使用者在 Orca 設定。在 herdr 是在資料夾或 Workspace 開的新聊天。
+_Avoid_: 專案對話、浮動工作區
 
 **對話參照**(Conversation reference):
 主機發給一條連線、代表其他 Agent 來源一段對話的不透明值。只在那條連線有效,重連後要從清單重新取得;對話換掉或不在清單上就失效(ADR-0042)。

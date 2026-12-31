@@ -28,7 +28,7 @@ const LAUNCH: [&str; 4] = [
     "agent.launch.surface.v1",
     "agent.launch.chat-options.v1",
 ];
-const CLIENT_CAPABILITIES: [&str; 7] = [
+const CLIENT_CAPABILITIES: [&str; 10] = [
     CHATS,
     LAUNCH[0],
     CURRENT_REQUESTS,
@@ -36,6 +36,9 @@ const CLIENT_CAPABILITIES: [&str; 7] = [
     "agent-session.structured.registered-agents.v1",
     "agent-session.structured.pi-dialogs.v1",
     "agent-session.turn-item.v1",
+    "agent-session.background-task-stop.v1",
+    "agent-session.background-task-row-stop.v1",
+    "agent-session.background-task-child-views.v1",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

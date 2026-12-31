@@ -497,6 +497,7 @@ pub(crate) async fn handle(state: &HerdrState, environment: &TranscriptEnvironme
         background_shells: report.background_shells,
         leaves_shells: report.leaves_shells.then_some(true),
         is_left_on_agent: report.is_left_on_agent.then_some(true),
+        stopped_background: None,
     })
 }
 

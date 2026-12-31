@@ -200,7 +200,7 @@ async fn type_all(terminal: &AttachedTerminal, mut inputs: mpsc::Receiver<Gestur
         };
         partial.drain(..text.len());
         match terminal.write(TerminalInput::Text(text)).await {
-            Ok(Outcome::Confirmed | Outcome::Accepted) => {}
+            Ok(Outcome::Confirmed | Outcome::StoppedWith(_) | Outcome::Accepted) => {}
             Ok(Outcome::Unproven) => return UNPROVEN,
             Err(_) => return NOT_DELIVERED,
         }

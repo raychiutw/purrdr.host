@@ -18,7 +18,7 @@
 - `purrdr orca connect | status | disconnect`;沒有配對就不建立任何連線。監督者(`orca/supervisor.rs`)每 5 秒重讀 `<state-dir>/orca-pairing.json`,並把狀態寫到 `orca-status.json` 給 `status` 看(超過 20 秒沒更新就當作服務沒在執行)。
 - 配對連結是長期憑證(不會過期、可重複使用):只從 stdin 收,不進參數、log、稽核與錯誤訊息。只收手機範圍、位址是回送位址的連結;連上後另以 Orca 回報的 `deviceScope` 再查一次。
 - 每個 ADE 的狀態、版本、能新增什麼與怎麼安裝只由 `ade.status` 回報(#509、#544),沒有設定的來源不進 `agent_sources`。每個來源(herdr 也是)以 `AgentSource::presence` 回報,`ConnectionSessions::ades` 只補上清單已知的狀態,並在不能用時拿掉能新增的種類。herdr 只有 `not_installed` 與 `not_running` 時是 `by_purrdr`:判斷不出來時 `herdr.setup` 一定失敗。各種情況的完整回應在 `protocol/ade-status-cases.json`,主機與 app 共用。
-  - 能新增的種類(`orca/creation.rs`)看 Orca 的能力清單,Bot 與群組另以 `bots.list` 的 `botsEnabled` 看功能有沒有開(讀 1.4.326 原始碼;舊版不帶這個欄位,當成有開)。每次查詢都重問,最多等 5 秒,問不到就是 `unknown`,舊版 Orca 沒有的是 `outdated`。沒接上卻還列著時也是 `unknown`。
+  - 能新增的種類(`orca/creation.rs`)看 Orca 的能力清單,一般聊天另看 `status.get`(見下方),Bot 與群組另以 `bots.list` 的 `botsEnabled` 看功能有沒有開(讀 1.4.326 原始碼;舊版不帶這個欄位,當成有開)。每次查詢都重問,最多等 5 秒,問不到就是 `unknown`,舊版 Orca 沒有的是 `outdated`。沒接上卻還列著時也是 `unknown`。
   - 還沒設定時,有沒有安裝看 `OrcaInstallation`:只看固定位置的檔案,每次查詢都重新看。Linux 找不到時是 `unknown`,因為 AppImage 放在哪裡都行;macOS 只看兩個「應用程式」資料夾,放在別處會說成沒安裝。
   - 配對指令(`pairing_commands`,#603)由來源的 `presence` 提供,核心只在 `not_paired` 與 `reconnect_required` 送出;不含連結。Orca 的指令名稱在 Linux 是 `orca-ide`,macOS 與 Windows 是 `orca`(讀 1.4.327 原始碼),其他系統不回報。
   - 版本先用連線上 `status.get` 的 `appVersion`,沒有連線才執行 Orca 的指令加 `--version`(1.4.324 在 macOS 試過,不會開啟 Orca;Windows 與 Linux 只讀過原始碼)。Windows 裝在自訂資料夾時,沒連上就沒有版本。
@@ -126,6 +126,18 @@
   - `worktree.list` 不帶 `limit` 只回 200 個。`agentSession.modelCatalog` 帶 `waitForListing` 時最多等約一分半。
   - `agent_source.create_options` 的 Bot 所在專案(#595):`bots.list` 只有 `projectId`,名稱以 `project.list` 的 `displayName` 對應(讀 1.4.327 原始碼)。沒有綁專案、對不到、對到不只一個或這次問不到都省略,Bot 照樣列出;沒有任何 Bot 綁專案時不問。
   - `agent_source.projects` 的專案是 Orca 的 repo;`bots.create` 的 `projectId` 是 Orca 的 project,用 `project.list` 對應。只列這台主機上的,SSH 與別台主機的不列。
+- 一般聊天(#614;讀 1.4.328 原始碼,只用假 Orca 驗過):
+  - 開在 Orca 的「Floating workspace」:id 固定是 `global-floating-terminal`,一樣用 `agent.launchReplay` 的 `existing`。資料夾由使用者在 Orca 設定,主機不能指定,所以結果不帶 `workspace_id`。
+  - 能不能開看 `status.get` 的 `floatingWorkspaceEnabled`,`ade.status`、選項與建立前都重問:`false` 是 `turned_off`,沒有這個欄位是 `outdated`,問不到是 `unknown` 而且不建立。
+  - 其他來源的 `chat` 對舊版 app 是認得的種類,但它們只在 herdr 使用 `chat`,其他來源的會略過(看過 iOS 與桌面版的程式)。
+- 背景工作與正在用的工具(#608,`orca/background.rs`;讀 1.4.328 原始碼,只用假 Orca 驗過):
+  - 數量只看 `agentSession.history` 的 `page.backgroundTasks`:沒有欄位是舊版 Orca(不知道),`null` 是沒有,`incomplete`、沒有 `children`、或有一個 `unverifiable` 都是不知道。只數 `membership` 是 `live` 而且不是 `idle`、`done`、`blocked` 的。
+  - 連線要宣告 `agent-session.background-task-stop.v1`、`…-row-stop.v1` 與 `…-child-views.v1`。少了任何一個,Orca 會把有背景工作說成 `null` 或拿掉 `children`,看起來和沒有一樣。
+  - 狀態訂閱的 `children` 只拿來知道該重讀了,不能拿來數:沒有時不帶,也不說完不完整。數量還不是 0 或讀不完整時每 3 秒再讀。沒有動靜的對話不讀,是不知道。
+  - Orca 不說一個子 Agent 是不是主 Agent 正在等的,所以等著的也算在 `agents`。
+  - 停止時比對前後的 id,少了的就是一起停的;同一刻自己做完的分不出來。這一輪結束後最多再等 1 秒讓它們停。
+  - 正在用的工具是狀態訂閱的 `toolName` 與 `toolInput`,只在工作中才送,`toolInput` 經核心遮蔽。終端機 Agent 沒有這兩樣(`agent.list` 不帶)。
+- 群組成員數(#611)是 `bots.groups.list` 的 `members` 加 `remoteMembers`,討論串也回整個群組的。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

@@ -15,19 +15,20 @@ use crate::agent_kind::AgentKind;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentCreating, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SessionUsage, SourceChange,
-    SourceFailure, SourceSession, SwitchEnd, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentCreating, AgentSource, Answer, BackgroundWork, Outcome, ReadRequest, Reading, RequestEnd, SENDS,
+    SessionUsage, SourceActivity, SourceChange, SourceFailure, SourceSession, SwitchEnd, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess, TerminalInput, TerminalTurn, Viewport};
 use crate::connection::sendable_status;
 use crate::herdr_client::HerdrFailure;
 use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_source::HerdrSource;
+use crate::message_text::redact;
 use crate::pane_lock::{PaneLocks, PaneTurn};
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
-    Ade, AdeSetup, AdeState, Agent, AgentCapability, AgentControlsState, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus,
-    AgentSwitchControl, AgentsListResult, PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
+    Ade, AdeSetup, AdeState, Agent, AgentActivity, AgentCapability, AgentControlsState, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus,
+    AgentStatus, AgentSwitchControl, AgentsListResult, PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
 };
 use crate::random_key::random_key;
 use crate::source_attention::{SourceAttention, SourcePushes};
@@ -36,12 +37,15 @@ use crate::switch_observations::SwitchObservations;
 use crate::terminal_model::Replay;
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
+use crate::transcript_json::truncated;
 
 /// 其他來源的 Agent 或來源狀態變了;只有看得懂多來源的連線能訂(`events.subscribe`)。
 pub(crate) const AGENT_SOURCES_CHANGED: &str = "agent_sources.changed";
 
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
+const ACTIVITY_TOOL_LIMIT: usize = 100;
+const ACTIVITY_DETAIL_LIMIT: usize = 200;
 const ACT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const REQUEST_END_TIMEOUT: Duration = Duration::from_secs(5);
@@ -335,7 +339,7 @@ impl AgentSessions {
                 Err(failure) => Err(failure),
             };
             match sent {
-                Ok(Outcome::Confirmed | Outcome::Accepted) => QueuedDelivery::Sent,
+                Ok(Outcome::Confirmed | Outcome::StoppedWith(_) | Outcome::Accepted) => QueuedDelivery::Sent,
                 Ok(Outcome::Unproven) => QueuedDelivery::Unconfirmed,
                 Err(ActFailure::Changed) => QueuedDelivery::SessionChanged,
                 Err(_) => QueuedDelivery::NotSent,
@@ -408,12 +412,12 @@ impl AgentSessions {
                 let key = random_key().ok_or_else(|| ActFailure::Refused("cannot create a request key".to_owned()))?;
                 let result = self.act(asked.source, asked.target.clone(), action, &key).await;
                 let settled = match &result {
-                    Ok(Outcome::Confirmed | Outcome::Accepted) => Some(AgentRequestOutcome::Answered),
+                    Ok(Outcome::Confirmed | Outcome::StoppedWith(_) | Outcome::Accepted) => Some(AgentRequestOutcome::Answered),
                     Err(ActFailure::AnsweredElsewhere(_)) => Some(AgentRequestOutcome::AnsweredOnTerminal),
                     Err(ActFailure::Gone) => Some(AgentRequestOutcome::Gone),
                     _ => None,
                 };
-                if let Ok(outcome @ (Outcome::Confirmed | Outcome::Accepted)) = result {
+                if let Ok(outcome @ (Outcome::Confirmed | Outcome::StoppedWith(_) | Outcome::Accepted)) = result {
                     *given = Some(Given {
                         device_id,
                         answer: draft.answer,
@@ -639,6 +643,9 @@ impl ConnectionSessions {
                     source_name: Some(name.to_owned()),
                     chat_kind: session.chat_kind,
                     group_name: session.group_name.clone(),
+                    group_member_count: session.group_member_count.filter(|_| is_available).and_then(|count| i64::try_from(count).ok()),
+                    background_work: session.background_work.filter(|_| is_available).map(BackgroundWork::to_protocol),
+                    activity: session.activity.as_ref().filter(|_| is_available).map(shown_activity),
                     capabilities: Some(if is_available { session.capabilities.clone() } else { Vec::new() }),
                     conversation: reference.filter(|_| is_available),
                 });
@@ -869,6 +876,13 @@ impl SourceConversation {
     }
 }
 
+fn shown_activity(activity: &SourceActivity) -> AgentActivity {
+    AgentActivity {
+        tool: truncated(&redact(&activity.tool), ACTIVITY_TOOL_LIMIT),
+        detail: activity.detail.as_deref().map(|detail| truncated(&redact(detail), ACTIVITY_DETAIL_LIMIT)),
+    }
+}
+
 fn readable_conversation(session: &SourceSession) -> Option<&str> {
     session
         .conversation
@@ -922,6 +936,9 @@ mod tests {
                 status: AgentStatus::Idle,
                 title: None,
                 group_name: None,
+                group_member_count: None,
+                background_work: None,
+                activity: None,
                 chat_kind: None,
                 cwd: None,
                 runs_here: true,

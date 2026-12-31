@@ -26,6 +26,8 @@ pub(super) struct Room {
     revision: Value,
     pub name: String,
     members: Vec<Member>,
+    /// 整個群組的成員數,含在別台電腦上的;Orca 沒說時不知道。
+    pub member_count: Option<usize>,
     pub takes_posts: bool,
 }
 
@@ -50,14 +52,16 @@ fn rooms_of(group: &Value) -> Vec<Room> {
     let (Some(group_id), Some(name)) = (group["id"].as_str(), group["name"].as_str()) else {
         return Vec::new();
     };
-    let has_remote_members = group["remoteMembers"].as_array().is_some_and(|members| !members.is_empty());
+    let remote_members = group["remoteMembers"].as_array().map_or(0, Vec::len);
+    let member_count = group["members"].as_array().map(|members| members.len() + remote_members);
     let room = |thread_id: Option<&str>, members: &Value| Room {
         group_id: group_id.to_owned(),
         thread_id: thread_id.map(str::to_owned),
         revision: group["revision"].clone(),
         name: name.to_owned(),
         members: members.as_array().into_iter().flatten().filter_map(Member::read).collect(),
-        takes_posts: !has_remote_members,
+        member_count,
+        takes_posts: remote_members == 0,
     };
     let threads = group["threads"].as_array().into_iter().flatten();
     let threads = threads.filter_map(|thread| Some(room(Some(thread["id"].as_str()?), &thread["members"])));

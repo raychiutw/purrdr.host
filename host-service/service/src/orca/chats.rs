@@ -5,11 +5,12 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
+use super::background::Background;
 use super::groups::Room;
 use super::link::OrcaFeatures;
 use super::prompts::TerminalPrompt;
 use crate::agent_kind::AgentKind;
-use crate::agent_source::{SourceRequest, SourceSession};
+use crate::agent_source::{SourceActivity, SourceRequest, SourceSession};
 use crate::protocol::{AgentCapability, AgentChatKind, AgentSession, AgentStatus, TranscriptStreamEnd};
 use crate::text_format::hex;
 
@@ -75,6 +76,31 @@ pub(super) struct Chats {
     summaries: HashMap<String, Value>,
     requests: HashMap<String, Vec<SourceRequest>>,
     prompts: HashMap<String, TerminalPrompt>,
+    backgrounds: HashMap<String, KnownBackground>,
+}
+
+/// 上次問到的背景工作,與那時狀態訂閱說的樣子。
+#[derive(Debug)]
+struct KnownBackground {
+    seen: Seen,
+    background: Option<Background>,
+}
+
+/// 狀態訂閱裡會跟著背景工作變的部分。
+#[derive(Debug, Default, PartialEq)]
+struct Seen {
+    is_active: bool,
+    children: Vec<(Value, Value)>,
+}
+
+impl Seen {
+    fn of(summary: Option<&Value>) -> Self {
+        let children = summary.and_then(|summary| summary["children"].as_array()).into_iter().flatten();
+        Seen {
+            is_active: matches!(status(summary), AgentStatus::Working | AgentStatus::Blocked),
+            children: children.map(|child| (child["id"].clone(), child["state"].clone())).collect(),
+        }
+    }
 }
 
 impl Chats {
@@ -88,6 +114,7 @@ impl Chats {
             summaries: HashMap::new(),
             requests: HashMap::new(),
             prompts: HashMap::new(),
+            backgrounds: HashMap::new(),
         }
     }
 
@@ -109,6 +136,31 @@ impl Chats {
         match requests {
             Some(requests) => _ = self.requests.insert(session_id, requests),
             None => _ = self.requests.entry(session_id).or_default(),
+        }
+    }
+
+    /// 背景工作可能變了、該再問一次的對話;問到的交給 [`Chats::set_background`]。沒有動靜的對話不問。
+    pub fn backgrounds_due(&mut self, is_time_to_read: bool) -> Vec<String> {
+        let ids: HashSet<&String> = self.rows.iter().map(|row| &row.session_id).collect();
+        self.backgrounds.retain(|id, _| ids.contains(id));
+        let mut due = Vec::new();
+        for id in ids {
+            let seen = Seen::of(self.summaries.get(id));
+            match self.backgrounds.get_mut(id) {
+                None if seen == Seen::default() => continue,
+                None => _ = self.backgrounds.insert(id.clone(), KnownBackground { seen, background: None }),
+                Some(known) if known.seen != seen => known.seen = seen,
+                Some(known) if is_time_to_read && known.background.as_ref().is_some_and(Background::may_change) => {}
+                Some(_) => continue,
+            }
+            due.push(id.clone());
+        }
+        due
+    }
+
+    pub fn set_background(&mut self, session_id: &str, background: Background) {
+        if let Some(known) = self.backgrounds.get_mut(session_id) {
+            known.background = Some(background);
         }
     }
 
@@ -249,7 +301,11 @@ impl Chats {
                 let requests = self.requests.get(&row.session_id);
                 let room = self.rooms.iter().find(|room| room.has(&row.session_id));
                 let kind = self.kind_of(row, room);
-                row.session(self.summaries.get(&row.session_id), requests, room, kind, self.features)
+                let known = self.backgrounds.get(&row.session_id);
+                SourceSession {
+                    background_work: known.and_then(|known| known.background.as_ref()?.work()),
+                    ..row.session(self.summaries.get(&row.session_id), requests, room, kind, self.features)
+                }
             })
             .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
             .collect()
@@ -359,7 +415,10 @@ impl Row {
             status: status(summary),
             title: self.title.clone(),
             group_name: room.map(|room| room.name.clone()),
+            group_member_count: room.and_then(|room| room.member_count),
             chat_kind,
+            background_work: None,
+            activity: summary.and_then(activity),
             cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
             runs_here: self.runs_here,
             session: agent_session(self.agent.as_ref(), Some(&self.session_id)),
@@ -370,6 +429,14 @@ impl Row {
             requests: requests.cloned().unwrap_or_default(),
         }
     }
+}
+
+fn activity(summary: &Value) -> Option<SourceActivity> {
+    let tool = text(summary, "toolName").filter(|_| status(Some(summary)) == AgentStatus::Working)?;
+    Some(SourceActivity {
+        tool,
+        detail: text(summary, "toolInput"),
+    })
 }
 
 impl Terminal {
@@ -398,7 +465,10 @@ impl Terminal {
             },
             title: text(row, "title"),
             group_name: None,
+            group_member_count: None,
             chat_kind: None,
+            background_work: None,
+            activity: None,
             cwd: cwd(row),
             runs_here: runs_here(row),
             agent_session_id: None,

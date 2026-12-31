@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::background::Background;
 use super::calls::{CallFailure, OrcaCalls, Reply};
 use crate::agent_source::{ActFailure, ActResult, Outcome};
 use crate::running_service::unix_millis;
@@ -14,6 +15,7 @@ const OPERATION_PERIOD_MS: u64 = 12 * 60 * 60 * 1000;
 const NOTHING_RUNS: &str = "no turn is running";
 const STOP_CHECKS: usize = 15;
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+const BACKGROUND_CHECKS: usize = 5;
 const STEER_CHECKS: usize = 15;
 const STEER_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 const RECENT_ITEMS: usize = 40;
@@ -87,6 +89,7 @@ pub(super) async fn stop(calls: &OrcaCalls, session_id: &str, key: &str) -> ActR
     if before["working"] == false {
         return refused(NOTHING_RUNS);
     }
+    let background = Background::of(&before);
     let turn = running_turn(&before);
     let fields = turn.map_or_else(|| json!({}), |turn| json!({ "turnId": turn }));
     match mutate(calls, "agentSession.cancel", session_id, fields, key).await? {
@@ -95,15 +98,31 @@ pub(super) async fn stop(calls: &OrcaCalls, session_id: &str, key: &str) -> ActR
         _ => return Ok(Outcome::Unproven),
     }
     for _ in 0..STOP_CHECKS {
-        if latest_page(calls, session_id, 1).await.is_some_and(|page| has_ended(&page, turn)) {
-            return Ok(Outcome::Confirmed);
+        if let Some(page) = latest_page(calls, session_id, 1).await.filter(|page| has_ended(page, turn)) {
+            let left = left_running(calls, session_id, &background, Background::of(&page)).await;
+            return Ok(background.gone_from(&left).map_or(Outcome::Confirmed, Outcome::StoppedWith));
         }
         tokio::time::sleep(STOP_CHECK_INTERVAL).await;
     }
     Ok(Outcome::Accepted)
 }
 
-async fn latest_page(calls: &OrcaCalls, session_id: &str, items: usize) -> Option<Value> {
+/// 這一輪結束後背景工作才陸續停,等一下再數;有的 Agent 停這一輪不停背景工作。
+async fn left_running(calls: &OrcaCalls, session_id: &str, before: &Background, mut left: Background) -> Background {
+    let Some(all) = before.work() else { return left };
+    for _ in 0..BACKGROUND_CHECKS {
+        if before.gone_from(&left) == Some(all) {
+            break;
+        }
+        tokio::time::sleep(STOP_CHECK_INTERVAL).await;
+        if let Some(page) = latest_page(calls, session_id, 1).await {
+            left = Background::of(&page);
+        }
+    }
+    left
+}
+
+pub(super) async fn latest_page(calls: &OrcaCalls, session_id: &str, items: usize) -> Option<Value> {
     let params = json!({ "sessionId": session_id, "direction": "tail", "limit": items });
     let mut history = calls.call("agentSession.history", params).await.ok()?;
     history["page"].is_object().then(|| history["page"].take())
