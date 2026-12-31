@@ -202,7 +202,7 @@ pub(crate) async fn stop(pane: &mut impl Pane, agent: AgentKind, status: AgentSt
         AgentStopTarget::Turn if seen.main_running => stop_turn(pane, seen).await,
         AgentStopTarget::Turn if seen.agents > 0 => Report::with(AgentStopOutcome::BackgroundOnly, seen),
         AgentStopTarget::Background if seen.agents > 0 => stop_background(pane, seen).await,
-        AgentStopTarget::Agent => Report::without_counts(AgentStopOutcome::Unreadable),
+        AgentStopTarget::Agent | AgentStopTarget::Workflow => Report::without_counts(AgentStopOutcome::Unreadable),
         _ if unexplained => Report::without_counts(AgentStopOutcome::Unreadable),
         _ => Report::with(AgentStopOutcome::NothingRunning, seen),
     }

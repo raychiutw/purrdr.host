@@ -19,6 +19,8 @@ pub enum Capability {
     Stop,
     /// 列出聊天還在跑的背景 Agent,只停其中一個。
     StopOne,
+    /// 只停一個 workflow。
+    StopWorkflow,
     /// 對 Agent 送 Ctrl-C。
     ForceStop,
     /// 接收與回答核准。
@@ -85,6 +87,8 @@ pub enum Capability {
     Workflows,
     /// 讀取只有摘錄的工具結果的全文。
     ToolOutput,
+    /// 讀取工具執行中的輸出。
+    RunningOutput,
     /// 讀取工作資料夾裡改過的檔案與差異。
     Changes,
     /// 認出改名的檔案;沒有的話是一個刪除加一個新檔。
@@ -152,6 +156,7 @@ impl Capability {
             Capability::Suggestions => Sign::Feature("pane_screen_state", (0, 27, 0)),
             Capability::Stop => Sign::Feature("agent_stop", (0, 30, 0)),
             Capability::StopOne => Sign::Feature("agent_stop_one", (0, 31, 0)),
+            Capability::StopWorkflow => Sign::Feature("workflow_stop", (0, 31, 0)),
             Capability::ForceStop => Sign::Since((0, 7, 0)),
             Capability::Approvals => Sign::Feature("agent_requests", (0, 20, 0)),
             Capability::ApprovalCompleteness => Sign::Feature("approval_completeness", (0, 31, 0)),
@@ -185,6 +190,7 @@ impl Capability {
             Capability::Usage => Sign::Since((0, 19, 0)),
             Capability::Workflows => Sign::Feature("workflow_parsed", (0, 22, 0)),
             Capability::ToolOutput => Sign::Feature("paged_tool_output", (0, 23, 0)),
+            Capability::RunningOutput => Sign::Feature("running_tool_output", (0, 31, 0)),
             Capability::Changes => Sign::Since((0, 7, 0)),
             Capability::Renames => Sign::Feature("git_renames", (0, 31, 0)),
             Capability::SlashCommands => Sign::Feature("slash_list_agents", (0, 29, 1)),

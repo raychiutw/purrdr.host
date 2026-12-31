@@ -226,7 +226,9 @@ async fn a_picture_too_large_to_show_tells_its_size_and_whether_it_can_be_saved(
     assert_eq!((found.size, found.is_readable, found.can_save), (Some(size), false, Some(true)));
     let found = within(connection.file_details(&small)).await.unwrap();
     assert_eq!((found.size, found.is_readable, found.can_save), (Some(3), true, Some(true)));
-    let saved = within(connection.download_to(here.path(), &large, RelayQuota::Confirmed, |_| ())).await.unwrap();
+    let saved = within(connection.download_to(here.path(), &large, RelayQuota::Confirmed, |_| ()))
+        .await
+        .unwrap();
     assert_eq!(std::fs::metadata(saved.path).unwrap().len(), size);
     assert_eq!(within(connection.file_details(&missing)).await, Err(Error::FileNotFound));
     assert_eq!(within(connection.file_details(&secret)).await, Err(Error::FileNotAllowed));

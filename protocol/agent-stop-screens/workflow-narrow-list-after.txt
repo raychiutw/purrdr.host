@@ -1,0 +1,30 @@
+
+
+⏺ Workflow(Check every link)
+  ⎿  Running in background · /workflows
+     to monitor and save · medium size
+     (/config)
+
+  Ran 1 shell command
+
+⏺ OK
+
+✻ Waiting for 2 dynamic workflows to finish
+
+∷ Workflow "release-check" saved its
+  finished agents' results · Claude
+  can resume it (some agents may run
+  again)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Background
+  2 background tasks
+
+    Shells
+    ⏺ sleep 240    running
+
+    Dynamic workflows
+    ⏺ link-check   2 agents
+
+  ❯   Earlier in this session (0)
+
+  ↑/↓ to navigate · esc to close

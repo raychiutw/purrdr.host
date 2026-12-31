@@ -1,0 +1,34 @@
+
+∷ Workflow "link-check" saved its finished agents' results · Claude can resume it (some agents may run
+  again)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  link-check
+  Check every link                                                                 1/2 agents · 8s · stopped
+
+  ╭ Phases ─────────┬ Collect · 1 agent ───────────────────────────────────────────────────────────────────╮
+  │ ❯ ✔ Collect 1/1 │  ✔ collect:notes Haiku 5.5 · 23.5k tokens                                         1s │
+  │   2 Verify  0/1 │                                                                                      │
+  │   3 Report      │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  │                 │                                                                                      │
+  ╰─────────────────┴──────────────────────────────────────────────────────────────────────────────────────╯
+
+  ↑/↓ to navigate · s to save · enter to view · esc to close

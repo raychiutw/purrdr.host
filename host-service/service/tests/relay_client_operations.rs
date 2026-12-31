@@ -346,6 +346,7 @@ impl Home {
         move |config| HostServiceConfig {
             transcripts: TranscriptEnvironment {
                 home: Some(home.clone()),
+                claude_task_directory: Some(home.join("claude-tmp")),
                 ..TranscriptEnvironment::default()
             },
             ..config

@@ -30,10 +30,8 @@ pub(crate) struct Running {
 impl Running {
     /// 在畫面上認它要看的東西;分不出是哪一個時沒有。
     pub fn target(&self) -> Option<Target> {
-        self.can_be_told_apart.then(|| Target {
-            name: self.name.clone(),
-            kind: self.kind.clone().unwrap_or_default(),
-        })
+        self.can_be_told_apart
+            .then(|| Target::agent(&self.name, self.kind.as_deref().unwrap_or_default()))
     }
 }
 

@@ -15,11 +15,12 @@ const COMMAND: &str = "/tasks";
 /// 清單比畫面長時一次往下一頁;夠看完幾百個。
 const MAXIMUM_STEPS: usize = 40;
 
-/// 在畫面上認一個子 Agent 要看的東西。
+/// 在畫面上認要停的那一個要看的東西。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
-    pub name: String,
-    pub kind: String,
+    name: String,
+    /// 子 Agent 的種類;workflow 沒有。
+    kind: Option<String>,
 }
 
 /// 只停一個之後,畫面上看到的。
@@ -164,6 +165,20 @@ fn row(line: &str) -> Option<Row> {
 }
 
 impl Target {
+    pub fn agent(name: &str, kind: &str) -> Self {
+        Target {
+            name: name.to_owned(),
+            kind: Some(kind.to_owned()),
+        }
+    }
+
+    pub fn workflow(name: &str) -> Self {
+        Target {
+            name: name.to_owned(),
+            kind: None,
+        }
+    }
+
     fn is_named(&self, row: &Row) -> bool {
         !row.name.is_empty() && is_shown_as(&row.name, &self.name)
     }
@@ -197,7 +212,7 @@ async fn find_and_stop(pane: &mut impl Pane, target: &Target) -> AgentStopOutcom
     for _ in 0..MAXIMUM_STEPS {
         let next = match &shown {
             Panel::Detail { title, about, can_stop } if target.is_titled(title) => {
-                return match about.split(" · ").position(|part| part == target.kind) {
+                return match about.split(" · ").position(|part| Some(part) == target.kind.as_deref()) {
                     Some(0) if *can_stop => press_stop(pane, target).await,
                     Some(1..) if !can_stop => AgentStopOutcome::Gone,
                     _ => AgentStopOutcome::Unreadable,

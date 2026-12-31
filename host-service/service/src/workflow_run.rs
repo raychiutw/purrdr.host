@@ -19,6 +19,11 @@ pub fn parse(source: TranscriptWorkflowKind, content: &str) -> Option<WorkflowRu
     }
 }
 
+pub fn with_phase_position(run: WorkflowRun, script: Option<&str>) -> WorkflowRun {
+    let _ = script;
+    run
+}
+
 /// run 檔(寬鬆解析):不是完整的 JSON 物件(例如寫一半)就是認不得。
 fn parse_run_file(content: &str) -> Option<WorkflowRun> {
     let Value::Object(object) = serde_json::from_str::<Value>(content).ok()? else {
@@ -94,6 +99,8 @@ fn parse_run_file(content: &str) -> Option<WorkflowRun> {
         duration_ms: integer(object.get("durationMs")),
         agent_count: integer(object.get("agentCount")),
         total_tokens: integer(object.get("totalTokens")),
+        current_phase: None,
+        phase_count: None,
     })
 }
 
@@ -170,6 +177,8 @@ fn parse_journal(content: &str) -> Option<WorkflowRun> {
         duration_ms: None,
         agent_count: None,
         total_tokens: None,
+        current_phase: None,
+        phase_count: None,
     })
 }
 

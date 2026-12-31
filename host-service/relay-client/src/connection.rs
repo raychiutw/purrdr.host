@@ -42,6 +42,7 @@ use crate::relay_credentials;
 use crate::relay_usage::{self, HostRelay};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
+use crate::running_output::RunningOutputUpdates;
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::sessions::{self, PastSessions};
 use crate::shells::{self, OpenedShell, Shell, ShellId};
@@ -397,6 +398,12 @@ impl Connection {
         stop::stop_one(&self.host, chat, task).await
     }
 
+    /// 只停一個 workflow,Agent 這一輪、其他 workflow、背景 Agent 與背景指令照常;`workflow` 是啟動它的那個 [`DelegationResult::WorkflowStarted`](crate::DelegationResult::WorkflowStarted) 說的。需要 [`Capability::StopWorkflow`],能不能停看 [`Workflow::can_stop`](crate::Workflow::can_stop)。
+    /// 已經結束是 [`StopOneOutcome::Gone`],在終端機上找不到是 [`StopOneOutcome::NotStopped`],要求停止了但主機沒看到它停下來是 [`Error::OutcomeUnknown`],不自動重送。
+    pub async fn stop_workflow(&self, chat: &Chat, workflow: &WorkflowId) -> Result<StopOneOutcome, Error> {
+        stop::stop_workflow(&self.host, chat, workflow).await
+    }
+
     /// 聊天的 Agent 工作資料夾裡改過的檔案,和最後一次 commit 比;資料夾是 Git 專案的子資料夾時只有它底下的。不在 Git 專案裡是 [`Error::NotGitProject`]。
     pub async fn changes(&self, chat: &Chat) -> Result<Changes, Error> {
         changes::list(&self.host, chat).await
@@ -415,6 +422,12 @@ impl Connection {
     /// 跟著對話裡啟動的一個 workflow 的進度。`conversation` 是啟動它的那個對話。
     pub fn workflow(&self, conversation: &ConversationId, workflow: &WorkflowId) -> WorkflowUpdates {
         WorkflowUpdates::start(self.host.clone(), conversation.clone(), workflow.clone())
+    }
+
+    /// 看著一個工具呼叫執行中的輸出;`call` 是 [`Part::ToolCall`](crate::Part::ToolCall) 的,`conversation` 是有它的那個對話。需要 [`Capability::RunningOutput`]。
+    /// 每兩秒問一次主機,只在有人看的時候開著,不看就放掉。
+    pub fn running_output(&self, conversation: &ConversationId, call: &str) -> RunningOutputUpdates {
+        RunningOutputUpdates::start(self.host.clone(), conversation.clone(), call.to_owned())
     }
 
     /// 讀一頁工具結果的全文,`from` 先給 0,之後給 [`OutputPage::next`]。`conversation` 是有這個結果的那個對話。
@@ -3154,6 +3167,8 @@ mod tests {
         assert_eq!(full, Err(Error::HostTooOld));
         let mut progress = connection.workflow(&conversation, &WorkflowId("w".to_owned()));
         assert_eq!(progress.next().await, Some(Err(Error::HostTooOld)));
+        let mut output = connection.running_output(&conversation, "call-1");
+        assert_eq!(output.next().await, Some(Err(Error::HostTooOld)));
 
         nothing_was_sent(&connection, &mut host).await;
     }
@@ -3205,6 +3220,45 @@ mod tests {
                 };
                 let (stopped, ()) = tokio::join!(connection.stop_one(&chat, &task), answering);
                 assert_eq!(stopped, expected, "{outcome} {more}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_one_workflow_is_only_asked_of_a_host_that_can_and_says_what_happened() {
+        let workflow = WorkflowId("wf_1".to_owned());
+        for features in [&["agent_stop", "agent_stop_one"][..], &["agent_stop", "workflow_stop"]] {
+            let (_relay, connection, mut host) = connected_with("0.30.0", features).await;
+            let listing = list(&connection);
+            let asked = host.request().await;
+            let mut listed = agents(&asked, "working");
+            listed["agents"][0]["session"] = json!({"source": "herdr:claude", "agent": "claude", "kind": "id", "value": "s"});
+            host.reply(listed).await;
+            let chat = listing.await.unwrap().unwrap().remove(0);
+            if !features.contains(&"workflow_stop") {
+                assert_eq!(connection.stop_workflow(&chat, &workflow).await, Err(Error::HostTooOld));
+                nothing_was_sent(&connection, &mut host).await;
+                continue;
+            }
+            for (outcome, expected) in [
+                ("stopped", Ok(StopOneOutcome::Stopped)),
+                ("gone", Ok(StopOneOutcome::Gone)),
+                ("ambiguous", Ok(StopOneOutcome::CannotTellApart)),
+                ("unsupported", Ok(StopOneOutcome::Unsupported)),
+                ("unreadable", Ok(StopOneOutcome::NotStopped)),
+                ("not_stopped", Err(Error::OutcomeUnknown)),
+            ] {
+                let answering = async {
+                    let asked = host.request().await;
+                    assert_eq!(
+                        (&asked["target"], &asked["run_id"], &asked["expected_session"], asked.get("agent_id")),
+                        (&json!("workflow"), &json!("wf_1"), &json!("s"), None)
+                    );
+                    host.reply(json!({"type": "agent.stop.result", "request_id": asked["request_id"], "target": "workflow", "outcome": outcome}))
+                        .await;
+                };
+                let (stopped, ()) = tokio::join!(connection.stop_workflow(&chat, &workflow), answering);
+                assert_eq!(stopped, expected, "{outcome}");
             }
         }
     }

@@ -17,11 +17,12 @@ use crate::herdr_source;
 use crate::http::blocking;
 use crate::protocol::{
     ConversationAway, ConversationAwayResult, ConversationClose, ConversationCloseResult, ConversationOlder, ConversationOlderResult, ConversationOpen,
-    ConversationOpenResult, ConversationPreviews, ConversationPreviewsResult, ConversationSubagent, ConversationSubagentResult, ConversationToolOutput,
-    ConversationToolOutputResult, ErrorCode, ServerMessage, TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow,
-    TranscriptFollowResult, TranscriptLocateResult, TranscriptPreview, TranscriptPreviewEntry, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord,
-    TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult, TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow,
-    TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowResult, TranscriptWorkflowRun, TranscriptWorkflowRunResult,
+    ConversationOpenResult, ConversationPreviews, ConversationPreviewsResult, ConversationRunningOutput, ConversationRunningOutputResult, ConversationSubagent,
+    ConversationSubagentResult, ConversationToolOutput, ConversationToolOutputResult, ErrorCode, RunningOutputState, ServerMessage, TranscriptContext,
+    TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult, TranscriptLocateResult, TranscriptPreview,
+    TranscriptPreviewEntry, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult,
+    TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowResult,
+    TranscriptWorkflowRun, TranscriptWorkflowRunResult,
 };
 use crate::source_conversations::{OpenConversation, SourceConversations, SourceStream};
 use crate::subscription_queue::SubscriptionQueues;
@@ -367,6 +368,7 @@ impl TranscriptSession {
                     checksum: progress.checksum,
                     run,
                     content,
+                    can_stop: None,
                 })
             }
             Err(reply) => *reply,
@@ -791,6 +793,20 @@ impl TranscriptSession {
             Err(Failure::Transcript(failure)) => failure_message(request.request_id, failure),
             Err(Failure::Invalid(message)) => invalid(request.request_id, message),
         }
+    }
+}
+
+impl TranscriptSession {
+    pub async fn conversation_running_output(&self, request: ConversationRunningOutput) -> ServerMessage {
+        ServerMessage::ConversationRunningOutputResult(ConversationRunningOutputResult {
+            request_id: request.request_id,
+            state: RunningOutputState::Unsupported,
+            version: None,
+            text: None,
+            is_partial: None,
+            line_count: None,
+            total_bytes: None,
+        })
     }
 }
 

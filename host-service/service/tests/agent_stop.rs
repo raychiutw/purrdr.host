@@ -154,7 +154,7 @@ async fn the_welcome_announces_agent_stop() {
     let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
 
     let features = welcome["features"].as_array().unwrap();
-    for name in ["agent_stop", "agent_stop_one"] {
+    for name in ["agent_stop", "agent_stop_one", "workflow_stop"] {
         assert!(features.iter().any(|feature| feature == name), "{welcome}");
     }
 }
@@ -510,4 +510,110 @@ async fn not_being_able_to_read_the_transcript_is_not_an_empty_list() {
     unknown["result"]["snapshot"]["agents"][0].as_object_mut().unwrap().remove("agent_session");
     fixture.herdr.set_reply("session.snapshot", unknown);
     assert_eq!(fixture.send(request).await["code"], "transcript_unreadable", "還不知道是哪一段對話");
+}
+
+impl Fixture {
+    /// 兩個同名與一個不同名的 workflow 還在跑,還有一個已經結束。
+    fn launch_workflows(&self) {
+        let folder = self.home.path().join(TRANSCRIPT);
+        std::fs::create_dir_all(&folder).unwrap();
+        let launched = |run: &str, name: &str| {
+            json!({"type": "user", "toolUseResult": {"status": "async_launched", "taskId": format!("task-{run}"), "taskType": "local_workflow",
+                "workflowName": name, "runId": run}})
+        };
+        let told = "<task-notification>\n<task-id>task-wf_4</task-id>\n<status>completed</status>\n</task-notification>";
+        let lines = [
+            launched("wf_1", "release-check"),
+            launched("wf_2", "link-check"),
+            launched("wf_3", "link-check"),
+            launched("wf_4", "short-check"),
+            json!({"type": "queue-operation", "operation": "enqueue", "content": told}),
+        ];
+        let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(folder.join(format!("{SESSION}.jsonl")), lines).unwrap();
+    }
+
+    fn told(&self, task: &str, status: &str) {
+        let told = format!("<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n</task-notification>");
+        self.append(&json!({"type": "queue-operation", "operation": "enqueue", "content": told}));
+    }
+}
+
+fn request_workflow(run_id: &str) -> Value {
+    let mut message = request("workflow");
+    message["run_id"] = json!(run_id);
+    message
+}
+
+const STOPS_THE_WORKFLOW: [&str; 8] = [
+    "workflow-waiting",
+    "workflow-typed",
+    "workflow-list",
+    "workflow-list-on-target",
+    "workflow-detail",
+    "workflow-stopped",
+    "workflow-list-after",
+    "workflow-closed",
+];
+
+#[tokio::test]
+async fn only_the_workflow_that_was_picked_is_stopped() {
+    let fixture = Fixture::start("idle", "claude", &STOPS_THE_WORKFLOW).await;
+    fixture.launch_workflows();
+
+    let ends = fixture.when_pressed("x", || fixture.told("task-wf_1", "killed"));
+    let (reply, ()) = tokio::join!(fixture.send(request_workflow("wf_1")), ends);
+
+    assert_eq!(
+        reply,
+        json!({"type": "agent.stop.result", "request_id": "s1", "target": "workflow", "outcome": "stopped"})
+    );
+    let keys = [
+        json!(null),
+        json!(["enter"]),
+        json!(["down", "down"]),
+        json!(["enter"]),
+        json!(["x"]),
+        json!(["esc"]),
+        json!(["esc"]),
+    ];
+    assert_eq!(fixture.sent_keys(), keys);
+    assert_eq!(fixture.send(request_workflow("wf_1")).await["outcome"], "gone");
+    assert_eq!(fixture.sent_keys().len(), keys.len(), "結束了就不再碰終端機");
+}
+
+#[tokio::test]
+async fn a_workflow_that_ended_by_itself_or_did_not_stop_is_not_said_to_be_stopped() {
+    let fixture = Fixture::start("idle", "claude", &STOPS_THE_WORKFLOW).await;
+    fixture.launch_workflows();
+    let ends = fixture.when_pressed("x", || fixture.told("task-wf_1", "completed"));
+    let (reply, ()) = tokio::join!(fixture.send(request_workflow("wf_1")), ends);
+    assert_eq!(reply["outcome"], "gone", "剛好自己做完");
+
+    let fixture = Fixture::start("idle", "claude", &STOPS_THE_WORKFLOW).await;
+    fixture.launch_workflows();
+    assert_eq!(fixture.send(request_workflow("wf_1")).await["outcome"], "not_stopped", "紀錄還沒說它結束");
+
+    let screens = ["workflow-waiting", "workflow-typed", "workflow-list-after", "workflow-closed"];
+    let fixture = Fixture::start("idle", "claude", &screens).await;
+    fixture.launch_workflows();
+    assert_eq!(fixture.send(request_workflow("wf_1")).await["outcome"], "unreadable", "終端機上找不到它");
+}
+
+#[tokio::test]
+async fn a_workflow_that_cannot_be_stopped_alone_is_not_looked_for() {
+    let fixture = Fixture::start("idle", "claude", &["workflow-waiting"]).await;
+    fixture.launch_workflows();
+    for (run, outcome) in [("wf_2", "ambiguous"), ("wf_4", "gone"), ("wf_9", "gone")] {
+        assert_eq!(fixture.send(request_workflow(run)).await["outcome"], outcome, "{run}");
+    }
+    assert_eq!(fixture.send(request("workflow")).await["code"], "invalid_message");
+    assert_eq!(fixture.sent_keys(), Vec::<Value>::new());
+
+    for (status, agent, outcome) in [("idle", "codex", "unsupported"), ("blocked", "claude", "blocked")] {
+        let fixture = Fixture::start(status, agent, &["workflow-waiting"]).await;
+        fixture.launch_workflows();
+        assert_eq!(fixture.send(request_workflow("wf_1")).await["outcome"], outcome);
+        assert_eq!(fixture.sent_keys(), Vec::<Value>::new());
+    }
 }

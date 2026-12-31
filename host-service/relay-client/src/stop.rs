@@ -10,7 +10,7 @@ use crate::capability::Capability;
 use crate::chats::{self, Chat, ChatId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
-use crate::message::TaskId;
+use crate::message::{TaskId, WorkflowId};
 use crate::other_sources::{Ability, OtherChat};
 
 /// 主機要在 Agent 的清單裡一步一步找到它,每一步都等畫面。
@@ -168,6 +168,11 @@ pub(crate) async fn stop_one(host: &Host, chat: &Chat, task: &TaskId) -> Result<
     })
 }
 
+pub(crate) async fn stop_workflow(host: &Host, chat: &Chat, workflow: &WorkflowId) -> Result<StopOneOutcome, Error> {
+    let _ = (host, chat, workflow);
+    Err(Error::HostTooOld)
+}
+
 pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherStopOutcome, Error> {
     host.may_write()?;
     host.require(Capability::OtherSources)?;
@@ -191,6 +196,7 @@ fn asking(chat: &ChatId, expected_session: Option<String>, target: AgentStopTarg
             pane_id,
             target,
             agent_id,
+            run_id: None,
             expected_session,
         })
     }

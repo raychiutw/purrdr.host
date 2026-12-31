@@ -56,6 +56,7 @@ async fn shared_cases_stop_only_the_one_that_was_meant() {
             sent: Vec::new(),
         };
         let one = &case["stop_one"];
+        let is_workflow = one["workflow"] == true;
         let agent = Running {
             id: one["id"].as_str().unwrap_or_default().to_owned(),
             name: text(&one["name"]),
@@ -66,6 +67,7 @@ async fn shared_cases_stop_only_the_one_that_was_meant() {
         let seen = match case["agent"].as_str() {
             Some("codex") => codex_subagents::stop_one(&mut pane, &agent).await,
             Some("agy") => Seen::without_commands(antigravity_subagents::stop_one(&mut pane, &agent).await),
+            _ if is_workflow => Seen::without_commands(stop_one(&mut pane, &Target::workflow(&agent.name)).await),
             _ => Seen::without_commands(stop_one(&mut pane, &agent.target().unwrap()).await),
         };
         let outcome = seen.outcome;
@@ -81,10 +83,7 @@ async fn shared_cases_stop_only_the_one_that_was_meant() {
 }
 
 fn target(name: &str) -> Target {
-    Target {
-        name: name.to_owned(),
-        kind: "general-purpose".to_owned(),
-    }
+    Target::agent(name, "general-purpose")
 }
 
 #[tokio::test]

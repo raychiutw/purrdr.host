@@ -115,6 +115,7 @@ impl<'a> MessageTraits<'a> {
             | M::ConversationSubagent(_)
             | M::ConversationAway(_)
             | M::ConversationToolOutput(_)
+            | M::ConversationRunningOutput(_)
             | M::EventsUnsubscribe(_) => (NotRequired, Handled, Every, Ordered),
             M::FileUploadChunk(_) | M::FolderUploadChunk(_) => (NotRequired, Handled, RefusedOnly, Ordered),
 
@@ -326,6 +327,7 @@ impl<'a> PaneScope<'a> {
             | M::ConversationSubagent(_)
             | M::ConversationAway(_)
             | M::ConversationToolOutput(_)
+            | M::ConversationRunningOutput(_)
             | M::EventsUnsubscribe(_)
             | M::FileUploadChunk(_)
             | M::FolderUploadChunk(_)

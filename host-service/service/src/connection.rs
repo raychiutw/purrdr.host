@@ -1534,6 +1534,7 @@ impl SharedHandlers {
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
             | ClientMessage::ConversationToolOutput(_)
+            | ClientMessage::ConversationRunningOutput(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -1605,6 +1606,7 @@ impl ClientConnection {
             ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
             ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
             ClientMessage::ConversationToolOutput(request) => self.transcripts.conversation_tool_output(request).await,
+            ClientMessage::ConversationRunningOutput(request) => self.transcripts.conversation_running_output(request).await,
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {

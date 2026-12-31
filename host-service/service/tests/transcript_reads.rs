@@ -353,6 +353,50 @@ async fn workflow_run_sends_the_parsed_progress_then_nothing_while_the_file_is_u
     assert_eq!(from_run_file["run"]["is_running"], false);
 }
 
+fn launched_workflow(run_id: &str, task_id: &str, name: &str) -> String {
+    let launched = json!({"status": "async_launched", "taskId": task_id, "taskType": "local_workflow", "workflowName": name, "runId": run_id});
+    format!("{}\n", json!({"type": "user", "toolUseResult": launched}))
+}
+
+fn told(task_id: &str, status: &str) -> String {
+    let told = format!("<task-notification>\n<task-id>{task_id}</task-id>\n<status>{status}</status>\n</task-notification>");
+    format!("{}\n", json!({"type": "queue-operation", "operation": "enqueue", "content": told}))
+}
+
+#[tokio::test]
+async fn workflow_run_tells_which_phase_it_is_in_and_whether_it_can_be_stopped_alone() {
+    let fixture = Fixture::start().await;
+    let first = launched_workflow("wf_1", "w1", "release-check");
+    let transcript = fixture.claude_transcript(&first);
+    let journal = "{\"type\":\"started\",\"agentId\":\"a1\",\"label\":\"links\",\"phase\":\"Verify\"}\n";
+    fixture.session_file("subagents/workflows/wf_1/journal.jsonl", journal);
+    let script = "export const meta = {name:'release-check',phases:[{title:'Collect'},{title:'Verify'},{title:'Report'}]}\n";
+    fixture.session_file("workflows/scripts/release-check-wf_1.js", script);
+    let mut client = fixture.located_client().await;
+
+    let alone = client.request(workflow_run("r2", &transcript, "wf_1", None)).await;
+    let known = alone["checksum"].clone();
+    let two = first.clone() + &launched_workflow("wf_2", "w2", "release-check");
+    fixture.claude_transcript(&two);
+    let with_same_name = client.request(workflow_run("r3", &transcript, "wf_1", Some(&known))).await;
+    let other_ended = two + &told("w2", "completed");
+    fixture.claude_transcript(&other_ended);
+    let alone_again = client.request(workflow_run("r4", &transcript, "wf_1", Some(&known))).await;
+    fixture.claude_transcript(&(other_ended + &told("w1", "killed")));
+    let stopped = client.request(workflow_run("r5", &transcript, "wf_1", Some(&known))).await;
+
+    assert_eq!(
+        (&alone["run"]["current_phase"], &alone["run"]["phase_count"]),
+        (&json!(2), &json!(3)),
+        "{alone}"
+    );
+    assert_eq!(alone["can_stop"], true, "{alone}");
+    assert_eq!(with_same_name.get("can_stop"), None, "分不出是哪一個:{with_same_name}");
+    assert_eq!(with_same_name.get("run"), None, "{with_same_name}");
+    assert_eq!(alone_again["can_stop"], true, "{alone_again}");
+    assert_eq!(stopped.get("can_stop"), None, "{stopped}");
+}
+
 #[tokio::test]
 async fn workflow_run_returns_the_raw_text_instead_of_guessing_when_the_content_is_not_recognized() {
     let fixture = Fixture::start().await;
