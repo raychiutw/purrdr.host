@@ -2799,6 +2799,7 @@ impl ClientConnection {
             status: located.status(),
             version: located.version().map(str::to_owned),
             size: located.size().map(|size| size as i64),
+            can_download: None,
         })
     }
 

@@ -26,7 +26,7 @@ use crate::deadline::Deadline;
 use crate::devices::{self, DeviceId, PairedDevice};
 use crate::error::Error;
 use crate::file_management::{self, AllowedRoots, FileCount, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName};
-use crate::files::{self, HostFile};
+use crate::files::{self, FileDetails, HostFile};
 use crate::folders::{self, FolderListing};
 use crate::herdr_setup::{self, HerdrSetup};
 use crate::herdr_update::{self, HerdrUpdateProgress, HerdrVersions};
@@ -440,6 +440,11 @@ impl Connection {
     /// 直接連線斷掉重連後,主機不記得開過哪些對話:後一種要先重新開啟對話,不然是 [`Error::FileNotAllowed`]。
     pub async fn find_file(&self, path: &str) -> Result<HostFile, Error> {
         files::find(&self.host, path).await
+    }
+
+    /// 查詢主機上的一個檔案有多大、能不能直接讀、能不能存到這台電腦;太大而不能直接讀的也查得到,其他的錯誤與能查的範圍同 [`Connection::find_file`]。
+    pub async fn file_details(&self, path: &str) -> Result<FileDetails, Error> {
+        files::details(&self.host, path).await
     }
 
     /// 讀取查詢到的檔案的內容,每讀完一塊以已經讀了幾 bytes 呼叫 `progress`。查詢之後檔案被改過就是 [`Error::FileChanged`],不會拼出兩個版本。可以取消。

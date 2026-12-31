@@ -4142,6 +4142,93 @@
           ]
         }
       ]
+    },
+    {
+      "name": "! 指令的結束代碼:只有紀錄在最後寫明時才有，輸出裡長得像的文字不算",
+      "only": [
+        "host-service"
+      ],
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"x1\",\"timestamp\":\"2026-12-31T05:01:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr><bash-exit-code>0</bash-exit-code>\"}}",
+        "{\"type\":\"user\",\"uuid\":\"x2\",\"timestamp\":\"2026-12-31T05:01:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<bash-stdout></bash-stdout><bash-stderr>no such file</bash-stderr><bash-exit-code>127</bash-exit-code>\"}}",
+        "{\"type\":\"user\",\"uuid\":\"x3\",\"timestamp\":\"2026-12-31T05:01:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<bash-stdout></bash-stdout><bash-stderr>exit code 3</bash-stderr>\"}}",
+        "{\"type\":\"user\",\"uuid\":\"x4\",\"timestamp\":\"2026-12-31T05:01:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<bash-stdout><bash-exit-code>5</bash-exit-code></bash-stdout><bash-stderr></bash-stderr>\"}}",
+        "{\"type\":\"user\",\"uuid\":\"x5\",\"timestamp\":\"2026-12-31T05:01:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr><bash-exit-code>oops</bash-exit-code>\"}}"
+      ],
+      "messages": [
+        {
+          "id": "x1",
+          "role": "user",
+          "date": "2026-12-31T05:01:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "shellOutput",
+              "stdout": "ok",
+              "stderr": "",
+              "isTruncated": false,
+              "exitCode": 0
+            }
+          ]
+        },
+        {
+          "id": "x2",
+          "role": "user",
+          "date": "2026-12-31T05:01:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "shellOutput",
+              "stdout": "",
+              "stderr": "no such file",
+              "isTruncated": false,
+              "exitCode": 127
+            }
+          ]
+        },
+        {
+          "id": "x3",
+          "role": "user",
+          "date": "2026-12-31T05:01:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "shellOutput",
+              "stdout": "",
+              "stderr": "exit code 3",
+              "isTruncated": false
+            }
+          ]
+        },
+        {
+          "id": "x4",
+          "role": "user",
+          "date": "2026-12-31T05:01:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "shellOutput",
+              "stdout": "<bash-exit-code>5</bash-exit-code>",
+              "stderr": "",
+              "isTruncated": false
+            }
+          ]
+        },
+        {
+          "id": "x5",
+          "role": "user",
+          "date": "2026-12-31T05:01:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "shellOutput",
+              "stdout": "ok",
+              "stderr": "",
+              "isTruncated": false
+            }
+          ]
+        }
+      ]
     }
   ]
 }

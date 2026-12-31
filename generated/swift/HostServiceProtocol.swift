@@ -7313,12 +7313,15 @@ extension HostServiceProtocol {
         public var status: FileStatus
         public var version: String?
         public var size: Int?
+        /// 0.30.0 起，status 是 file 或 too_large 時才有:這個檔案能不能以 files.download 下載(範圍與單檔上限同 files.download)。沒有這個欄位代表主機服務較舊，不知道。
+        public var canDownload: Bool?
 
-        public init(requestId: String, status: FileStatus, version: String? = nil, size: Int? = nil) {
+        public init(requestId: String, status: FileStatus, version: String? = nil, size: Int? = nil, canDownload: Bool? = nil) {
             self.requestId = requestId
             self.status = status
             self.version = version
             self.size = size
+            self.canDownload = canDownload
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -7326,6 +7329,7 @@ extension HostServiceProtocol {
             case status
             case version
             case size
+            case canDownload = "can_download"
         }
     }
 }

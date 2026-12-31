@@ -105,7 +105,7 @@ pub use error::Error;
 pub use file_management::{
     AllowedRoot, AllowedRoots, FileCount, FileEntry, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName, SameNameOutcome,
 };
-pub use files::{FILE_LIMIT, HostFile};
+pub use files::{FILE_LIMIT, FileDetails, HostFile};
 pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
 pub use herdr_setup::{HerdrSetup, HerdrSetupFailure, HerdrSetupPhase, HerdrState};
@@ -117,7 +117,7 @@ pub use host_setup::{
 };
 pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
-pub use message::{AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, Message, OutputId, Part, Role, TaskId, WorkflowId};
+pub use message::{AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, ImageSource, Message, OutputId, Part, Role, TaskId, WorkflowId};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
 pub use new_devices::{NewDevice, NewDeviceAnswer, NewDeviceChange, NewDeviceEnd, NewDeviceId, NewDevices};
 pub use notes::{Note, NoteAction};

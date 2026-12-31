@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purrdr_host_service::HostServiceConfig;
-use purrdr_relay_client::{Attachment, Delivery, Error, OutgoingMessage};
+use purrdr_host_service::transcript::TranscriptEnvironment;
+use purrdr_relay_client::{Attachment, Delivery, Error, OutgoingMessage, RelayQuota};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -43,6 +44,23 @@ impl Folders {
         let temporary = self.temporary.clone();
         let configure = move |config| HostServiceConfig {
             temporary_directory: Some(temporary.clone()),
+            ..config
+        };
+        RelayHost::start_with(herdr, configure).await
+    }
+
+    /// 主機允許下載的是 `home` 底下的。
+    async fn host_at_home(&self, home: &str) -> RelayHost {
+        let herdr = herdr_with(&[]).await;
+        herdr.set_reply("session.snapshot", snapshot_with_agent_in(&self.project));
+        let home = self.project.with_file_name(home);
+        std::fs::create_dir_all(&home).unwrap();
+        let transcripts = TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        };
+        let configure = move |config| HostServiceConfig {
+            transcripts: transcripts.clone(),
             ..config
         };
         RelayHost::start_with(herdr, configure).await
@@ -192,9 +210,39 @@ async fn a_file_the_host_does_not_give_has_its_own_reason(way: Way) {
     assert_eq!(within(connection.read_file(&found, |_| ())).await, Err(Error::FileChanged));
 }
 
+async fn a_picture_too_large_to_show_tells_its_size_and_whether_it_can_be_saved(way: Way) {
+    let folders = Folders::new();
+    let small = folders.write("small.png", b"png");
+    let large = folders.write("large.png", b"");
+    let size = purrdr_relay_client::FILE_LIMIT + 1;
+    std::fs::File::create(&large).unwrap().set_len(size).unwrap();
+    let missing = folders.project.join("missing.png").to_string_lossy().into_owned();
+    let secret = folders.write(".env", b"TOKEN=x");
+    let here = tempfile::tempdir().unwrap();
+
+    let host = folders.host_at_home("project").await;
+    let connection = host.connect_read_only(way).await;
+    let found = within(connection.file_details(&large)).await.unwrap();
+    assert_eq!((found.size, found.is_readable, found.can_save), (Some(size), false, Some(true)));
+    let found = within(connection.file_details(&small)).await.unwrap();
+    assert_eq!((found.size, found.is_readable, found.can_save), (Some(3), true, Some(true)));
+    let saved = within(connection.download_to(here.path(), &large, RelayQuota::Confirmed, |_| ())).await.unwrap();
+    assert_eq!(std::fs::metadata(saved.path).unwrap().len(), size);
+    assert_eq!(within(connection.file_details(&missing)).await, Err(Error::FileNotFound));
+    assert_eq!(within(connection.file_details(&secret)).await, Err(Error::FileNotAllowed));
+
+    let host = folders.host_at_home("elsewhere").await;
+    let connection = host.connect_read_only(way).await;
+    let found = within(connection.file_details(&large)).await.unwrap();
+    assert_eq!((found.size, found.is_readable, found.can_save), (Some(size), false, Some(false)));
+    let refused = within(connection.download_to(here.path(), &large, RelayQuota::Confirmed, |_| ())).await;
+    assert_eq!(refused, Err(Error::OutsideAllowedRoots));
+}
+
 crate::each_way! {
     an_uploaded_file_goes_with_a_message
     an_upload_that_was_interrupted_is_a_failed_upload_and_nothing_was_sent
     a_file_is_read_as_it_was_when_it_was_found
     a_file_the_host_does_not_give_has_its_own_reason
+    a_picture_too_large_to_show_tells_its_size_and_whether_it_can_be_saved
 }

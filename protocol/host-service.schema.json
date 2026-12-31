@@ -2957,7 +2957,8 @@
         "request_id": { "type": "string" },
         "status": { "$ref": "#/$defs/FileStatus" },
         "version": { "type": "string" },
-        "size": { "type": "integer", "minimum": 0 }
+        "size": { "type": "integer", "minimum": 0 },
+        "can_download": { "type": "boolean", "description": "0.30.0 起，status 是 file 或 too_large 時才有:這個檔案能不能以 files.download 下載(範圍與單檔上限同 files.download)。沒有這個欄位代表主機服務較舊，不知道。" }
       },
       "required": ["type", "request_id", "status"]
     },
