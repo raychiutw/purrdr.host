@@ -127,6 +127,25 @@ async fn a_file_inside_an_uploaded_folder_has_the_same_reason() {
 
 #[cfg(not(windows))]
 #[tokio::test]
+async fn a_file_that_already_has_a_control_character_is_not_blamed_on_the_new_name() {
+    let fixture = Fixture::start().await;
+    fixture.write("a\tb", "a");
+    let (mut client, _) = fixture.client().await;
+    let file = fixture.home.join("a\tb");
+    assert_eq!(why(&rename(&mut client, &file, "ab", None).await), (Some("invalid_message"), None));
+    let reply = client
+        .request(json!({"type": "files.copy", "request_id": "t", "paths": [text(&file)], "destination_directory": text(&fixture.home)}))
+        .await;
+    let item = &reply["results"][0];
+    assert_eq!(
+        (item["error_code"].as_str(), item["error_reason"].as_str()),
+        (Some("invalid_message"), None),
+        "{reply}"
+    );
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
 async fn names_only_windows_refuses_are_fine_elsewhere() {
     let fixture = Fixture::start().await;
     fixture.write("a.txt", "a");
@@ -158,6 +177,8 @@ async fn names_windows_refuses_have_their_own_reason() {
         "a\"b",
         "x.",
         "x ",
+        "x..",
+        "x...",
     ] {
         refused_everywhere(&fixture, &mut client, name).await;
     }

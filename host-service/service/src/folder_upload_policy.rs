@@ -324,7 +324,8 @@ mod tests {
             let is_unusable = name == too_long || name.chars().any(char::is_control);
             let problem = if is_unusable { NameProblem::Unusable } else { NameProblem::Invalid };
             assert_eq!(check_file_name("/Users/ray/Documents", name, false).as_ref(), Err(&problem), "{name:?}");
-            assert_eq!(check_file_name(r"C:\Users\ray\Documents", name, true).as_ref(), Err(&problem), "{name:?}");
+            let on_windows = if name == "..." { NameProblem::Unusable } else { problem };
+            assert_eq!(check_file_name(r"C:\Users\ray\Documents", name, true), Err(on_windows), "{name:?}");
         }
         assert_eq!(check_file_name("/Users/ray", &"x".repeat(MAXIMUM_NAME_BYTES), false), Ok(()));
     }
@@ -346,6 +347,7 @@ mod tests {
             "a:stream",
             "trailing.",
             "trailing ",
+            "trailing..",
             "a<b",
             "a>b",
             "a|b",

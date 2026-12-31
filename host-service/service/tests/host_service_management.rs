@@ -241,6 +241,12 @@ impl ManagedHost {
         Updater::new(HttpReleaseSource::at(&self.server.url()), self.location()).automatic(&mut Launcher(launched), &mut Agents(agents_working));
     }
 
+    fn install_by_hand(&self, version: &str) {
+        for name in executable_names(PLATFORM) {
+            std::fs::write(self.host.service_directory().join("bin").join(name), fake_host_service(version, name)).unwrap();
+        }
+    }
+
     /// 以新的連線讀 `last_update`。
     async fn last_update(&self) -> Value {
         self.client(true).await.request(status("last")).await["last_update"].clone()
@@ -372,14 +378,51 @@ async fn a_failure_is_gone_once_that_version_is_installed_some_other_way() {
     publish(&managed.server, "0.5.1", "");
     managed.check_automatically(false, Err("spawn failed".to_owned()));
     let failed = managed.last_update().await;
-    for name in executable_names(PLATFORM) {
-        std::fs::write(managed.host.service_directory().join("bin").join(name), fake_host_service("0.5.1", name)).unwrap();
-    }
+    managed.install_by_hand("0.5.1");
 
     let after = managed.last_update().await;
 
     assert_eq!(told(&failed), [Some("failed"), Some("0.5.1"), Some("install_failed")], "{failed}");
     assert_eq!(after, Value::Null);
+}
+
+#[tokio::test]
+async fn a_version_that_did_not_start_keeps_its_failure_when_later_checks_skip_it() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.5.1", "broken");
+    assert!(managed.updater().apply().is_err());
+    let failed = managed.last_update().await;
+
+    managed.check_automatically(false, Ok(()));
+
+    assert_eq!(told(&failed), [Some("failed"), Some("0.5.1"), Some("start_failed")], "{failed}");
+    assert_eq!(managed.last_update().await, failed);
+}
+
+#[tokio::test]
+async fn a_failed_downgrade_is_not_taken_for_one_that_was_installed_later() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.4.9", "");
+    managed
+        .server
+        .refuse("releases/download/host-service-v0.4.9/SHA256SUMS", "500 Internal Server Error");
+
+    assert!(managed.updater().apply_with(true).is_err());
+
+    let last = managed.last_update().await;
+    assert_eq!(told(&last), [Some("failed"), Some("0.4.9"), Some("download_failed")], "{last}");
+}
+
+#[tokio::test]
+async fn a_lookup_that_failed_is_gone_once_another_version_is_installed() {
+    let managed = ManagedHost::start().await;
+    managed.server.refuse("releases/latest", "429 Too Many Requests");
+    managed.check_automatically(false, Ok(()));
+    let failed = managed.last_update().await;
+    managed.install_by_hand("0.5.1");
+
+    assert_eq!(told(&failed), [Some("failed"), None, Some("rate_limited")], "{failed}");
+    assert_eq!(managed.last_update().await, Value::Null);
 }
 
 #[tokio::test]

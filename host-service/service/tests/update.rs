@@ -989,7 +989,7 @@ fn a_rolled_back_version_is_not_retried_automatically_but_can_be_updated_by_hand
     let mut launcher = FakeLauncher::default();
 
     let same_version = updater.automatic(&mut launcher, &mut FakeAgents::idle());
-    let skipped_record = updater.check().unwrap().last_result.unwrap().result;
+    let record = updater.check().unwrap().last_result.unwrap().result;
     let downloads_before = server.requests().len();
     let by_hand = updater.apply();
     let downloaded_again = server.requests().len() > downloads_before + 1;
@@ -997,7 +997,7 @@ fn a_rolled_back_version_is_not_retried_automatically_but_can_be_updated_by_hand
     let newer_version = updater.automatic(&mut launcher, &mut FakeAgents::idle());
 
     assert_eq!(same_version, AutomaticOutcome::Skipped(version("0.5.1")));
-    assert!(skipped_record.contains("0.5.1") && skipped_record.contains("rolled back"), "{skipped_record}");
+    assert!(record.contains("0.5.1 did not start"), "{record}");
     assert!(matches!(by_hand, Err(UpdateError::RolledBack { .. })), "手動 update 仍會再試：{by_hand:?}");
     assert!(downloaded_again, "{:?}", server.requests());
     assert!(matches!(newer_version, AutomaticOutcome::Started { .. }), "{newer_version:?}");

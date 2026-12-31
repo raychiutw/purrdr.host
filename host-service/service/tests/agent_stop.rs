@@ -604,7 +604,7 @@ async fn a_workflow_that_ended_by_itself_or_did_not_stop_is_not_said_to_be_stopp
 async fn a_workflow_that_cannot_be_stopped_alone_is_not_looked_for() {
     let fixture = Fixture::start("idle", "claude", &["workflow-waiting"]).await;
     fixture.launch_workflows();
-    for (run, outcome) in [("wf_2", "ambiguous"), ("wf_4", "gone"), ("wf_9", "gone")] {
+    for (run, outcome) in [("wf_2", "ambiguous"), ("wf_4", "gone"), ("wf_9", "unreadable")] {
         assert_eq!(fixture.send(request_workflow(run)).await["outcome"], outcome, "{run}");
     }
     assert_eq!(fixture.send(request("workflow")).await["code"], "invalid_message");
