@@ -1,0 +1,34 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · API Usage Billing
+ ▝▝   ▝▝   ~/Projects/demo
+
+
+❯ Only check the links
+
+⏺ Workflow(Check every link)
+  ⎿  Running in background · /workflows to monitor and save · medium size (/config)
+
+⏺ OK
+
+✻ Waiting for 1 dynamic workflow to finish
+
+
+
+
+
+
+
+
+
+
+
+
+  ❯ /tasks                      View and manage this session's background work
+    /subtask                    Send a subagent off with your full context; its result comes back here
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ /tasks
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)
+
+  ◯ link-check  ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱  1/2 · 7s · ↓ 47.1k tokens

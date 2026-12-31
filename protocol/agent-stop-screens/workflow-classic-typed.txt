@@ -1,0 +1,40 @@
+
+❯ Check the release
+
+⏺ Workflow(Check the release notes)
+  ⎿  Running in background · /workflows to monitor and save · medium size (/config)
+
+⏺ Workflow(Check every link)
+  ⎿  Running in background · /workflows to monitor and save · medium size (/config)
+
+⏺ Bash(sleep 240)
+  ⎿  Running in the background (↓ to manage)
+
+⏺ OK
+
+✻ Waiting for 2 dynamic workflows to finish
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ /tasks
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ❯ /tasks                      View and manage this session's background work
+    /subtask                    Send a subagent off with your full context; its result comes back here
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

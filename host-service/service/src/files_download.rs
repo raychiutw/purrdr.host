@@ -45,6 +45,18 @@ fn unreadable() -> DownloadFailure {
     failure(ErrorCode::FilesPermissionDenied, "cannot read the file")
 }
 
+/// 這個檔案現在下載得了;範圍、類型與大小的規則同 `read_chunk`。
+pub fn can_download(scope: &FileScope, path: &str) -> bool {
+    let request = FilesDownload {
+        request_id: String::new(),
+        path: path.to_owned(),
+        offset: 0,
+        length: 0,
+        version: None,
+    };
+    read_chunk(scope, &request).is_ok()
+}
+
 /// 讀一塊。`size` 與 `version` 是這一塊讀取當下的檔案大小與版本。
 pub fn read_chunk(scope: &FileScope, request: &FilesDownload) -> Result<FilesDownloadResult, DownloadFailure> {
     let offset = u64::try_from(request.offset).map_err(|_| failure(ErrorCode::InvalidMessage, "offset must not be negative"))?;

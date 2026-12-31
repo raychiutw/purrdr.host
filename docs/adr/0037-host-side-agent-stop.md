@@ -21,6 +21,8 @@ app 的「停止」是直接送 Esc。Claude Code 主回合結束、只剩背景
 - **在詳細頁停,不在清單上停。** Claude Code 的 `/tasks` 清單裡,一個子 Agent 停了或結束,游標就落在下一個,讀完畫面再按鍵可能停到別的。
   詳細頁固定在同一個子 Agent 上,它結束後換成 `✔ Completed`,也沒有 `x to stop`。所以先打開詳細頁,標題與種類都對才按 `x`;標題要完整相符,被截斷的可能是另一個開頭相同的,不停。
 - **分不出是哪一個就不給識別碼。** 畫面上只有名稱,沒有識別碼。同時有兩個同名的、名稱是空的或找不到種類時不給,也不停。
+- **只停一個 workflow(能力旗標 `workflow_stop`)走同一條路**,target `workflow` 以啟動時的 run id 指定,對話紀錄把它換成名稱與 task id。只有 Claude Code。
+  還在跑、而且沒有另一個同名的在跑時,`transcript.workflow_run.result` 才帶 `can_stop`;其他情形各有結果(`gone`、`ambiguous`、`unsupported`),不送鍵。
 - **輸入框裡有使用者的字時不打 `/tasks`**(同 `agent.controls.switch`),回 `input_not_empty`;有面板開著時也不打,字會被面板收走。
 - **一定關掉清單。** 做完按 Esc,只在認得出清單還開著時按。打開之後 app 斷線也照樣做完:清單留在畫面上時,之後送進去的字會被當成按鍵。
 - **有沒有停掉以對話紀錄為準。** 畫面只看得到它不見了:可能是停掉、自己結束、名稱被截斷或捲到外面。紀錄沒說它結束就不回 `stopped` 或 `gone`。
@@ -79,6 +81,15 @@ Codex 與 Antigravity 只停一個(2026-12-30,Codex 0.173.0、Antigravity 1.6.5,
 - 全部都在等指令、主回合已經結束時也一樣停得掉。頁尾的 `N background tasks` 不含在等的子 Agent。
 - 指令跑完後子 Agent 自己接著做,做完再通知一次(同一個 `task-id`,說明不同)。
 - 畫面窄時任務截成 `…`,和經過時間之間只剩一個空白;有還沒交給它的訊息時 tokens 後面多 `· 1 queued`。這兩種原本也看不懂。
+
+只停一個 workflow(2026-12-31,Claude Code 2.1.358,macOS;隔離的 HOME 與本機的假模型伺服器,沒有經過 herdr):
+
+- 執行中的 workflow 也在 `/tasks`,`enter` 打開詳細頁後 `x` 只停它:另一個 workflow、背景指令與主回合照常,紀錄多一筆同一個 `task-id` 的 `<status>killed</status>`。清單上只有名稱,所以同名的有兩個在跑時不提供。
+- 詳細頁和子 Agent 的不同:停了之後留在原頁,說明那一行最後寫 `stopped`(自己做完是 `done`),Esc 先回清單、再按一次才關掉;背景工作只有它一個時 `/tasks` 直接打開它。
+- 傳統版面在主回合閒著時,清單下面沒有輸入框,上緣是 `─`。
+- 主 Agent 自己以 TaskStop 停掉背景指令或 workflow 時沒有結束通知(停掉子 Agent 時有),只有那次呼叫的結果(`Successfully stopped task: …`,帶 `task_id`)。
+- 執行中的紀錄只有 `journal.jsonl` 與執行時存下的腳本,結束才寫 `workflows/<run id>.json`。宣告了哪些階段只看得到腳本的 `meta`,所以階段總數從那裡讀,只接受單純的值。
+- Codex 與 Antigravity 沒有 workflow。
 
 ## 後果
 

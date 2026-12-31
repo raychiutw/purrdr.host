@@ -18,7 +18,7 @@ use crate::agent_controls_switch::LivePane;
 use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
 use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Outcome};
-use crate::agent_stop_one::{self, Seen};
+use crate::agent_stop_one::{self, Seen, Target};
 use crate::antigravity_subagents;
 use crate::background_agents::{self, Fate, Running};
 use crate::claude_composer;
@@ -28,6 +28,7 @@ use crate::herdr_client::{HerdrFailure, Reach};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
+use crate::open_work::{OpenWork, WorkflowStanding};
 use crate::pane_guard;
 use crate::protocol::{
     AgentBackground, AgentBackgroundResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, AgentsPaneRowState, BackgroundAgent,
@@ -202,7 +203,7 @@ pub(crate) async fn stop(pane: &mut impl Pane, agent: AgentKind, status: AgentSt
         AgentStopTarget::Turn if seen.main_running => stop_turn(pane, seen).await,
         AgentStopTarget::Turn if seen.agents > 0 => Report::with(AgentStopOutcome::BackgroundOnly, seen),
         AgentStopTarget::Background if seen.agents > 0 => stop_background(pane, seen).await,
-        AgentStopTarget::Agent => Report::without_counts(AgentStopOutcome::Unreadable),
+        AgentStopTarget::Agent | AgentStopTarget::Workflow => Report::without_counts(AgentStopOutcome::Unreadable),
         _ if unexplained => Report::without_counts(AgentStopOutcome::Unreadable),
         _ => Report::with(AgentStopOutcome::NothingRunning, seen),
     }
@@ -309,6 +310,32 @@ async fn stop_one_in_pane(state: &HerdrState, environment: &TranscriptEnvironmen
         leaves_shells: subject.kind == Some(AgentKind::Codex) && outcome == AgentStopOutcome::Stopped,
         is_left_on_agent: seen.is_left_on_agent,
     })
+}
+
+/// 只停 `run_id` 那一個 workflow。只有 Claude Code 有 workflow。
+async fn stop_workflow_in_pane(state: &HerdrState, environment: &TranscriptEnvironment, pane_id: &str, run_id: String) -> Result<Report, StopFailure> {
+    let subject = subject(state, pane_id).await?;
+    if subject.kind != Some(AgentKind::Claude) {
+        return Ok(Report::without_counts(AgentStopOutcome::Unsupported));
+    }
+    if subject.status == AgentStatus::Blocked {
+        return Ok(Report::without_counts(AgentStopOutcome::Blocked));
+    }
+    let standing = subject
+        .read(environment, move |_, transcript| Ok(OpenWork::read(transcript)?.workflow(&run_id)))
+        .await;
+    let (name, task) = match standing {
+        Ok(WorkflowStanding::Running { name, task }) => (name, task),
+        Ok(WorkflowStanding::Ambiguous) => return Ok(Report::without_counts(AgentStopOutcome::Ambiguous)),
+        Ok(WorkflowStanding::Gone) => return Ok(Report::without_counts(AgentStopOutcome::Gone)),
+        Err(_) => return Ok(Report::without_counts(AgentStopOutcome::Unreadable)),
+    };
+    let mut pane = LivePane::new(state.client(), pane_id);
+    let seen = agent_stop_one::stop_one(&mut pane, &Target::workflow(&name)).await;
+    let outcome = subject.confirmed(environment, &task, seen, &mut pane).await;
+    let is_unread = matches!(outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable);
+    subject.finish(&mut pane, is_unread)?;
+    Ok(Report::without_counts(outcome))
 }
 
 /// 一個 Pane 裡的 Agent。
@@ -483,6 +510,10 @@ pub(crate) async fn handle(state: &HerdrState, environment: &TranscriptEnvironme
     let stopped = match (target, request.agent_id) {
         (AgentStopTarget::Agent, Some(agent_id)) => stop_one_in_pane(state, environment, &request.pane_id, agent_id).await,
         (AgentStopTarget::Agent, None) => return error(Some(request.request_id), ErrorCode::InvalidMessage, "agent_id is required"),
+        (AgentStopTarget::Workflow, _) => match request.run_id {
+            Some(run_id) => stop_workflow_in_pane(state, environment, &request.pane_id, run_id).await,
+            None => return error(Some(request.request_id), ErrorCode::InvalidMessage, "run_id is required"),
+        },
         _ => stop_in_pane(state, &request.pane_id, target).await,
     };
     let report = match stopped {

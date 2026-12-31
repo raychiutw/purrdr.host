@@ -1,5 +1,5 @@
 {
-  "description": "workflow 進度解析成結構化內容(raychiutw/purrdr.host#162、raychiutw/purrdr.ios#752)。app 的 WorkflowRun.parse(run 檔與 journal)與主機服務(workflow_run.rs)跑同一組案例，一致後 app 才改讀主機解析的結果。source 是 run(workflows/<run_id>.json)或 journal(subagents/workflows/<run_id>/journal.jsonl);content 是檔案原樣文字;run 是期望的 WorkflowRun(欄位名同 host-service.schema.json,沒有值的欄位省略),null 表示認不得(主機不猜,回原文)。與 app 現行 Swift 的差異只有兩處:run 檔解析不出 JSON 物件時 Swift 回 nil(同這裡的 null);journal 有內容卻沒有任何 launched／started／result 行時 Swift 回空的執行中,這裡是 null(不猜)。",
+  "description": "workflow 進度解析成結構化內容(raychiutw/purrdr.host#162、raychiutw/purrdr.ios#752)。app 的 WorkflowRun.parse(run 檔與 journal)與主機服務(workflow_run.rs)跑同一組案例，一致後 app 才改讀主機解析的結果。source 是 run(workflows/<run_id>.json)或 journal(subagents/workflows/<run_id>/journal.jsonl);content 是檔案原樣文字;run 是期望的 WorkflowRun(欄位名同 host-service.schema.json,沒有值的欄位省略),null 表示認不得(主機不猜,回原文)。與 app 現行 Swift 的差異只有兩處:run 檔解析不出 JSON 物件時 Swift 回 nil(同這裡的 null);journal 有內容卻沒有任何 launched／started／result 行時 Swift 回空的執行中,這裡是 null(不猜)。phase_cases 只有主機服務跑:script 是 Agent 存下的 workflows/scripts/<名稱>-<run_id>.js,current_phase 與 phase_count 是期望值,沒有就是不知道。",
   "cases": [
     {
       "name": "run 檔:app 測試的 run.json(名稱、摘要、時長、tokens;agent 依 phase 分組)",
@@ -544,5 +544,18 @@
         "logs": []
       }
     }
+  ],
+  "phase_cases": [
+    {"name": "第一個階段在跑", "script": "export const meta = {name:'release-check',description:'Check',phases:[{title:'Collect'},{title:'Verify'},{title:'Report'}]}\nphase('Collect')\n", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"Collect\"}\n", "current_phase": 1, "phase_count": 3},
+    {"name": "開始過的階段裡宣告順序最後的那一個", "script": "/* 說明 */\n// 一行\nexport const meta = {\n  \"name\": \"it's {ok}\",\n  phases: [\n    { title: 'Collect', detail: \"a \\\"b\\\"\" }, // 收集\n    { title: `Verify`, n: -1.5e2, on: true, off: null, },\n    { 'title': 'R\\u0065port \\'x\\'' },\n  ],\n};\nreturn 1", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"Collect\"}\n{\"type\":\"started\",\"agentId\":\"a1\",\"label\":\"a1\",\"phase\":\"Verify\"}\n{\"type\":\"started\",\"agentId\":\"a2\",\"label\":\"a2\",\"phase\":\"Collect\"}\n", "current_phase": 2, "phase_count": 3},
+    {"name": "還沒有開始任何一個:只知道總數", "script": "export const meta = {name:'release-check',description:'Check',phases:[{title:'Collect'},{title:'Verify'},{title:'Report'}]}\nphase('Collect')\n", "source": "journal", "content": "{\"type\":\"launched\"}\n", "phase_count": 3},
+    {"name": "開始了沒有宣告的階段:不知道是第幾個", "script": "export const meta = {name:'release-check',description:'Check',phases:[{title:'Collect'},{title:'Verify'},{title:'Report'}]}\nphase('Collect')\n", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"Collect\"}\n{\"type\":\"started\",\"agentId\":\"a1\",\"label\":\"a1\",\"phase\":\"Extra\"}\n", "phase_count": 3},
+    {"name": "宣告了同名的階段:都不知道", "script": "export const meta = {phases:[{title:'A'},{title:'A'}]}", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"A\"}\n"},
+    {"name": "沒有宣告階段:都不知道", "script": "export const meta = {name:'x'}", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"A\"}\n"},
+    {"name": "宣告的不是單純的值:都不知道", "script": "export const meta = {phases:[{title:name}]}", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"A\"}\n"},
+    {"name": "字串裡有插值:都不知道", "script": "export const meta = {phases:[{title:`A${1}`}]}", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"A\"}\n"},
+    {"name": "寫到一半的檔案:都不知道", "script": "export const meta = {phases:[{title:'A'}", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"A\"}\n"},
+    {"name": "沒有腳本:都不知道", "source": "journal", "content": "{\"type\":\"started\",\"agentId\":\"a0\",\"label\":\"a0\",\"phase\":\"A\"}\n"},
+    {"name": "結束了:只有總數", "script": "export const meta = {name:'release-check',description:'Check',phases:[{title:'Collect'},{title:'Verify'},{title:'Report'}]}\nphase('Collect')\n", "source": "run", "content": "{\"status\":\"completed\",\"phases\":[{\"title\":\"Collect\"},{\"title\":\"Verify\"},{\"title\":\"Report\"}]}", "phase_count": 3}
   ]
 }

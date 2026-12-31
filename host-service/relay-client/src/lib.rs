@@ -50,6 +50,7 @@ mod relay_setup_code;
 mod relay_usage;
 mod requests;
 mod resume;
+mod running_output;
 mod screen;
 mod secure_wire;
 mod send;
@@ -105,7 +106,7 @@ pub use error::Error;
 pub use file_management::{
     AllowedRoot, AllowedRoots, FileCount, FileEntry, FolderContents, ItemOutcome, MoreFolderContents, Placed, SameName, SameNameOutcome,
 };
-pub use files::{FILE_LIMIT, HostFile};
+pub use files::{FILE_LIMIT, FileDetails, HostFile};
 pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
 pub use herdr_setup::{HerdrSetup, HerdrSetupFailure, HerdrSetupPhase, HerdrState};
@@ -117,7 +118,9 @@ pub use host_setup::{
 };
 pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
-pub use message::{AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, Message, OutputId, Part, Role, TaskId, WorkflowId};
+pub use message::{
+    AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, ImageSource, Message, OutputId, Part, Role, TaskId, WorkflowId,
+};
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
 pub use new_devices::{NewDevice, NewDeviceAnswer, NewDeviceChange, NewDeviceEnd, NewDeviceId, NewDevices};
 pub use notes::{Note, NoteAction};
@@ -131,6 +134,7 @@ pub use requests::{
     AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Completeness, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question,
     QuestionOption, QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
 };
+pub use running_output::{OutputSoFar, RunningOutput, RunningOutputUpdates};
 pub use send::{Delivery, OutgoingMessage};
 pub use sessions::{PastSession, PastSessions, SessionId};
 pub use shells::{OpenedShell, Shell, ShellId};

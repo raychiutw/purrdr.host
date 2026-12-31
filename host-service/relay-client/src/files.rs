@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use purrdr_protocol::{ClientMessage, FileRead, FileStat, FileStatus, MAXIMUM_FILE_SIZE, ServerMessage};
+use purrdr_protocol::{ClientMessage, FileRead, FileStat, FileStatResult, FileStatus, MAXIMUM_FILE_SIZE, ServerMessage};
 
 use crate::capability::Capability;
 use crate::error::Error;
@@ -27,6 +27,18 @@ pub struct HostFile {
     version: String,
 }
 
+/// 主機上的一個檔案能怎麼用,包括太大而不能直接讀的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FileDetails {
+    /// 實際幾 bytes;主機沒有說時是空的。
+    pub size: Option<u64>,
+    /// 能不能以 [`Connection::read_file`](crate::Connection::read_file) 讀;假的就是超過 [`FILE_LIMIT`]。
+    pub is_readable: bool,
+    /// 能不能以 [`Connection::download_to`](crate::Connection::download_to) 存到這台電腦;連線方式的大小上限另外算。主機較舊而沒有說時是空的。
+    pub can_save: Option<bool>,
+}
+
 fn readable(status: FileStatus, size: Option<u64>) -> Result<(), Error> {
     match status {
         FileStatus::File => Ok(()),
@@ -38,17 +50,40 @@ fn readable(status: FileStatus, size: Option<u64>) -> Result<(), Error> {
     }
 }
 
-pub(crate) async fn find(host: &Host, path: &str) -> Result<HostFile, Error> {
+async fn stat(host: &Host, path: &str) -> Result<FileStatResult, Error> {
     let ask = |request_id| {
         ClientMessage::FileStat(FileStat {
             request_id,
             path: path.to_owned(),
         })
     };
-    let ServerMessage::FileStatResult(found) = host.read_within(REQUEST_TIMEOUT, Capability::Files, Error::FileNotAllowed, ask).await? else {
-        return Err(Error::ConnectionFailed);
-    };
-    let size = found.size.and_then(|size| u64::try_from(size).ok());
+    match host.read_within(REQUEST_TIMEOUT, Capability::Files, Error::FileNotAllowed, ask).await? {
+        ServerMessage::FileStatResult(found) => Ok(found),
+        _ => Err(Error::ConnectionFailed),
+    }
+}
+
+fn size_of(found: &FileStatResult) -> Option<u64> {
+    found.size.and_then(|size| u64::try_from(size).ok())
+}
+
+pub(crate) async fn details(host: &Host, path: &str) -> Result<FileDetails, Error> {
+    let found = stat(host, path).await?;
+    let size = size_of(&found);
+    let is_readable = found.status != FileStatus::TooLarge;
+    if is_readable {
+        readable(found.status, size)?;
+    }
+    Ok(FileDetails {
+        size,
+        is_readable,
+        can_save: found.can_download,
+    })
+}
+
+pub(crate) async fn find(host: &Host, path: &str) -> Result<HostFile, Error> {
+    let found = stat(host, path).await?;
+    let size = size_of(&found);
     readable(found.status, size)?;
     let (Some(size), Some(version)) = (size, found.version) else {
         return Err(Error::FileUnreadable);

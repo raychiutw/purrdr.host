@@ -170,6 +170,8 @@ const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 const FEATURE_AGENT_CONTROLS_SWITCH_WORKING: &str = "agent_controls_switch_working";
 const FEATURE_AGENT_STOP: &str = "agent_stop";
 const FEATURE_AGENT_STOP_ONE: &str = "agent_stop_one";
+const FEATURE_WORKFLOW_STOP: &str = "workflow_stop";
+const FEATURE_RUNNING_TOOL_OUTPUT: &str = "running_tool_output";
 const FEATURE_ADE_STATUS: &str = "ade_status";
 const FEATURE_ADE_CREATES: &str = "ade_creates";
 const FEATURE_GIT_RENAMES: &str = "git_renames";
@@ -1540,6 +1542,7 @@ impl SharedHandlers {
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
             | ClientMessage::ConversationToolOutput(_)
+            | ClientMessage::ConversationRunningOutput(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -1611,6 +1614,7 @@ impl ClientConnection {
             ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
             ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
             ClientMessage::ConversationToolOutput(request) => self.transcripts.conversation_tool_output(request).await,
+            ClientMessage::ConversationRunningOutput(request) => self.transcripts.conversation_running_output(request).await,
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
@@ -2804,11 +2808,19 @@ impl ClientConnection {
             Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
         };
         self.audit_file_access(device, "file.stat", &request.path, status_name(located.status()), located.size());
+        let can_download = match located.status() {
+            FileStatus::File | FileStatus::TooLarge => {
+                let (location, path) = (FilesLocation::of(&self.files), request.path);
+                Some(blocking(move || crate::files_download::can_download(&location.load(), &path)).await)
+            }
+            _ => None,
+        };
         ServerMessage::FileStatResult(FileStatResult {
             request_id: request.request_id,
             status: located.status(),
             version: located.version().map(str::to_owned),
             size: located.size().map(|size| size as i64),
+            can_download,
         })
     }
 
@@ -3415,6 +3427,8 @@ impl SharedHandlers {
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
             FEATURE_AGENT_STOP_ONE.to_owned(),
+            FEATURE_WORKFLOW_STOP.to_owned(),
+            FEATURE_RUNNING_TOOL_OUTPUT.to_owned(),
             FEATURE_ADE_STATUS.to_owned(),
             FEATURE_ADE_CREATES.to_owned(),
             FEATURE_GIT_RENAMES.to_owned(),

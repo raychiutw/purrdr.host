@@ -55,6 +55,17 @@ fn those_that_ended_are_not_listed_until_they_are_called_back() {
     assert_eq!(session.running(), [("a1".to_owned(), true), ("a3".to_owned(), true)]);
 }
 
+/// 2.1.358 的 TaskStop 先寫下自己的結果,之後才有結束通知(停背景指令與 workflow 時沒有通知)。
+#[test]
+fn one_that_the_agent_stopped_itself_is_not_listed() {
+    let mut session = Session::new();
+    session.launch("a1", "Review");
+    session.launch("a2", "Test");
+    session.lines.push(json!({"type": "user", "toolUseResult":
+        {"message": "Successfully stopped task: a1 (Review)", "task_id": "a1", "task_type": "local_agent", "command": "Review"}}));
+    assert_eq!(session.running(), [("a2".to_owned(), true)]);
+}
+
 /// 2.1.358 的通知。狀態也是 `completed`,差在說明;結果是子 Agent 自己寫的,不看。
 #[test]
 fn those_that_wait_for_their_own_work_are_listed_but_not_offered_to_be_stopped() {

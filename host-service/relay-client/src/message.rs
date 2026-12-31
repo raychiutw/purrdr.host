@@ -101,12 +101,16 @@ pub enum Part {
         stdout: String,
         stderr: String,
         truncated: bool,
+        /// Agent 記下的結束代碼;沒有記下時是空的,不代表成功。
+        exit_code: Option<i64>,
     },
     /// Agent 動過的檔案。
     File {
         action: FileAction,
         /// 主機上的路徑;主機不知道時是空的。
         path: String,
+        /// `action` 是 [`FileAction::Image`] 時,圖片從哪裡來;這個版本不認得的來源是空的,當成一般圖片。
+        image: Option<ImageSource>,
     },
     /// 較新版本才有,或主機也認不得的內容。
     Unsupported,
@@ -138,6 +142,18 @@ pub enum FileAction {
     Edited,
     /// 讀了或產生了一張圖片。
     Image,
+}
+
+/// 圖片從哪裡來。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ImageSource {
+    /// Agent 讀了主機上的圖片檔。
+    Read,
+    /// 工具交回的,例如畫面擷取。
+    Captured,
+    /// Agent 產生的。
+    Generated,
 }
 
 /// 一個工具結果的全文在哪裡;只用來讀它,在產生這則訊息的對話裡有效。
@@ -300,6 +316,7 @@ enum WirePart {
         stdout: String,
         stderr: String,
         is_truncated: bool,
+        exit_code: Option<i64>,
     },
     AgentFile {
         origin: String,
@@ -433,16 +450,25 @@ fn part(value: Value) -> Part {
         },
         WirePart::HandBack { from, report } => Part::HandBack { from, report },
         WirePart::ShellInput { command } => Part::Command(command),
-        WirePart::ShellOutput { stdout, stderr, is_truncated } => Part::CommandOutput {
+        WirePart::ShellOutput {
+            stdout,
+            stderr,
+            is_truncated,
+            exit_code,
+        } => Part::CommandOutput {
             stdout,
             stderr,
             truncated: is_truncated,
+            exit_code,
         },
         WirePart::AgentFile { origin, path } => match origin.as_str() {
             "created" => file(FileAction::Created, path),
             "overwritten" => file(FileAction::Overwritten, path),
             "edited" => file(FileAction::Edited, path),
-            "readImage" | "toolImage" | "generatedImage" => file(FileAction::Image, path),
+            "readImage" => image(Some(ImageSource::Read), path),
+            "toolImage" => image(Some(ImageSource::Captured), path),
+            "generatedImage" => image(Some(ImageSource::Generated), path),
+            later if later.ends_with("Image") => image(None, path),
             _ => Part::Unsupported,
         },
         WirePart::AgentMessages { direction, items } => {
@@ -464,7 +490,15 @@ fn part(value: Value) -> Part {
 }
 
 fn file(action: FileAction, path: String) -> Part {
-    Part::File { action, path }
+    Part::File { action, path, image: None }
+}
+
+fn image(image: Option<ImageSource>, path: String) -> Part {
+    Part::File {
+        action: FileAction::Image,
+        path,
+        image,
+    }
 }
 
 #[cfg(test)]
@@ -494,6 +528,41 @@ mod tests {
             }
             assert!(parts > 0);
         }
+    }
+
+    #[test]
+    fn an_exit_code_is_told_only_when_the_host_knows_it() {
+        let ended = |code: Value| {
+            let mut part = json!({"type": "shellOutput", "stdout": "a", "stderr": "b", "isTruncated": false});
+            if !code.is_null() {
+                part["exitCode"] = code;
+            }
+            parsed(json!({"id": "m1", "role": "user", "parts": [part]})).remove(0)
+        };
+        let told = |exit_code| Part::CommandOutput {
+            stdout: "a".to_owned(),
+            stderr: "b".to_owned(),
+            truncated: false,
+            exit_code,
+        };
+        assert_eq!(ended(json!(3)), told(Some(3)));
+        assert_eq!(ended(json!(0)), told(Some(0)));
+        assert_eq!(ended(Value::Null), told(None));
+    }
+
+    #[test]
+    fn where_an_image_came_from_is_told_and_an_unknown_source_is_still_an_image() {
+        let from = |origin: &str| parsed(json!({"id": "m1", "role": "user", "parts": [{"type": "agentFile", "origin": origin, "path": "/a.png"}]})).remove(0);
+        let image = |image| Part::File {
+            action: FileAction::Image,
+            path: "/a.png".to_owned(),
+            image,
+        };
+        assert_eq!(from("readImage"), image(Some(ImageSource::Read)));
+        assert_eq!(from("toolImage"), image(Some(ImageSource::Captured)));
+        assert_eq!(from("generatedImage"), image(Some(ImageSource::Generated)));
+        assert_eq!(from("scannedImage"), image(None));
+        assert_eq!(from("later"), Part::Unsupported);
     }
 
     #[test]

@@ -1,0 +1,40 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · API Usage Billing
+ ▝▝   ▝▝   ~/Projects/demo
+
+
+❯ Check the release
+
+⏺ Workflow(Check the release notes)
+  ⎿  Running in background · /workflows to monitor and save · medium size (/config)
+
+⏺ Workflow(Check every link)
+  ⎿  Running in background · /workflows to monitor and save · medium size (/config)
+
+⏺ Bash(sleep 240)
+  ⎿  Running in the background (↓ to manage)
+
+⏺ OK
+
+✻ Waiting for 2 dynamic workflows to finish
+
+❯ /tasks
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Background
+  3 background tasks
+
+    Shells
+  ❯ ⏺ sleep 240       running
+
+    Dynamic workflows
+    ⏺ link-check      2 agents
+    ⏺ release-check   2 agents
+
+      Earlier in this session (0)
+
+  ↑/↓ to navigate · x to stop · enter to view · esc to close
+
+
+
+

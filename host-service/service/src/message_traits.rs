@@ -115,6 +115,7 @@ impl<'a> MessageTraits<'a> {
             | M::ConversationSubagent(_)
             | M::ConversationAway(_)
             | M::ConversationToolOutput(_)
+            | M::ConversationRunningOutput(_)
             | M::EventsUnsubscribe(_) => (NotRequired, Handled, Every, Ordered),
             M::FileUploadChunk(_) | M::FolderUploadChunk(_) => (NotRequired, Handled, RefusedOnly, Ordered),
 
@@ -128,7 +129,8 @@ impl<'a> MessageTraits<'a> {
             M::PaneSendText(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), Runs)),
             M::AgentControlsSwitch(request) => (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), RunsToTheEnd)),
             M::AgentStop(request) => {
-                let retry = if request.target == AgentStopTarget::Agent { RunsToTheEnd } else { Runs };
+                let is_one = matches!(request.target, AgentStopTarget::Agent | AgentStopTarget::Workflow);
+                let retry = if is_one { RunsToTheEnd } else { Runs };
                 (Required, Unavailable, Every, Concurrent(Light, PaneTurn::Pane(&request.pane_id), retry))
             }
             M::AgentPrompt(request) => {
@@ -326,6 +328,7 @@ impl<'a> PaneScope<'a> {
             | M::ConversationSubagent(_)
             | M::ConversationAway(_)
             | M::ConversationToolOutput(_)
+            | M::ConversationRunningOutput(_)
             | M::EventsUnsubscribe(_)
             | M::FileUploadChunk(_)
             | M::FolderUploadChunk(_)
