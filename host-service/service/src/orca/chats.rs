@@ -38,11 +38,15 @@ struct Row {
     folder: Option<String>,
 }
 
-/// 上次問到的 Bot,與問的時候有哪些資料夾工作區的對話。
+/// 開在資料夾工作區裡的對話:(session id, 工作區 id)。
+pub(super) type FolderChats = HashSet<(String, String)>;
+
+/// 上次問到的 Bot。
 #[derive(Debug, Default)]
 struct Bots {
-    workspaces: HashSet<String>,
-    asked: Option<(Instant, HashSet<(String, String)>)>,
+    bot_workspaces: HashSet<String>,
+    /// 上次問成功的那一次:什麼時候問的、當時有哪些資料夾工作區的對話。
+    answered: Option<(Instant, FolderChats)>,
 }
 
 #[derive(Debug)]
@@ -157,18 +161,18 @@ impl Chats {
 
     /// 現在該問一次 Bot 清單時,回傳要交給 [`Chats::set_bots`] 的資料夾工作區對話。
     /// 這些對話變了馬上問;沒變時隔 `max_age` 才問,跟上只改 Bot 不動對話的情況。
-    pub fn bots_due(&self, max_age: Duration) -> Option<HashSet<(String, String)>> {
+    pub fn bots_due(&self, max_age: Duration) -> Option<FolderChats> {
         let folder_chats = self.rows.iter().filter_map(|row| Some((row.session_id.clone(), row.folder.clone()?)));
-        let folder_chats: HashSet<(String, String)> = folder_chats.collect();
-        let is_fresh = |(at, known): &(Instant, HashSet<(String, String)>)| at.elapsed() < max_age && *known == folder_chats;
-        (!folder_chats.is_empty() && !self.bots.asked.as_ref().is_some_and(is_fresh)).then_some(folder_chats)
+        let folder_chats: FolderChats = folder_chats.collect();
+        let is_fresh = |(at, known): &(Instant, FolderChats)| at.elapsed() < max_age && *known == folder_chats;
+        (!folder_chats.is_empty() && !self.bots.answered.as_ref().is_some_and(is_fresh)).then_some(folder_chats)
     }
 
-    /// `list` 是 `bots.list` 的回覆;`None` 是這次沒問到,留著先前的。
-    pub fn set_bots(&mut self, folder_chats: HashSet<(String, String)>, list: Option<&Value>) {
-        self.bots.asked = Some((Instant::now(), folder_chats));
-        let Some(bots) = list.and_then(|list| list["bots"].as_array()) else { return };
-        self.bots.workspaces = bots.iter().filter_map(|bot| text(bot, "folderWorkspaceId")).collect();
+    /// `list` 是在 `asked_at` 問到的 `bots.list` 回覆。沒問到的不交進來:留著先前的,下次清單更新再問。
+    pub fn set_bots(&mut self, asked_at: Instant, folder_chats: FolderChats, list: &Value) {
+        let Some(bots) = list["bots"].as_array() else { return };
+        self.bots.bot_workspaces = bots.iter().filter_map(|bot| text(bot, "folderWorkspaceId")).collect();
+        self.bots.answered = Some((asked_at, folder_chats));
     }
 
     fn kind_of(&self, row: &Row, room: Option<&Room>) -> Option<AgentChatKind> {
@@ -176,7 +180,7 @@ impl Chats {
             return Some(AgentChatKind::BotGroup);
         }
         // 已經不在任何群組的成員對話,說不出是哪一種。
-        let in_bot_workspace = row.folder.as_ref().is_some_and(|folder| self.bots.workspaces.contains(folder));
+        let in_bot_workspace = row.folder.as_ref().is_some_and(|folder| self.bots.bot_workspaces.contains(folder));
         (in_bot_workspace && !row.session_id.starts_with(BOT_GROUP_PREFIX)).then_some(AgentChatKind::Bot)
     }
 
@@ -233,9 +237,8 @@ impl Chats {
             .map(|row| {
                 let requests = self.requests.get(&row.session_id);
                 let room = self.rooms.iter().find(|room| room.has(&row.session_id));
-                let mut session = row.session(self.summaries.get(&row.session_id), requests, room, self.features);
-                session.chat_kind = self.kind_of(row, room);
-                session
+                let kind = self.kind_of(row, room);
+                row.session(self.summaries.get(&row.session_id), requests, room, kind, self.features)
             })
             .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
             .collect()
@@ -329,7 +332,14 @@ impl Row {
         capabilities
     }
 
-    fn session(&self, summary: Option<&Value>, requests: Option<&Vec<SourceRequest>>, room: Option<&Room>, features: OrcaFeatures) -> SourceSession {
+    fn session(
+        &self,
+        summary: Option<&Value>,
+        requests: Option<&Vec<SourceRequest>>,
+        room: Option<&Room>,
+        chat_kind: Option<AgentChatKind>,
+        features: OrcaFeatures,
+    ) -> SourceSession {
         let launched_in = summary.and_then(|summary| summary["launchDirectory"].as_str()).map(str::to_owned);
         SourceSession {
             key: self.key.clone(),
@@ -338,7 +348,7 @@ impl Row {
             status: status(summary),
             title: self.title.clone(),
             group_name: room.map(|room| room.name.clone()),
-            chat_kind: None,
+            chat_kind,
             cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
             runs_here: self.runs_here,
             session: agent_session(self.agent.as_ref(), Some(&self.session_id)),

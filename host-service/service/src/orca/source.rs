@@ -15,10 +15,11 @@ use tokio::time::Instant;
 use super::actions;
 use super::answers;
 use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
-use super::chats::{AwaitingAnswer, Chats, is_naming_only, is_terminal};
+use super::chats::{AwaitingAnswer, Chats, FolderChats, is_naming_only, is_terminal};
 use super::controls;
 use super::conversation::Conversation;
 use super::creating;
+use super::creation::BOTS_LIST_TIMEOUT;
 use super::groups;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
@@ -49,7 +50,6 @@ const REQUESTS_INTERVAL: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const TURN_TIMEOUT: Duration = Duration::from_secs(8);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
-const BOTS_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY: &str = "another action is still running in this terminal";
 
 #[derive(Clone)]
@@ -111,6 +111,39 @@ impl RequestReads {
     }
 
     async fn next(&mut self) -> RequestsRead {
+        loop {
+            match self.running.join_next().await {
+                Some(Ok(read)) => return read,
+                Some(Err(_)) => {}
+                None => std::future::pending().await,
+            }
+        }
+    }
+}
+
+type BotsRead = (Instant, FolderChats, Option<Value>);
+
+/// 在背景問 Bot 清單:Orca 回得慢也不擋清單與狀態。同時只有一個在途;跟著連線丟掉。
+#[derive(Default)]
+struct BotReads {
+    running: JoinSet<BotsRead>,
+}
+
+impl BotReads {
+    fn start_if_due(&mut self, calls: &OrcaCalls, chats: &Chats, max_age: Duration) {
+        if !self.running.is_empty() {
+            return;
+        }
+        let Some(folder_chats) = chats.bots_due(max_age) else { return };
+        let calls = calls.clone();
+        self.running.spawn(async move {
+            let asked_at = Instant::now();
+            let list = calls.call_within("bots.list", Value::Null, BOTS_LIST_TIMEOUT).await.ok();
+            (asked_at, folder_chats, list)
+        });
+    }
+
+    async fn next(&mut self) -> BotsRead {
         loop {
             match self.running.join_next().await {
                 Some(Ok(read)) => return read,
@@ -271,6 +304,8 @@ impl OrcaSource {
             takes_answers: takes_answers.clone(),
             transcripts: transcripts.clone(),
         });
+        let mut bots = BotReads::default();
+        bots.start_if_due(calls, &chats, self.control.bots_max_age());
         let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
         let mut listed_at = Instant::now();
         let mut list_again_at = listed_at + interval;
@@ -299,6 +334,14 @@ impl OrcaSource {
                     list_with_transcripts(calls, &mut chats, transcripts).await?;
                     listed_at = Instant::now();
                     list_again_at = listed_at + interval;
+                    bots.start_if_due(calls, &chats, self.control.bots_max_age());
+                }
+                (asked_at, folder_chats, list) = bots.next() => {
+                    if let Some(list) = list {
+                        chats.set_bots(asked_at, folder_chats, &list);
+                        // 問的途中資料夾工作區的對話變了,接著再問。
+                        bots.start_if_due(calls, &chats, Duration::MAX);
+                    }
                 }
                 (session_id, requests) = reads.next() => {
                     if reads.sessions.remove(&session_id) == Some(true) {
@@ -530,7 +573,6 @@ async fn next_status(statuses: &mut Option<Subscription>) -> Reply {
 async fn list_with_transcripts(calls: &OrcaCalls, chats: &mut Chats, transcripts: &TranscriptAccess) -> Result<(), CallFailure> {
     let readable = chats.readable_terminals();
     list(calls, chats).await?;
-    read_bots(calls, chats).await?;
     let _ = find_transcripts(calls, chats, transcripts).await;
     let is_out_of_step = readable
         .iter()
@@ -538,20 +580,6 @@ async fn list_with_transcripts(calls: &OrcaCalls, chats: &mut Chats, transcripts
     if is_out_of_step {
         list(calls, chats).await?;
         let _ = find_transcripts(calls, chats, transcripts).await;
-    }
-    Ok(())
-}
-
-/// 只用在持續列出的那一份:操作前的重列不需要知道哪些是 Bot。
-async fn read_bots(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), CallFailure> {
-    let Some(folder_chats) = chats.bots_due(LIST_INTERVAL) else {
-        return Ok(());
-    };
-    match calls.call_within("bots.list", Value::Null, BOTS_TIMEOUT).await {
-        Ok(list) => chats.set_bots(folder_chats, Some(&list)),
-        // 問不到只少了分類;對話照常。
-        Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => chats.set_bots(folder_chats, None),
-        Err(failure @ (CallFailure::NotSent | CallFailure::Disconnected)) => return Err(failure),
     }
     Ok(())
 }

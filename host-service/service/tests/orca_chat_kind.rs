@@ -1,13 +1,22 @@
 //! 對話清單回報是 Bot 的對話、Bot 群組成員的對話,還是一般聊天(raychiutw/purrdr.host#604)。
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
-use crate::orca_actions::{SESSION, app, pane_until};
-use crate::support::TestClient;
+use crate::orca_actions::{SESSION, app, greet, pane_until};
 use crate::support::fake_orca::FakeOrca;
+use crate::support::{TestClient, TestHostService, start_service_paired_with_orca_tuned, unique_socket};
 
 const ROSE: &str = "00000000-0000-4000-8000-0000000000c1";
 const FERN: &str = "00000000-0000-4000-8000-0000000000c2";
+
+async fn app_asking_bots_every(orca: &FakeOrca, bots_max_age: Duration) -> (TestHostService, TestClient) {
+    let tune = |options: &mut purrdr_host_service::orca::OrcaOptions| options.bots_max_age = bots_max_age;
+    let service = start_service_paired_with_orca_tuned(unique_socket(), orca, None, None, tune).await;
+    let client = greet(&service).await;
+    (service, client)
+}
 
 async fn kind_of(client: &mut TestClient, chat: &str, expected: Value) {
     pane_until(client, &format!("orca:{chat}"), |agent| {
@@ -102,6 +111,69 @@ async fn an_orca_that_cannot_list_bots_still_lists_the_chats() {
     orca.open_folder_chat("chat-a", SESSION, ROSE);
     orca.refuse_with("bots.list", "method_not_found");
     let (_service, mut client) = app(&orca).await;
+
+    kind_of(&mut client, "chat-a", Value::Null).await;
+}
+
+#[tokio::test]
+async fn the_list_does_not_wait_for_the_bots() {
+    let orca = FakeOrca::start().await;
+    orca.open_chat("chat-a", SESSION);
+    orca.add_bot("Rose", ROSE);
+    orca.open_folder_chat("chat-bot", "session-bot", ROSE);
+    orca.hold_replies("bots.list");
+    let (_service, mut client) = app(&orca).await;
+
+    kind_of(&mut client, "chat-bot", Value::Null).await;
+    orca.change_summary(SESSION, json!({ "status": "working" }));
+    pane_until(&mut client, "orca:chat-a", |agent| agent["status"] == "working").await;
+    orca.release_replies();
+    kind_of(&mut client, "chat-bot", json!("bot")).await;
+
+    assert_eq!(orca.requests("bots.list").len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_question_about_bots_is_asked_again_with_the_next_list() {
+    let orca = FakeOrca::start().await;
+    orca.open_chat("chat-a", SESSION);
+    orca.add_bot("Rose", ROSE);
+    orca.open_folder_chat("chat-bot", "session-bot", ROSE);
+    orca.refuse_once("bots.list");
+    let (_service, mut client) = app_asking_bots_every(&orca, Duration::from_secs(3600)).await;
+
+    orca.open_chat("chat-later", "session-later");
+    kind_of(&mut client, "chat-bot", json!("bot")).await;
+
+    // 之後問不到時,已經知道的不變回一般聊天。
+    orca.refuse_with("bots.list", "runtime_error");
+    orca.open_folder_chat("chat-more", "session-more", ROSE);
+    kind_of(&mut client, "chat-more", json!("bot")).await;
+    kind_of(&mut client, "chat-bot", json!("bot")).await;
+}
+
+#[tokio::test]
+async fn a_deleted_bot_is_noticed_without_any_new_chat() {
+    let orca = FakeOrca::start().await;
+    orca.add_bot("Rose", ROSE);
+    orca.open_folder_chat("chat-a", SESSION, ROSE);
+    let (_service, mut client) = app_asking_bots_every(&orca, Duration::ZERO).await;
+    kind_of(&mut client, "chat-a", json!("bot")).await;
+
+    orca.remove_bot("Rose");
+
+    kind_of(&mut client, "chat-a", Value::Null).await;
+}
+
+#[tokio::test]
+async fn a_deleted_group_is_noticed_without_any_new_chat() {
+    let orca = FakeOrca::start().await;
+    orca.open_group("種子小組", &[("Fern", "bot-group-member")]);
+    orca.open_chat("chat-a", "bot-group-member");
+    let (_service, mut client) = app(&orca).await;
+    kind_of(&mut client, "chat-a", json!("bot_group")).await;
+
+    orca.delete_groups();
 
     kind_of(&mut client, "chat-a", Value::Null).await;
 }

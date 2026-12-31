@@ -1055,6 +1055,10 @@ impl FakeOrca {
         self.change_chats(|chats| chats.bots.retain(|bot| bot["name"] != name));
     }
 
+    pub fn delete_groups(&self) {
+        self.change_chats(|chats| chats.groups.clear());
+    }
+
     /// 開在資料夾工作區裡的對話;`agent.list` 的 `worktreeId` 是 `folder:<id>`。
     pub fn open_folder_chat(&self, root: &str, session: &str, workspace: &str) {
         self.open_chat(root, session);
