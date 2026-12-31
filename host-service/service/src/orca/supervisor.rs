@@ -7,6 +7,7 @@ use tokio::time::Instant;
 
 use super::calls::OrcaCalls;
 use super::creation;
+use super::creation::BOTS_LIST_TIMEOUT;
 use super::installation::OrcaInstallation;
 use super::link::{ConnectFailure, LinkTiming, OrcaFeatures, connect};
 use super::pairing::{Pairing, PairingStore};
@@ -28,6 +29,8 @@ pub struct OrcaOptions {
     pub context_poll: Duration,
     /// 資料夾工作區的對話沒變時,隔多久再問一次 Bot 清單。
     pub bots_max_age: Duration,
+    /// Bot 清單問多久沒回就放棄。
+    pub bots_timeout: Duration,
     pub connect_timeout: Duration,
     pub ping_interval: Duration,
     pub silence_timeout: Duration,
@@ -45,6 +48,7 @@ impl Default for OrcaOptions {
             poll: Duration::from_secs(5),
             context_poll: Duration::from_secs(2),
             bots_max_age: BOTS_MAX_AGE,
+            bots_timeout: BOTS_LIST_TIMEOUT,
             connect_timeout: Duration::from_secs(15),
             ping_interval: Duration::from_secs(15),
             silence_timeout: Duration::from_secs(45),
@@ -84,11 +88,16 @@ pub struct OrcaControl {
     installation: OrcaInstallation,
     context_poll: Duration,
     bots_max_age: Duration,
+    bots_timeout: Duration,
 }
 
 impl OrcaControl {
     pub(super) fn bots_max_age(&self) -> Duration {
         self.bots_max_age
+    }
+
+    pub(super) fn bots_timeout(&self) -> Duration {
+        self.bots_timeout
     }
 
     pub(super) fn context_poll(&self) -> Duration {
@@ -158,6 +167,7 @@ pub fn spawn(state_directory: &Path, options: OrcaOptions, log: ServiceLog) -> (
         installation: options.installation.clone(),
         context_poll: options.context_poll,
         bots_max_age: options.bots_max_age,
+        bots_timeout: options.bots_timeout,
     };
     let supervisor = Supervisor {
         control: control.clone(),

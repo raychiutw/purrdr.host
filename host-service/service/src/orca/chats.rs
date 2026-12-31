@@ -45,7 +45,7 @@ pub(super) type FolderChats = HashSet<(String, String)>;
 #[derive(Debug, Default)]
 struct Bots {
     bot_workspaces: HashSet<String>,
-    /// 上次問成功的那一次:什麼時候問的、當時有哪些資料夾工作區的對話。
+    /// Orca 上次回覆(含拒絕)的那一次:什麼時候問的、當時有哪些資料夾工作區的對話。
     answered: Option<(Instant, FolderChats)>,
 }
 
@@ -168,11 +168,23 @@ impl Chats {
         (!folder_chats.is_empty() && !self.bots.answered.as_ref().is_some_and(is_fresh)).then_some(folder_chats)
     }
 
-    /// `list` 是在 `asked_at` 問到的 `bots.list` 回覆。沒問到的不交進來:留著先前的,下次清單更新再問。
-    pub fn set_bots(&mut self, asked_at: Instant, folder_chats: FolderChats, list: &Value) {
-        let Some(bots) = list["bots"].as_array() else { return };
-        self.bots.bot_workspaces = bots.iter().filter_map(|bot| text(bot, "folderWorkspaceId")).collect();
+    /// Orca 對 `asked_at` 問的 `bots.list` 的回覆;`None` 是明確拒絕,留著先前的。
+    /// 逾時與斷線不交進來,下次清單更新再問。
+    pub fn set_bots(&mut self, asked_at: Instant, folder_chats: FolderChats, list: Option<&Value>) {
+        if let Some(list) = list {
+            let Some(bots) = list["bots"].as_array() else { return };
+            self.bots.bot_workspaces = bots.iter().filter_map(|bot| text(bot, "folderWorkspaceId")).collect();
+        }
         self.bots.answered = Some((asked_at, folder_chats));
+    }
+
+    pub fn bot_workspaces(&self) -> &HashSet<String> {
+        &self.bots.bot_workspaces
+    }
+
+    /// 重新連線時先沿用上次的,分類才不會消失一下又回來;仍會重問。
+    pub fn remember_bots(&mut self, bot_workspaces: HashSet<String>) {
+        self.bots.bot_workspaces = bot_workspaces;
     }
 
     fn kind_of(&self, row: &Row, room: Option<&Room>) -> Option<AgentChatKind> {

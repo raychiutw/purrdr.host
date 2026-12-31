@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -19,7 +19,6 @@ use super::chats::{AwaitingAnswer, Chats, FolderChats, is_naming_only, is_termin
 use super::controls;
 use super::conversation::Conversation;
 use super::creating;
-use super::creation::BOTS_LIST_TIMEOUT;
 use super::groups;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
@@ -66,6 +65,8 @@ pub struct OrcaSource {
 struct State {
     current: Option<Current>,
     watchers: Vec<mpsc::UnboundedSender<SourceChange>>,
+    /// 上次問到的 Bot 資料夾工作區,跨連線保留。
+    bot_workspaces: HashSet<String>,
 }
 
 enum Current {
@@ -121,7 +122,7 @@ impl RequestReads {
     }
 }
 
-type BotsRead = (Instant, FolderChats, Option<Value>);
+type BotsRead = (Instant, FolderChats, Result<Value, CallFailure>);
 
 /// 在背景問 Bot 清單:Orca 回得慢也不擋清單與狀態。同時只有一個在途;跟著連線丟掉。
 #[derive(Default)]
@@ -130,7 +131,7 @@ struct BotReads {
 }
 
 impl BotReads {
-    fn start_if_due(&mut self, calls: &OrcaCalls, chats: &Chats, max_age: Duration) {
+    fn start_if_due(&mut self, calls: &OrcaCalls, chats: &Chats, max_age: Duration, timeout: Duration) {
         if !self.running.is_empty() {
             return;
         }
@@ -138,7 +139,7 @@ impl BotReads {
         let calls = calls.clone();
         self.running.spawn(async move {
             let asked_at = Instant::now();
-            let list = calls.call_within("bots.list", Value::Null, BOTS_LIST_TIMEOUT).await.ok();
+            let list = calls.call_within("bots.list", Value::Null, timeout).await;
             (asked_at, folder_chats, list)
         });
     }
@@ -289,6 +290,7 @@ impl OrcaSource {
         transcripts: &TranscriptAccess,
     ) -> Result<std::convert::Infallible, CallFailure> {
         let mut chats = Chats::new(features);
+        chats.remember_bots(self.state().bot_workspaces.clone());
         let mut answering = takes_answers.subscribe();
         if !*answering.borrow_and_update() {
             chats.stop_answering();
@@ -305,7 +307,7 @@ impl OrcaSource {
             transcripts: transcripts.clone(),
         });
         let mut bots = BotReads::default();
-        bots.start_if_due(calls, &chats, self.control.bots_max_age());
+        bots.start_if_due(calls, &chats, self.control.bots_max_age(), self.control.bots_timeout());
         let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
         let mut listed_at = Instant::now();
         let mut list_again_at = listed_at + interval;
@@ -334,13 +336,14 @@ impl OrcaSource {
                     list_with_transcripts(calls, &mut chats, transcripts).await?;
                     listed_at = Instant::now();
                     list_again_at = listed_at + interval;
-                    bots.start_if_due(calls, &chats, self.control.bots_max_age());
+                    bots.start_if_due(calls, &chats, self.control.bots_max_age(), self.control.bots_timeout());
                 }
                 (asked_at, folder_chats, list) = bots.next() => {
-                    if let Some(list) = list {
-                        chats.set_bots(asked_at, folder_chats, &list);
+                    if let Ok(_) | Err(CallFailure::Refused(_)) = &list {
+                        chats.set_bots(asked_at, folder_chats, list.as_ref().ok());
+                        self.state().bot_workspaces.clone_from(chats.bot_workspaces());
                         // 問的途中資料夾工作區的對話變了,接著再問。
-                        bots.start_if_due(calls, &chats, Duration::MAX);
+                        bots.start_if_due(calls, &chats, Duration::MAX, self.control.bots_timeout());
                     }
                 }
                 (session_id, requests) = reads.next() => {

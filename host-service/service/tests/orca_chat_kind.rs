@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use purrdr_host_service::orca::OrcaOptions;
 use serde_json::{Value, json};
 
 use crate::orca_actions::{SESSION, app, greet, pane_until};
@@ -11,8 +12,7 @@ use crate::support::{TestClient, TestHostService, start_service_paired_with_orca
 const ROSE: &str = "00000000-0000-4000-8000-0000000000c1";
 const FERN: &str = "00000000-0000-4000-8000-0000000000c2";
 
-async fn app_asking_bots_every(orca: &FakeOrca, bots_max_age: Duration) -> (TestHostService, TestClient) {
-    let tune = |options: &mut purrdr_host_service::orca::OrcaOptions| options.bots_max_age = bots_max_age;
+async fn app_asking_bots(orca: &FakeOrca, tune: impl FnOnce(&mut OrcaOptions)) -> (TestHostService, TestClient) {
     let service = start_service_paired_with_orca_tuned(unique_socket(), orca, None, None, tune).await;
     let client = greet(&service).await;
     (service, client)
@@ -134,13 +134,17 @@ async fn the_list_does_not_wait_for_the_bots() {
 }
 
 #[tokio::test]
-async fn a_failed_question_about_bots_is_asked_again_with_the_next_list() {
+async fn an_unanswered_question_about_bots_is_asked_again_with_the_next_list() {
     let orca = FakeOrca::start().await;
     orca.open_chat("chat-a", SESSION);
     orca.add_bot("Rose", ROSE);
     orca.open_folder_chat("chat-bot", "session-bot", ROSE);
-    orca.refuse_once("bots.list");
-    let (_service, mut client) = app_asking_bots_every(&orca, Duration::from_secs(3600)).await;
+    orca.hold_next_reply("bots.list");
+    let tune = |options: &mut OrcaOptions| {
+        options.bots_max_age = Duration::from_secs(3600);
+        options.bots_timeout = Duration::from_millis(500);
+    };
+    let (_service, mut client) = app_asking_bots(&orca, tune).await;
 
     orca.open_chat("chat-later", "session-later");
     kind_of(&mut client, "chat-bot", json!("bot")).await;
@@ -157,7 +161,7 @@ async fn a_deleted_bot_is_noticed_without_any_new_chat() {
     let orca = FakeOrca::start().await;
     orca.add_bot("Rose", ROSE);
     orca.open_folder_chat("chat-a", SESSION, ROSE);
-    let (_service, mut client) = app_asking_bots_every(&orca, Duration::ZERO).await;
+    let (_service, mut client) = app_asking_bots(&orca, |options| options.bots_max_age = Duration::ZERO).await;
     kind_of(&mut client, "chat-a", json!("bot")).await;
 
     orca.remove_bot("Rose");
@@ -176,4 +180,40 @@ async fn a_deleted_group_is_noticed_without_any_new_chat() {
     orca.delete_groups();
 
     kind_of(&mut client, "chat-a", Value::Null).await;
+}
+
+#[tokio::test]
+async fn a_refusal_to_list_bots_is_an_answer() {
+    let orca = FakeOrca::start().await;
+    orca.open_folder_chat("chat-a", SESSION, ROSE);
+    orca.refuse_with("bots.list", "method_not_found");
+    let (_service, mut client) = app(&orca).await;
+
+    // 每開一段對話清單就重讀一次;資料夾對話沒變,不再問。
+    for (chat, session) in [("chat-b", "session-b"), ("chat-c", "session-c")] {
+        orca.open_chat(chat, session);
+        kind_of(&mut client, chat, Value::Null).await;
+    }
+
+    assert_eq!(orca.requests("bots.list").len(), 1);
+}
+
+#[tokio::test]
+async fn known_bots_stay_bots_while_orca_is_reconnected() {
+    let mut orca = FakeOrca::start().await;
+    orca.add_bot("Rose", ROSE);
+    orca.open_folder_chat("chat-a", SESSION, ROSE);
+    let (_service, mut client) = app(&orca).await;
+    kind_of(&mut client, "chat-a", json!("bot")).await;
+
+    orca.stop().await;
+    pane_until(&mut client, "orca:chat-a", |agent| agent["status"] == "unknown").await;
+    orca.hold_replies("bots.list");
+    orca.open_chat("chat-new", "session-new");
+    orca.listen().await;
+    kind_of(&mut client, "chat-new", Value::Null).await;
+
+    let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
+    let bot = list["agents"].as_array().unwrap().iter().find(|agent| agent["pane_id"] == "orca:chat-a");
+    assert_eq!(bot.map(|agent| &agent["chat_kind"]), Some(&json!("bot")), "{list}");
 }
