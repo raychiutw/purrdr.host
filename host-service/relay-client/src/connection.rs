@@ -1164,7 +1164,7 @@ mod tests {
     use crate::todos::{Todo, TodoStatus, Todos};
     use crate::{
         AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, HostRelayState, LastConnected, NewDeviceChange, NewDeviceEnd,
-        PermissionMode, RequestChange, RequestContent, SwitchOutcome, UpdateProgress,
+        PermissionMode, RequestChange, RequestContent, SwitchOutcome, UpdateFailure, UpdateOutcome, UpdateProgress,
     };
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
@@ -2249,6 +2249,21 @@ mod tests {
         let results: Vec<_> = deleted.unwrap().into_iter().map(|item| item.result).collect();
         assert_eq!(results, [Ok(()), Err(Error::OutcomeUnknown), Err(Error::OutcomeUnknown)]);
 
+        let counting = async {
+            let asked = host.request().await;
+            let results = json!([
+                {"path": "/a", "ok": false, "error_code": "files_in_use", "deleted": {"files": 4, "directories": 1}, "remaining": {"files": 2, "directories": 3}},
+                {"path": "/b", "ok": false, "error_code": "files_permission_denied", "deleted": {"files": 0, "directories": 0}},
+                {"path": "/c", "ok": false, "error_code": "files_in_use"}
+            ]);
+            host.reply(json!({"type": "files.delete.result", "request_id": asked["request_id"], "results": results}))
+                .await;
+        };
+        let (deleted, ()) = tokio::join!(connection.delete_files(&paths), counting);
+        let told = |count: Option<crate::FileCount>| count.map(|count| (count.files, count.folders));
+        let counts: Vec<_> = deleted.unwrap().iter().map(|item| (told(item.deleted), told(item.remaining))).collect();
+        assert_eq!(counts, [(Some((4, 1)), Some((2, 3))), (Some((0, 0)), None), (None, None)]);
+
         for counts in [false, true] {
             let lost = async {
                 assert_eq!(host.request().await["type"], "files.delete");
@@ -2738,6 +2753,54 @@ mod tests {
         let status = status.unwrap();
         assert_eq!((status.running.as_str(), status.channel), ("0.31.0", None));
         assert_eq!(update.progress(&status), UpdateProgress::Updated);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_update_says_what_happened_and_an_old_host_only_has_words() {
+        let (_relay, connection, mut host) = connected().await;
+        let words = json!({"checked_at": "2026-12-30T01:00:00Z", "result": "update failed: no route"});
+        let failed = |failure: &str| json!({"id": "f1", "outcome": "failed", "to_version": "0.31.0", "failure": failure});
+        let cases = [
+            (json!({}), None, None),
+            (
+                json!({"id": "u1", "outcome": "updated", "to_version": "0.31.0"}),
+                Some(UpdateOutcome::Updated),
+                Some("u1"),
+            ),
+            (json!({"id": "u1", "outcome": "up_to_date"}), Some(UpdateOutcome::UpToDate), Some("u1")),
+            (json!({"id": "u1", "outcome": "deferred"}), Some(UpdateOutcome::Deferred), Some("u1")),
+            (json!({"id": "u1", "outcome": "skipped"}), Some(UpdateOutcome::Skipped), Some("u1")),
+            (json!({"id": "u1", "outcome": "started"}), Some(UpdateOutcome::Started), Some("u1")),
+            (json!({"id": "u1", "outcome": "from_a_newer_host"}), None, Some("u1")),
+            (failed("check_failed"), Some(UpdateOutcome::Failed(Some(UpdateFailure::Check))), Some("f1")),
+            (
+                failed("rate_limited"),
+                Some(UpdateOutcome::Failed(Some(UpdateFailure::RateLimited))),
+                Some("f1"),
+            ),
+            (
+                failed("download_failed"),
+                Some(UpdateOutcome::Failed(Some(UpdateFailure::Download))),
+                Some("f1"),
+            ),
+            (failed("verify_failed"), Some(UpdateOutcome::Failed(Some(UpdateFailure::Verify))), Some("f1")),
+            (failed("install_failed"), Some(UpdateOutcome::Failed(Some(UpdateFailure::Install))), Some("f1")),
+            (failed("start_failed"), Some(UpdateOutcome::Failed(Some(UpdateFailure::Start))), Some("f1")),
+            (failed("from_a_newer_host"), Some(UpdateOutcome::Failed(None)), Some("f1")),
+        ];
+        for (more, outcome, id) in cases {
+            let mut last_update = words.clone();
+            last_update.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let answering = async {
+                let asked = host.request().await;
+                host.reply(host_service_status(&asked, &json!({"last_update": last_update}))).await;
+            };
+            let (status, ()) = tokio::join!(connection.host_service(), answering);
+            let last = status.unwrap().last_update.unwrap();
+            assert_eq!((last.outcome, last.id.as_deref()), (outcome, id), "{more}");
+            assert_eq!(last.to.as_deref(), more["to_version"].as_str(), "{more}");
+            assert_eq!(last.result, "update failed: no route");
+        }
     }
 
     #[tokio::test(start_paused = true)]

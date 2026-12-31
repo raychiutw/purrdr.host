@@ -35,6 +35,18 @@ fn child(folder: &Path, name: &str) -> PathBuf {
     PathBuf::from(format!("{}{MAIN_SEPARATOR}{name}", text(folder)))
 }
 
+async fn start_upload(client: &mut TestClient, folder: &Path, name: &str) -> Value {
+    client
+        .request(json!({"type": "folder.upload.start", "request_id": "u", "folder": text(folder), "name": name, "size": 1}))
+        .await
+}
+
+async fn start_folder(client: &mut TestClient, folder: &Path, name: &str) -> Value {
+    client
+        .request(json!({"type": "folder.replace.start", "request_id": "f", "folder": text(folder), "name": name, "on_conflict": "keep_both"}))
+        .await
+}
+
 async fn refused_everywhere(fixture: &Fixture, client: &mut TestClient, name: &str) {
     let file = fixture.home.join("a.txt");
     for choice in [None, Some("keep_both"), Some("replace"), Some("skip")] {
@@ -44,6 +56,8 @@ async fn refused_everywhere(fixture: &Fixture, client: &mut TestClient, name: &s
     for reply in [
         mkdir(client, &child(&fixture.home, name)).await,
         save_new(client, &child(&fixture.home, name)).await,
+        start_upload(client, &fixture.home, name).await,
+        start_folder(client, &fixture.home, name).await,
     ] {
         assert_eq!(why(&reply), REFUSED, "{name:?} {reply}");
     }
@@ -76,6 +90,23 @@ async fn other_problems_are_not_blamed_on_the_name() {
         (Some("files_not_found"), None),
         "上層資料夾不在"
     );
+    for (folder, name) in [
+        (missing.as_path(), "x.txt"),
+        (Path::new("relative"), "x.txt"),
+        (&fixture.home, "a/b"),
+        (&fixture.home, ".env"),
+    ] {
+        let reply = start_upload(&mut client, folder, name).await;
+        assert_eq!((reply["type"].as_str(), reply["reason"].as_str()), (Some("error"), None), "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn a_control_character_is_the_names_fault() {
+    let fixture = Fixture::start().await;
+    fixture.write("a.txt", "a");
+    let (mut client, _) = fixture.client().await;
+    refused_everywhere(&fixture, &mut client, "a\tb").await;
 }
 
 #[cfg(not(windows))]
@@ -95,7 +126,23 @@ async fn names_windows_refuses_have_their_own_reason() {
     let fixture = Fixture::start().await;
     fixture.write("a.txt", "a");
     let (mut client, _) = fixture.client().await;
-    for name in ["CON", "nul.txt", "a?b", "a:b", "a*b", "x.", "x "] {
+    for name in [
+        "CON",
+        "nul.txt",
+        "COM¹",
+        "lpt³.txt",
+        "conin$",
+        "CONOUT$",
+        "a?b",
+        "a:b",
+        "a*b",
+        "a<b",
+        "a>b",
+        "a|b",
+        "a\"b",
+        "x.",
+        "x ",
+    ] {
         refused_everywhere(&fixture, &mut client, name).await;
     }
     for kind in ["files.move", "files.copy"] {

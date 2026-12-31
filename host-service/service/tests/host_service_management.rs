@@ -12,7 +12,7 @@ use install_support::release::FakeReleaseServer;
 use install_support::{FakeSystem, TestHost, executable_names, fake_host_service, reserved_port};
 use purrdr_host_service::install::{InstallPlatform, InstalledService, Installer};
 use purrdr_host_service::remote_management::{self, HostServiceManagement, InstalledServiceManagement, ServiceManagement};
-use purrdr_host_service::update::{HttpReleaseSource, InstallLocation, UpdateError, UpdateLauncher, UpdateRecord, Updater};
+use purrdr_host_service::update::{AgentActivity, HttpReleaseSource, InstallLocation, UpdateError, UpdateLauncher, UpdateRecord, Updater};
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_management};
 
@@ -205,6 +205,182 @@ async fn status_after_a_rolled_back_update_shows_the_failure_and_the_rolled_back
     let last_update = reply["last_update"]["result"].as_str().unwrap();
     assert!(last_update.starts_with("update failed: ") && last_update.contains("0.5.1"), "{last_update}");
     assert!(reply["last_update"]["checked_at"].as_str().unwrap().ends_with('Z'), "{reply}");
+}
+
+struct Agents(bool);
+
+impl AgentActivity for Agents {
+    fn has_working_agent(&mut self) -> bool {
+        self.0
+    }
+}
+
+struct Launcher(Result<(), String>);
+
+impl UpdateLauncher for Launcher {
+    fn launch(&mut self) -> Result<(), String> {
+        self.0.clone()
+    }
+}
+
+impl ManagedHost {
+    fn updater(&self) -> Updater<HttpReleaseSource, InstalledService<FakeSystem>> {
+        let mut system = self
+            .helper
+            .running_system
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| FakeSystem::ready(&self.host.home.0));
+        system.service_port = Some(self.helper.port);
+        let location = InstalledService::new(self.host.environment(), system).with_start_timeout(Duration::from_secs(3));
+        Updater::new(HttpReleaseSource::at(&self.server.url()), location)
+    }
+
+    fn check_automatically(&self, agents_working: bool, launched: Result<(), String>) {
+        self.updater().automatic(&mut Launcher(launched), &mut Agents(agents_working));
+    }
+
+    /// 以新的連線讀 `last_update`。
+    async fn last_update(&self) -> Value {
+        self.client(true).await.request(status("last")).await["last_update"].clone()
+    }
+}
+
+/// 結果、想更新的版本與失敗的原因。
+fn told(last_update: &Value) -> [Option<&str>; 3] {
+    ["outcome", "to_version", "failure"].map(|field| last_update[field].as_str())
+}
+
+#[tokio::test]
+async fn a_failed_update_tells_which_step_failed_and_the_version_it_was_for() {
+    let asset = install_support::release::asset_name(PLATFORM);
+    let at = |name: &str| format!("releases/download/host-service-v0.5.1/{name}");
+    let not_an_archive = b"not an archive".to_vec();
+    let its_checksum = format!("{}  {asset}\n", install_support::release::sha256_hex(&not_an_archive)).into_bytes();
+    type Prepare<'a> = Box<dyn Fn(&FakeReleaseServer) + 'a>;
+    let cases: [(&str, Prepare); 4] = [
+        ("download_failed", Box::new(|server| server.refuse(&at(&asset), "500 Internal Server Error"))),
+        (
+            "verify_failed",
+            Box::new(|server| server.put(&at("SHA256SUMS"), format!("{}  {asset}\n", "0".repeat(64)).into_bytes())),
+        ),
+        (
+            "install_failed",
+            Box::new(|server| {
+                server.put(&at("SHA256SUMS"), its_checksum.clone());
+                server.put(&at(&asset), not_an_archive.clone());
+            }),
+        ),
+        ("start_failed", Box::new(|server| publish(server, "0.5.1", "broken"))),
+    ];
+    for (failure, prepare) in cases {
+        let managed = ManagedHost::start().await;
+        publish(&managed.server, "0.5.1", "");
+        prepare(&managed.server);
+
+        assert!(managed.updater().apply().is_err(), "{failure}");
+
+        let last = managed.last_update().await;
+        assert_eq!(told(&last), [Some("failed"), Some("0.5.1"), Some(failure)], "{last}");
+    }
+}
+
+#[tokio::test]
+async fn a_release_that_cannot_be_looked_up_tells_when_github_limits_the_requests() {
+    let limited = [
+        "403 Forbidden\r\nx-ratelimit-remaining: 0",
+        "403 Forbidden\r\nretry-after: 60",
+        "429 Too Many Requests",
+    ];
+    let other = ["403 Forbidden", "403 Forbidden\r\nx-ratelimit-remaining: 12", "500 Internal Server Error"];
+    for (heads, failure) in [(limited, "rate_limited"), (other, "check_failed")] {
+        for head in heads {
+            let managed = ManagedHost::start().await;
+            managed.server.refuse("releases/latest", head);
+
+            managed.check_automatically(false, Ok(()));
+
+            let last = managed.last_update().await;
+            assert_eq!(told(&last), [Some("failed"), None, Some(failure)], "{head:?} {last}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_check_that_did_not_fail_tells_what_it_did() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, INSTALLED, "");
+    managed.check_automatically(false, Ok(()));
+    let last = managed.last_update().await;
+    assert_eq!(told(&last), [Some("up_to_date"), None, None], "{last}");
+
+    publish(&managed.server, "0.5.1", "");
+    managed.check_automatically(true, Ok(()));
+    let last = managed.last_update().await;
+    assert_eq!(told(&last), [Some("deferred"), Some("0.5.1"), None], "{last}");
+
+    managed.location().set_rolled_back_version(Some("0.5.1".parse().unwrap()));
+    managed.check_automatically(false, Ok(()));
+    let last = managed.last_update().await;
+    assert_eq!(told(&last), [Some("skipped"), Some("0.5.1"), None], "{last}");
+
+    publish(&managed.server, "0.5.2", "");
+    managed.check_automatically(false, Ok(()));
+    let last = managed.last_update().await;
+    assert_eq!(told(&last), [Some("started"), Some("0.5.2"), None], "{last}");
+}
+
+#[tokio::test]
+async fn one_failure_keeps_its_id_until_the_next_attempt_and_goes_away_after_a_success() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.5.1", "");
+    let fail = || managed.check_automatically(false, Err("spawn failed".to_owned()));
+
+    fail();
+    let first = managed.last_update().await;
+    let again = managed.last_update().await;
+    fail();
+    let second = managed.last_update().await;
+    managed.updater().apply().unwrap();
+    let updated = managed.last_update().await;
+
+    assert_eq!(told(&first), [Some("failed"), Some("0.5.1"), Some("install_failed")], "{first}");
+    assert!(first["id"].as_str().is_some_and(|id| !id.is_empty()), "{first}");
+    assert_eq!(first, again, "重新連線後是同一次");
+    assert_ne!(first["id"], second["id"], "同一秒內的兩次也分得開");
+    assert_eq!(told(&updated), [Some("updated"), Some("0.5.1"), None], "{updated}");
+    assert_ne!(updated["id"], second["id"]);
+}
+
+#[tokio::test]
+async fn what_an_older_host_service_wrote_is_not_mixed_with_an_earlier_failure() {
+    let managed = ManagedHost::start().await;
+    managed.server.refuse("releases/latest", "429 Too Many Requests");
+    managed.check_automatically(false, Ok(()));
+    let file = managed.host.service_directory().join("update.json");
+    let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    written["checked_at"] = json!("2026-12-30T01:00:00Z");
+    written["result"] = json!("updated 0.4.0 -> 0.5.0");
+    std::fs::write(&file, written.to_string()).unwrap();
+
+    let last = managed.last_update().await;
+
+    assert_eq!(last, json!({"checked_at": "2026-12-30T01:00:00Z", "result": "updated 0.4.0 -> 0.5.0"}));
+}
+
+#[tokio::test]
+async fn the_last_update_does_not_give_away_the_home_folder() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.5.1", "");
+    let home = managed.host.home.0.display().to_string();
+    let program = managed.host.service_directory().join("bin").join("purrdr-host-service");
+
+    managed.check_automatically(false, Err(format!("{}: not found", program.display())));
+
+    let last = managed.last_update().await;
+    assert!(!last.to_string().contains(&*serde_json::to_string(&home).unwrap().trim_matches('"')), "{last}");
+    assert!(last["result"].as_str().unwrap().contains("not found"), "{last}");
 }
 
 #[tokio::test]
