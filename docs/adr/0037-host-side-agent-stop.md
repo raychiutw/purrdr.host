@@ -21,6 +21,8 @@ app 的「停止」是直接送 Esc。Claude Code 主回合結束、只剩背景
 - **在詳細頁停,不在清單上停。** Claude Code 的 `/tasks` 清單裡,一個子 Agent 停了或結束,游標就落在下一個,讀完畫面再按鍵可能停到別的。
   詳細頁固定在同一個子 Agent 上,它結束後換成 `✔ Completed`,也沒有 `x to stop`。所以先打開詳細頁,標題與種類都對才按 `x`;標題要完整相符,被截斷的可能是另一個開頭相同的,不停。
 - **分不出是哪一個就不給識別碼。** 畫面上只有名稱,沒有識別碼。同時有兩個同名的、名稱是空的或找不到種類時不給,也不停。
+- **只停一個 workflow(能力旗標 `workflow_stop`)走同一條路**,target `workflow` 以啟動時的 run id 指定,對話紀錄把它換成名稱與 task id。只有 Claude Code。
+  還在跑、而且沒有另一個同名的在跑時,`transcript.workflow_run.result` 才帶 `can_stop`;其他情形各有結果(`gone`、`ambiguous`、`unsupported`),不送鍵。
 - **輸入框裡有使用者的字時不打 `/tasks`**(同 `agent.controls.switch`),回 `input_not_empty`;有面板開著時也不打,字會被面板收走。
 - **一定關掉清單。** 做完按 Esc,只在認得出清單還開著時按。打開之後 app 斷線也照樣做完:清單留在畫面上時,之後送進去的字會被當成按鍵。
 - **有沒有停掉以對話紀錄為準。** 畫面只看得到它不見了:可能是停掉、自己結束、名稱被截斷或捲到外面。紀錄沒說它結束就不回 `stopped` 或 `gone`。

@@ -153,9 +153,9 @@ async fn a_running_command_is_read_until_its_result_is_in_the_transcript() {
 #[tokio::test]
 async fn output_that_cannot_be_told_whose_it_is_is_not_given() {
     let fixture = Fixture::start("claude").await;
-    let mut client = fixture.client().await;
     let one = calls("m1", "call-1", "Bash", LONG_AGO);
     fixture.records(std::slice::from_ref(&one));
+    let mut client = fixture.client().await;
     assert_eq!(fixture.ask(&mut client, "call-1", None).await, unsupported(), "還沒有檔案");
 
     write(&fixture.task("bfront"), b"a\n");
@@ -239,7 +239,6 @@ async fn a_background_command_is_read_where_the_transcript_says_and_ends_when_th
     let another = under(fixture.root.path(), "elsewhere/-Users-demo-Projects-other/s2/tasks/bother.output");
     write(&elsewhere, b"back 1\n");
     write(&another, b"not yours\n");
-    let mut client = fixture.client().await;
     let started = |call: &str, id: &str, path: &Path| {
         let mut started = answers(call, &format!("Command running in background with ID: {id}"));
         started["toolUseResult"] = json!({"stdout": "", "stderr": "", "backgroundTaskId": id, "backgroundOutputPath": path.to_string_lossy()});
@@ -252,6 +251,7 @@ async fn a_background_command_is_read_where_the_transcript_says_and_ends_when_th
         started("call-2", "bother", &another),
     ];
     fixture.records(&records);
+    let mut client = fixture.client().await;
 
     let back = fixture.ask(&mut client, "call-1", None).await;
     assert_eq!((&back["state"], &back["text"]), (&json!("running"), &json!("back 1\n")), "{back}");

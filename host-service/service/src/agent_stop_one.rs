@@ -17,10 +17,9 @@ const MAXIMUM_STEPS: usize = 40;
 
 /// 在畫面上認要停的那一個要看的東西。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Target {
-    name: String,
-    /// 子 Agent 的種類;workflow 沒有。
-    kind: Option<String>,
+pub(crate) enum Target {
+    Agent { name: String, kind: String },
+    Workflow { name: String },
 }
 
 /// 只停一個之後,畫面上看到的。
@@ -199,26 +198,29 @@ fn row(line: &str) -> Option<Row> {
 
 impl Target {
     pub fn agent(name: &str, kind: &str) -> Self {
-        Target {
+        Target::Agent {
             name: name.to_owned(),
-            kind: Some(kind.to_owned()),
+            kind: kind.to_owned(),
         }
     }
 
     pub fn workflow(name: &str) -> Self {
-        Target {
-            name: name.to_owned(),
-            kind: None,
+        Target::Workflow { name: name.to_owned() }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Target::Agent { name, .. } | Target::Workflow { name } => name,
         }
     }
 
     fn is_named(&self, row: &Row) -> bool {
-        !row.name.is_empty() && is_shown_as(&row.name, &self.name)
+        !row.name.is_empty() && is_shown_as(&row.name, self.name())
     }
 
     /// 停之前的最後確認:截斷的標題可能是另一個開頭相同的,不算。
     fn is_titled(&self, title: &str) -> bool {
-        words(title) == words(&self.name)
+        words(title) == words(self.name())
     }
 }
 
@@ -243,33 +245,33 @@ async fn find_and_stop(pane: &mut impl Pane, target: &Target) -> AgentStopOutcom
     };
     let mut has_looked = false;
     for _ in 0..MAXIMUM_STEPS {
-        let next = match &shown {
-            Panel::Detail { title, about, can_stop } if target.kind.is_some() && target.is_titled(title) => {
-                return match about.split(" · ").position(|part| Some(part) == target.kind.as_deref()) {
+        let next = match (&shown, target) {
+            (Panel::Detail { title, about, can_stop }, Target::Agent { kind, .. }) if target.is_titled(title) => {
+                return match about.split(" · ").position(|part| part == kind) {
                     Some(0) if *can_stop => press_stop(pane, target).await,
                     Some(1..) if !can_stop => AgentStopOutcome::Gone,
                     _ => AgentStopOutcome::Unreadable,
                 };
             }
-            Panel::Detail { title, .. } if is_shown_as(title, &target.name) => return AgentStopOutcome::Unreadable,
-            Panel::Detail { .. } => {
+            (Panel::Detail { title, .. }, _) if is_shown_as(title, target.name()) => return AgentStopOutcome::Unreadable,
+            (Panel::Detail { .. }, _) => {
                 has_looked = true;
                 press(pane, &["left"], |next| matches!(next, Panel::List { .. })).await
             }
-            Panel::Workflow { title, can_stop, .. } if target.kind.is_none() && target.is_titled(title) => {
+            (Panel::Workflow { title, can_stop, .. }, Target::Workflow { .. }) if target.is_titled(title) => {
                 return if *can_stop { press_stop(pane, target).await } else { AgentStopOutcome::Gone };
             }
-            Panel::Workflow { title, .. } if target.kind.is_none() && is_shown_as(title, &target.name) => return AgentStopOutcome::Unreadable,
-            Panel::Workflow { goes_back: false, .. } => return AgentStopOutcome::Gone,
-            Panel::Workflow { .. } => {
+            (Panel::Workflow { title, .. }, Target::Workflow { name }) if is_shown_as(title, name) => return AgentStopOutcome::Unreadable,
+            (Panel::Workflow { goes_back: false, .. }, _) => return AgentStopOutcome::Gone,
+            (Panel::Workflow { .. }, _) => {
                 has_looked = true;
                 press(pane, &["esc"], |next| matches!(next, Panel::List { .. })).await
             }
-            Panel::List { rows, has_more } => {
+            (Panel::List { rows, has_more }, _) => {
                 let Some(cursor) = rows.iter().position(|row| row.has_cursor) else {
                     return AgentStopOutcome::Unreadable;
                 };
-                if rows.iter().filter(|row| words(&row.name) == words(&target.name)).count() > 1 {
+                if rows.iter().filter(|row| words(&row.name) == words(target.name())).count() > 1 {
                     return AgentStopOutcome::Ambiguous;
                 }
                 let start = if has_looked { cursor + 1 } else { cursor };
@@ -335,15 +337,11 @@ async fn close(pane: &mut impl Pane) {
     let mut chances = 2;
     let mut may_go_back = true;
     while chances > 0 {
-        let open = wait_for(pane, |screen| {
-            if is_open(screen) {
-                Some(Some(goes_back(&Section::of(screen).hints())))
-            } else {
-                is_empty_composer(screen).then_some(None)
-            }
-        })
-        .await;
-        let Some(Some(is_detail)) = open else { return };
+        let settled = wait_for(pane, |screen| (is_open(screen) || is_empty_composer(screen)).then(|| screen.to_owned())).await;
+        let Some(open) = settled.filter(|screen| is_open(screen)) else {
+            return;
+        };
+        let is_detail = goes_back(&Section::of(&open).hints());
         if !pane.send_keys(&["esc"]).await {
             return;
         }

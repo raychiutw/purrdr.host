@@ -156,11 +156,7 @@ pub(crate) async fn stop_one(host: &Host, chat: &Chat, task: &TaskId) -> Result<
 }
 
 pub(crate) async fn stop_workflow(host: &Host, chat: &Chat, workflow: &WorkflowId) -> Result<StopOneOutcome, Error> {
-    let run = workflow.0.clone();
-    let ask = |request_id| match asking(&chat.id, chat.session(), AgentStopTarget::Workflow, None)(request_id) {
-        ClientMessage::AgentStop(stop) => ClientMessage::AgentStop(AgentStop { run_id: Some(run), ..stop }),
-        other => other,
-    };
+    let ask = asking(&chat.id, chat.session(), AgentStopTarget::Workflow, Some(workflow.0.clone()));
     let result = stop_behind(host, chat, Capability::StopWorkflow, STOP_ONE_TIMEOUT, ask).await?;
     outcome_of_one(result.outcome)
 }
@@ -197,15 +193,19 @@ pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherSto
     }
 }
 
-fn asking(chat: &ChatId, expected_session: Option<String>, target: AgentStopTarget, agent_id: Option<String>) -> impl FnOnce(String) -> ClientMessage {
+fn asking(chat: &ChatId, expected_session: Option<String>, target: AgentStopTarget, which: Option<String>) -> impl FnOnce(String) -> ClientMessage {
     let pane_id = chat.0.clone();
+    let (agent_id, run_id) = match target {
+        AgentStopTarget::Workflow => (None, which),
+        _ => (which, None),
+    };
     move |request_id| {
         ClientMessage::AgentStop(AgentStop {
             request_id,
             pane_id,
             target,
             agent_id,
-            run_id: None,
+            run_id,
             expected_session,
         })
     }

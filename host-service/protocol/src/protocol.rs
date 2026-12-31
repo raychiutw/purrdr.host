@@ -3626,7 +3626,7 @@ pub struct FileStatResult {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<i64>,
-    /// 0.30.0 起，status 是 file 或 too_large 時才有:這個檔案能不能以 files.download 下載(範圍與單檔上限同 files.download)。沒有這個欄位代表主機服務較舊，不知道。
+    /// status 是 file 或 too_large 時才有:這個檔案能不能以 files.download 下載(範圍與單檔上限同 files.download)。沒有這個欄位代表主機服務較舊，不知道。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_download: Option<bool>,
 }

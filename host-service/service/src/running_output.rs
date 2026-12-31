@@ -139,13 +139,15 @@ fn read_claude(
     let started = started - CLOCK_SLACK;
     let mut tasks = HashSet::new();
     let mut unanswered = 0;
-    let active = active_transcripts(&main, started, works)?;
-    for path in &active {
-        let work = caught_up(works, path)?;
+    let mut is_waiting = false;
+    for (path, is_active) in recent_transcripts(&main, started, works)? {
+        let work = caught_up(works, &path)?;
         tasks.extend(work.background_tasks().map(|task| format!("{task}.output")));
-        unanswered += work.unanswered().len();
+        if is_active {
+            unanswered += work.unanswered().len();
+            is_waiting |= path == transcript && work.unanswered().contains(call);
+        }
     }
-    let is_waiting = active.iter().any(|path| path == transcript) && works.get(transcript).is_some_and(|work| work.unanswered().contains(call));
     let found = (is_waiting && unanswered == 1).then(|| only_new_file(&folder, started, &tasks)).flatten();
     Ok(Reading::of(found.and_then(|path| output(&path, known_version)), false))
 }
@@ -156,28 +158,35 @@ fn task_folder(session: &Path) -> Option<PathBuf> {
     Some(Path::new(project).join(session.file_name()?).join("tasks"))
 }
 
-/// 主對話與可能還在跑的子 Agent 的對話紀錄。主對話沒有記下的(前景的、子 Agent 自己開的),在 `started` 之後沒有動靜就不算。
-fn active_transcripts(main: &Path, started: SystemTime, works: &mut OpenWorks) -> Result<Vec<PathBuf>, TranscriptFailure> {
+/// 主對話、還在跑的與 `started` 之後有動靜的子 Agent 的對話紀錄,以及它是不是可能還在跑。
+/// 已經結束的也要:它在背景執行的指令,檔案還在。主對話沒有記下的(前景的、子 Agent 自己開的)不知道結束了沒有,當成還在跑。
+fn recent_transcripts(main: &Path, started: SystemTime, works: &mut OpenWorks) -> Result<Vec<(PathBuf, bool)>, TranscriptFailure> {
     let work = caught_up(works, main)?;
     let folder = subagents_folder(main);
-    let runs = entries(&folder.join("workflows")).filter(|run| work.workflow(&name_of(run)) != WorkflowStanding::Gone);
-    let folders: Vec<PathBuf> = std::iter::once(folder).chain(runs).collect();
-    let mut active = vec![main.to_owned()];
-    for path in folders.iter().flat_map(|folder| entries(folder)) {
-        let name = name_of(&path);
-        let Some(agent) = name.strip_prefix("agent-").and_then(|name| name.strip_suffix(".jsonl")) else {
-            continue;
-        };
-        let has_moved = || {
-            path.metadata()
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|modified| modified >= started)
-        };
-        if work.has_ended(agent).map_or_else(has_moved, |has_ended| !has_ended) {
-            active.push(path);
+    let runs = entries(&folder.join("workflows")).map(|run| {
+        let is_running = work.workflow(&name_of(&run)) != WorkflowStanding::Gone;
+        (run, is_running)
+    });
+    let folders: Vec<(PathBuf, bool)> = std::iter::once((folder, true)).chain(runs).collect();
+    let mut recent = vec![(main.to_owned(), true)];
+    for (folder, is_running) in folders {
+        for path in entries(&folder) {
+            let name = name_of(&path);
+            let Some(agent) = name.strip_prefix("agent-").and_then(|name| name.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            let has_ended = work.has_ended(agent);
+            let has_moved = || {
+                path.metadata()
+                    .and_then(|metadata| metadata.modified())
+                    .is_ok_and(|modified| modified >= started)
+            };
+            if has_ended == Some(false) || has_moved() {
+                recent.push((path, is_running && has_ended != Some(true)));
+            }
         }
     }
-    Ok(active)
+    Ok(recent)
 }
 
 /// `started` 之後才有、不是 `known` 的那一份;不是正好一份時沒有。
