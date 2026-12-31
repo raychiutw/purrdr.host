@@ -16,6 +16,7 @@ const PREAMBLE: &str = "You are responding in the shared group ";
 const HISTORY_END: &str = "\n</quoted_room_history>\n\n";
 const OWN_WORDS: &str = "Original human instruction (room message ";
 const LABEL_END: &str = "):\n";
+const MENTIONED: &str = " mentioned you with @";
 
 /// 一個群組,或群組裡的一個討論串。
 #[derive(Debug, Clone, PartialEq)]
@@ -130,6 +131,21 @@ fn message_id(key: &str) -> String {
     bytes[8] = bytes[8] & 0x3f | 0x80;
     let id = hex(&bytes);
     format!("{}-{}-{}-{}-{}", &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..32])
+}
+
+/// Orca 交給成員的訊息裡,群組說明與紀錄之後的部分。
+fn after_history(text: &str) -> Option<&str> {
+    Some(text.strip_prefix(PREAMBLE)?.split_once(HISTORY_END)?.1)
+}
+
+/// 點名這個成員接話的另一個成員;使用者直接說的是 `None`。
+pub(super) fn asked_by(text: &str) -> Option<&str> {
+    Some(after_history(text)?.lines().next()?.split_once(MENTIONED)?.0)
+}
+
+/// 不是使用者說的、Orca 轉進群組的內容。
+pub(super) fn passed_on(text: &str) -> Option<&str> {
+    Some(after_history(text)?.split_once(LABEL_END)?.1)
 }
 
 /// Orca 交給成員的訊息裡,使用者在群組打的那一段。

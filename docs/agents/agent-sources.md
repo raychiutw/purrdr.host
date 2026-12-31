@@ -91,11 +91,11 @@
   - Orca 管理的帳號一律不沿用本機讀法(email 相同也一樣)。Codex 終端機在 Orca 有管理帳號時分不出用哪一個,回報沒有。
   - Orca 回報的用量不發用量推播。
 - Agent 訊息與安靜回覆(#567,`orca/agent_mail.rs`;讀 1.4.326 原始碼):
-  - 是不是 Agent 寄的只看 journal 的 `from`,不看文字;使用者打的假信封仍是使用者的話。啟動、交辦與追加交代(`agent-start`、`agent-handoff`)是 `sent`。
+  - 是不是 Agent 寄的只看 journal 的 `from`,不看文字;使用者打的假信封仍是使用者的話。背景回報看 `memorySource`(有 `origin` 的是使用者排定的自動化,照常顯示)。Orca 自己開始的巡視與整理、群組裡別的 Bot 點名,1.4.326 沒有欄位可看,只認 Orca 寫的固定開頭(`BACKGROUND_RUNS`、`groups::asked_by`),只留標題或名稱、不送指示;帶 `typedBy` 的一律是使用者的話。啟動、交辦與追加交代(`agent-start`、`agent-handoff`)是 `sent`。
   - 主旨與內文依 `orchestration.messages[].content` 的範圍取,以 UTF-16 計。範圍缺漏或對不上就拿掉信封、任務代碼與指示行(`ORCA_INSTRUCTIONS`),新版 Orca 多了指示要補進去。
   - 信太長時 Orca 只送「有幾封信、用什麼指令看」,沒有信封也沒有範圍:只送寄件者名稱,內文是空的。
   - 安靜回覆只認整則就是 `NO_REPLY`。沒有帶 `accepts_agent_messages` 的 app 不送它;寫到一半的可能已經送出,寫完時要整頁重來,接回的連線也一樣(`may_hold`)。
-  - 送哪一種由 `ReadRequest::agent_messages` 決定;通知一律讀看得懂的那種:一輪結束而最後是安靜回覆時不送「完成」通知(#598),「需要你」照送但不帶內容;讀不到對話時照常送。
+  - 送哪一種由 `ReadRequest::agent_messages` 決定;通知一律讀看得懂的那種:一輪由 Agent 訊息或 Orca 自己開始、途中使用者也沒說話(`is_between_agents`),或最後是安靜回覆時,不送「完成」通知(#598),「需要你」照送但不帶內容;讀不到對話時照常送。
   - 終端機 Agent 的對話沒有寄件者欄位,Agent 寄的訊息仍顯示成使用者的話。
 - 建議提示詞(#568;讀 1.4.326 原始碼,只用假 Orca 驗過):
   - 有 `agent-session.prompt-suggestions.v1` 才在 `agentSession.subscribe` 帶 `capabilities.promptSuggestions: 1`;較舊的 Orca 遇到不認得的參數會整個拒絕。

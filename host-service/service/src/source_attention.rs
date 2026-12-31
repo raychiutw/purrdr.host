@@ -58,7 +58,10 @@ impl SourcePushes {
                 return;
             }
             let read = || runtime.block_on(last_reply(source.as_ref(), conversation.as_deref()));
-            // 做完但沒有話要說(Agent 之間互相寄信時常見)就不通知;讀不到時照常送,不漏掉通知。
+            // Agent 之間的事做完、或沒有話要說,就不通知;讀不到時照常送,不漏掉通知。
+            if status == DONE && runtime.block_on(is_between_agents(source.as_ref(), conversation.as_deref())) {
+                return;
+            }
             let mut finished_with = (status == DONE).then(read);
             if matches!(finished_with, Some(LastReply::Quiet)) {
                 return;
@@ -169,6 +172,12 @@ enum LastReply {
     Quiet,
     /// 讀不到,或最後不是 Agent 說的話。
     Unknown,
+}
+
+async fn is_between_agents(source: &dyn AgentSource, conversation: Option<&str>) -> bool {
+    let Some(conversation) = conversation else { return false };
+    let checked = tokio::time::timeout(PREVIEW_TIMEOUT, source.is_between_agents(conversation)).await;
+    checked.unwrap_or(false)
 }
 
 async fn last_reply(source: &dyn AgentSource, conversation: Option<&str>) -> LastReply {

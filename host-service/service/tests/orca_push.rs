@@ -168,6 +168,109 @@ async fn a_turn_that_ends_with_nothing_to_say_is_not_pushed() {
     assert_eq!(setup.pushes(2).await, [blocked, done]);
 }
 
+/// 開始這一輪的訊息;Orca 把回合的項目寫在它後面。
+fn begun_by(orca: &FakeOrca, message: impl FnOnce(&FakeOrca)) {
+    message(orca);
+    let turn = orca.items_written("session-a");
+    orca.write_item(
+        "session-a",
+        json!({"itemId": format!("legacy:claude:turn-{turn}"), "revision": 1,
+            "body": {"kind": "turn", "turnId": format!("turn-{turn}"), "state": "running", "userItemId": format!("claude:{turn}")}}),
+    );
+}
+
+fn told_by(orca: &FakeOrca, id: &str, body: Value) {
+    let mut body = body;
+    body["kind"] = json!("message");
+    body["role"] = json!("user");
+    orca.write_item("session-a", json!({"itemId": id, "revision": 1, "body": body}));
+}
+
+fn mail(orca: &FakeOrca) {
+    let from = json!({"kind": "agent", "senders": [{"name": "審查工人", "agent": "claude", "party": {"address": "worker_1"}}]});
+    told_by(orca, "orca:mail", json!({"blocks": [{"type": "text", "text": "審查好了"}], "from": from}));
+}
+
+fn mentioned(orca: &FakeOrca) {
+    let text = "You are responding in the shared group \"小組\" as \"Rose\". \n\n<quoted_room_history>\n[]\n</quoted_room_history>\n\n\
+        Fern mentioned you with @Rose in its reply, asking you to take a turn.\n\nOriginal human instruction (room message x):\n問 Rose";
+    told_by(orca, "orca:mentioned", json!({"blocks": [{"type": "text", "text": text}]}));
+}
+
+fn look_around(orca: &FakeOrca) {
+    let text = "Look around: find what is waiting on your owner and suggest up to 3 next steps for their Suggestions list.\n\n\
+        Orca started this background run. This run only reads.";
+    told_by(orca, "orca:look-around", json!({"blocks": [{"type": "text", "text": text}]}));
+}
+
+fn background_update(orca: &FakeOrca) {
+    let body = json!({"blocks": [{"type": "text", "text": "工作完成的回報"}], "memorySource": {"kind": "event", "name": "回報"}});
+    told_by(orca, "orca:update", body);
+}
+
+/// Agent 之間的對話做完不通知,不論最後說了什麼。
+#[tokio::test]
+async fn a_turn_another_agent_started_is_not_pushed_when_it_finishes() {
+    for (name, started) in [
+        ("別的 Agent 寄來的信", mail as fn(&FakeOrca)),
+        ("群組裡別的 Bot 點名", mentioned),
+        ("Orca 自己開始的背景工作", look_around),
+        ("背景回報", background_update),
+    ] {
+        let setup = Setup::start(LONG, |orca| {
+            begun_by(orca, |orca| orca.say("session-a", "user", "請看一下"));
+            begun_by(orca, started);
+            orca.say("session-a", "assistant", "收到,已處理");
+        })
+        .await;
+
+        setup.becomes(json!({"status": "working"}), "working").await;
+        setup.becomes(json!({"status": "idle", "turnOutcome": "success"}), "done").await;
+        setup.becomes(json!({"status": "working"}), "working").await;
+        setup.becomes(json!({"status": "attention"}), "blocked").await;
+
+        let pushes = setup.pushes(1).await;
+        assert_eq!(pushes[0]["status"], "blocked", "{name}:需要使用者時照常通知");
+    }
+}
+
+/// 使用者開始的那一輪做完要通知:途中收到信、或 Agent 插進來的一輪裡使用者說了話都一樣。
+#[tokio::test]
+async fn a_turn_the_person_took_part_in_is_pushed_when_it_finishes() {
+    let person = |orca: &FakeOrca| orca.say("session-a", "user", "請看一下");
+    let mail_midway = move |orca: &FakeOrca| {
+        begun_by(orca, person);
+        mail(orca);
+    };
+    let person_midway = move |orca: &FakeOrca| {
+        begun_by(orca, mail);
+        person(orca);
+    };
+    let a_long_turn = move |orca: &FakeOrca| {
+        begun_by(orca, person);
+        for number in 0..250 {
+            orca.say("session-a", "assistant", &format!("第 {number} 步"));
+        }
+        mail(orca);
+    };
+    for (name, happens) in [
+        ("途中收到信", &mail_midway as &dyn Fn(&FakeOrca)),
+        ("途中使用者說話", &person_midway),
+        ("很長的一輪", &a_long_turn),
+    ] {
+        let setup = Setup::start(LONG, |orca| {
+            happens(orca);
+            orca.say("session-a", "assistant", "都好了");
+        })
+        .await;
+
+        setup.becomes(json!({"status": "working"}), "working").await;
+        setup.becomes(json!({"status": "idle", "turnOutcome": "success"}), "done").await;
+
+        assert_eq!(setup.pushes(1).await[0]["status"], "done", "{name}");
+    }
+}
+
 /// 主機完全沒裝 herdr(本檔的主機服務本來就是),Orca 的通知由主機服務直接送。
 #[tokio::test]
 async fn orca_notifications_are_sent_from_a_host_without_herdr() {

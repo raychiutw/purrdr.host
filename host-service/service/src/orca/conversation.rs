@@ -4,6 +4,7 @@ use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream, unfold};
 use serde_json::{Value, json};
 
+use super::agent_mail::AgentMail;
 use super::calls::{CallFailure, OrcaCalls, Subscription};
 use super::messages::{Message, is_withheld, message_ids, messages};
 use super::options::{self, ContextReading};
@@ -15,6 +16,8 @@ use crate::protocol::{ConversationPage, ConversationProgress, ConversationSugges
 
 const PAGE_ITEMS: usize = 200;
 const LEAST_PAGE_ITEMS: usize = 20;
+/// 往前找一輪的開頭最多讀幾頁。
+const TURN_PAGES: usize = 10;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Position {
@@ -174,6 +177,31 @@ impl Conversation {
             CallFailure::NotSent | CallFailure::Disconnected | CallFailure::NoAnswer => SourceFailure::Unavailable,
         })?;
         Ok((result["ok"] == true).then(|| result["page"].take()))
+    }
+
+    /// 最近一輪是不是 Agent 之間的事:開始它的不是使用者,途中使用者也沒說話。找不到開頭時不是。
+    pub async fn is_between_agents(&self) -> bool {
+        let mut page = self.history("tail", None, PAGE_ITEMS).await;
+        let mut is_before_the_turn = false;
+        for _ in 0..TURN_PAGES {
+            let Ok(Some(read)) = page else { return false };
+            for item in read["items"].as_array().into_iter().flatten().rev() {
+                let body = &item["body"];
+                if body["kind"] == "turn" {
+                    is_before_the_turn = true;
+                } else if body["kind"] == "message" && body["role"] == "user" {
+                    let is_from_an_agent = AgentMail::of_message(body).is_some();
+                    if is_before_the_turn || !is_from_an_agent {
+                        return is_from_an_agent;
+                    }
+                }
+            }
+            if read["hasOlder"] != true {
+                return false;
+            }
+            page = self.history("before", Some(read["window"]["nextCursor"].clone()), PAGE_ITEMS).await;
+        }
+        false
     }
 
     async fn latest(&self, bounds: Bounds) -> Result<Snapshot, SourceFailure> {

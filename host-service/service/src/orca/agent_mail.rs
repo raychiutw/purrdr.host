@@ -1,10 +1,12 @@
-//! Orca 轉交的 Agent 訊息。是不是 Agent 寄的只看 journal 的寄件者欄位(`from`),不靠訊息文字猜;
+//! 不是使用者說的話:Orca 轉交的 Agent 訊息、背景回報,與 Orca 自己開始的工作。Orca 有欄位的只看欄位
+//! (寄件者 `from`、來源 `memorySource`),不靠訊息文字猜;沒有欄位的只認 Orca 自己寫的固定開頭。
 //! 信封裡的主旨與內文依 Orca 給的欄位範圍(UTF-16)取出。
 
 use std::ops::Range;
 
 use serde_json::Value;
 
+use super::groups;
 use crate::claude_transcript::{AgentMessage, AgentMessageDirection, TranscriptPart};
 
 const BANNER_START: &str = "──── From: ";
@@ -24,30 +26,42 @@ const ORCA_INSTRUCTIONS: [&str; 9] = [
     "[This worker was started for item ",
 ];
 
+const ORCA: &str = "Orca";
+/// Orca 自己開始的工作(巡視、整理記憶)給 Agent 的指示,journal 沒有欄位標示。
+const BACKGROUND_RUNS: [&str; 2] = ["Look around: find what is waiting on your owner", "Tidy-up: tidy your memory"];
+const BACKGROUND_RUN: &str = "Orca started this background run.";
+
 pub(super) struct AgentMail {
     direction: AgentMessageDirection,
     items: Vec<AgentMessage>,
 }
 
 impl AgentMail {
-    /// 使用者訊息帶寄件者欄位才是;沒有就是使用者自己的話。
+    /// `None` 是使用者自己的話,或不是給 Agent 的訊息。
     pub fn of_message(body: &Value) -> Option<AgentMail> {
-        let from = body["from"].as_object().filter(|_| body["role"] == "user")?;
+        if body["role"] != "user" {
+            return None;
+        }
         let text = text_of(body);
-        let senders = from.get("senders").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        let orchestration = from.get("orchestration").unwrap_or(&Value::Null);
-        let items = match orchestration["message"].as_str() {
-            Some("mail-notice") => mails(&text, orchestration, senders).unwrap_or_else(|| delivered(&text, senders)),
-            Some("task") => vec![AgentMessage {
-                name: senders.first().and_then(name),
-                subject: None,
-                body: task(&text),
-            }],
-            _ => without_envelopes(&text, senders),
-        };
+        let items = Self::sent_by_an_agent(body, &text).or_else(|| Some(vec![told_by_orca(body, &text)?]))?;
         Some(AgentMail {
             direction: AgentMessageDirection::Received,
             items,
+        })
+    }
+
+    fn sent_by_an_agent(body: &Value, text: &str) -> Option<Vec<AgentMessage>> {
+        let from = body["from"].as_object()?;
+        let senders = from.get("senders").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let orchestration = from.get("orchestration").unwrap_or(&Value::Null);
+        Some(match orchestration["message"].as_str() {
+            Some("mail-notice") => mails(text, orchestration, senders).unwrap_or_else(|| delivered(text, senders)),
+            Some("task") => vec![AgentMessage {
+                name: senders.first().and_then(name),
+                subject: None,
+                body: task(text),
+            }],
+            _ => without_envelopes(text, senders),
         })
     }
 
@@ -89,6 +103,36 @@ impl AgentMail {
             .join("\n\n");
         (!text.is_empty()).then_some(TranscriptPart::Note { text }).into_iter().collect()
     }
+}
+
+/// 沒有寄件者、但也不是使用者說的。使用者打的(`typedBy`)與使用者排定的自動化(`origin`)不算。
+fn told_by_orca(body: &Value, text: &str) -> Option<AgentMessage> {
+    if body["typedBy"].is_object() || body["origin"].is_string() {
+        return None;
+    }
+    let source = &body["memorySource"];
+    if !source.is_null() {
+        // 1.4.326 沒錄到這個欄位的樣子:字串或帶 `name` 的物件都讀,讀不到就不帶名稱。
+        let name = source.as_str().or_else(|| source["name"].as_str());
+        return Some(AgentMessage {
+            name: name.map(str::to_owned),
+            subject: None,
+            body: groups::passed_on(text).unwrap_or(text).to_owned(),
+        });
+    }
+    if let Some(member) = groups::asked_by(text) {
+        return Some(AgentMessage {
+            name: Some(member.to_owned()),
+            subject: None,
+            body: String::new(),
+        });
+    }
+    let (title, _) = text.split_once(BACKGROUND_RUN)?;
+    BACKGROUND_RUNS.iter().any(|start| title.starts_with(start)).then(|| AgentMessage {
+        name: Some(ORCA.to_owned()),
+        subject: Some(title.trim().to_owned()),
+        body: String::new(),
+    })
 }
 
 fn text_of(body: &Value) -> String {

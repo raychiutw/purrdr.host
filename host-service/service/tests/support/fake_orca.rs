@@ -1346,6 +1346,10 @@ impl FakeOrca {
         });
     }
 
+    pub fn items_written(&self, session: &str) -> usize {
+        self.change_chats(|chats| chats.journals[session].writes.len())
+    }
+
     pub fn remove_item(&self, session: &str, item_id: &str) {
         self.change_chats(|chats| {
             let journal = chats.journals.get_mut(session).unwrap();
