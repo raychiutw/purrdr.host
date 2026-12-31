@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::atomic_file::write_atomically_with_mode;
 use crate::file_scope::{FileScope, ScopeError};
 use crate::files_api::{self, io_code, scope_code};
+use crate::files_mutate::is_plain_name;
 use crate::folder_upload::{MAXIMUM_RENAME_ATTEMPTS, numbered_name};
-use crate::folder_upload_policy::{NameProblem, check_file_name, is_denied_folder};
+use crate::folder_upload_policy::{NameProblem, check_file_name, is_denied_folder, is_usable_name};
 use crate::host_files;
 use crate::protocol::{ErrorCode, FileConflictChoice, FileConflictResult};
 use crate::uploads::random_base36;
@@ -376,6 +377,30 @@ impl Record {
     }
 }
 
+/// 只看不動;讀不到當成沒有。
+fn peek(state_directory: &Path) -> Vec<Record> {
+    let contents = fs::read(state_directory.join(JOURNAL)).ok();
+    let records: Vec<Record> = contents.and_then(|contents| serde_json::from_slice(&contents).ok()).unwrap_or_default();
+    records.into_iter().filter(Record::is_ours).collect()
+}
+
+/// `folder` 裡還在準備、不該讓使用者看到的暫存項目;只有紀錄裡的才算。
+pub(crate) fn staged_in(state_directory: &Path, folder: &Path) -> Vec<String> {
+    let stages = peek(state_directory).into_iter().map(|record| record.stage);
+    stages
+        .filter(|stage| stage.parent().is_some_and(|parent| parent == folder || is_same_entry(parent, folder)))
+        .filter_map(|stage| Some(stage.file_name()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// `folder` 或它裡面有還在準備的暫存項目:搬走它,紀錄就找不到暫存項目,也清不掉。
+pub(crate) fn holds_stage(state_directory: &Path, folder: &Path) -> bool {
+    let records = peek(state_directory);
+    let waiting = records.iter().filter(|record| record.phase == Phase::Preparing && exists(&record.stage));
+    let mut places = waiting.flat_map(|record| record.stage.ancestors());
+    places.any(|place| is_same_entry(place, folder))
+}
+
 static JOURNAL_LOCK: Mutex<()> = Mutex::new(());
 
 fn recorded(state_directory: &Path) -> io::Result<Vec<Record>> {
@@ -454,6 +479,11 @@ pub(crate) struct Replacement {
 impl Replacement {
     /// 記下要做的事;磁碟上還沒有任何改變。
     pub fn begin(scope: &FileScope, target: &Path, moved_from: Option<&Path>) -> Result<Self, ErrorCode> {
+        let old = look(target).map_err(|error| io_code(&error))?;
+        Self::note(scope, target, moved_from, old)
+    }
+
+    fn note(scope: &FileScope, target: &Path, moved_from: Option<&Path>, old: Option<u64>) -> Result<Self, ErrorCode> {
         let mut replacement = Replacement {
             state_directory: scope.state_directory().to_owned(),
             record: Record {
@@ -461,7 +491,7 @@ impl Replacement {
                 stage: hidden_beside(target, STAGE_PREFIX)?,
                 backup: hidden_beside(target, RETIRED_PREFIX)?,
                 phase: Phase::Preparing,
-                old: look(target).map_err(|error| io_code(&error))?,
+                old,
                 source: moved_from.map(actual_path).transpose().map_err(|error| io_code(&error))?,
                 retired: None,
             },
@@ -509,6 +539,37 @@ impl Replacement {
             }
         }
         self.swap(scope, disk, &mut is_retired)
+    }
+
+    /// 放到還沒有人用的名稱,不取代任何東西;`choice` 是保留兩者或略過。失敗後要 [`tidy`](Self::tidy)。回報放到哪裡;略過時是原本就在的。
+    fn put_beside(&mut self, scope: &FileScope, disk: &dyn Disk, choice: FileConflictChoice) -> Result<(PathBuf, Option<FileConflictResult>), Refusal> {
+        let refused = |code| (code, NOT_PUT_IN_PLACE);
+        let failed = |error: io::Error| refused(io_code(&error));
+        let (wanted, stage) = (self.record.target.clone(), self.record.stage.clone());
+        if !exists(&stage) {
+            return Err(refused(ErrorCode::FilesNotFound));
+        }
+        disk.sync_tree(&stage).map_err(failed)?;
+        for _ in 0..MAXIMUM_PLACEMENTS {
+            let (landing, conflict) = place(scope, UPLOADED_FOLDER, &wanted, Some(choice)).map_err(refused)?.into_parts();
+            let Some(landing) = landing else { return Ok((wanted, conflict)) };
+            files_api::scan_tree(scope, &stage, Some(&landing)).map_err(refused)?;
+            check_names(&stage, &landing, EmptyFolders::MayStay)?;
+            let new = look(&stage).map_err(failed)?.ok_or(refused(ErrorCode::FilesNotFound))?;
+            self.record.old = None;
+            self.record.target.clone_from(&landing);
+            self.record.phase = Phase::Swapping { new };
+            self.save().map_err(refused)?;
+            match disk.rename_new(&stage, &landing) {
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                renamed => {
+                    renamed.map_err(failed)?;
+                    self.confirm(new, disk);
+                    return Ok((landing, conflict));
+                }
+            }
+        }
+        Err(refused(ErrorCode::FilesAlreadyExists))
     }
 
     /// 原本沒有東西而途中出現了同名的,是 `FilesAlreadyExists`。
@@ -635,16 +696,29 @@ impl Unfinished {
 #[derive(Debug)]
 pub(crate) struct FolderReplacement {
     replacement: Option<Replacement>,
+    /// app 指定的處理;沒有指定的(較舊的 app)一律取代,最後的位置也只在換上時檢查。
+    choice: Option<FileConflictChoice>,
+}
+
+/// 開始之後的結果。
+pub(crate) enum Begun {
+    /// 等 app 放內容;現在就有同名的時,換上時會怎麼處理。
+    Waiting(Box<FolderReplacement>, Option<FileConflictResult>),
+    /// 已經有同名的,略過;是那個項目的路徑。
+    Skipped(PathBuf),
 }
 
 /// 沒有開始或沒有換上的原因。
 pub(crate) type Refusal = (ErrorCode, &'static str);
 
 const NOT_REPLACED: &str = "the folder was not replaced";
+const NOT_PUT_IN_PLACE: &str = "the uploaded folder was not put in place";
+/// 主機的系統不收這個名稱。
+pub(crate) const UNUSABLE_NAME: Refusal = (ErrorCode::InvalidMessage, files_api::UNUSABLE_NAME);
 const NOT_ALLOWED: Refusal = (ErrorCode::DirectoryNotAllowed, "this folder is not allowed");
 
 impl FolderReplacement {
-    pub fn begin(scope: &FileScope, folder: &str, name: &str) -> Result<Self, Refusal> {
+    pub fn begin(scope: &FileScope, folder: &str, name: &str, choice: Option<FileConflictChoice>) -> Result<Begun, Refusal> {
         let folder = scope.resolve_existing(folder).map_err(|error| match error {
             ScopeError::InvalidPath => (ErrorCode::InvalidMessage, "folder must be an absolute path"),
             ScopeError::NotFound => (ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"),
@@ -654,23 +728,55 @@ impl FolderReplacement {
         if !folder.is_dir() {
             return Err((ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"));
         }
-        may_hold(&folder, name)?;
+        match choice {
+            None => may_hold(&folder, name)?,
+            Some(FileConflictChoice::Unrecognized) => return Err((ErrorCode::InvalidMessage, "unknown on_conflict")),
+            Some(_) if !is_plain_name(name) => return Err(NOT_A_NAME),
+            Some(_) => may_be_a_folder(&folder)?,
+        }
+        if !is_usable_name(name, cfg!(windows)) {
+            return Err(UNUSABLE_NAME);
+        }
         let target = folder.join(name);
         may_be_a_folder(&target)?;
         scope.check_resolved(&target).map_err(|_| NOT_ALLOWED)?;
-        let refused = |code| (code, NOT_REPLACED);
-        let (landing, _) = place(scope, UPLOADED_FOLDER, &target, Some(FileConflictChoice::Replace))
-            .map_err(refused)?
-            .into_parts();
-        let target = landing.unwrap_or(target);
-        may_hold(&folder, &target.file_name().unwrap_or_default().to_string_lossy())?;
-        may_be_a_folder(&target)?;
-        let replacement = Replacement::begin(scope, &target, None).map_err(refused)?;
+        let refused = |code| match code {
+            ErrorCode::InvalidMessage => UNUSABLE_NAME,
+            code => (code, NOT_REPLACED),
+        };
+        let choosing = choice.unwrap_or(FileConflictChoice::Replace);
+        let (landing, conflict) = place(scope, UPLOADED_FOLDER, &target, Some(choosing)).map_err(refused)?.into_parts();
+        let Some(landing) = landing else { return Ok(Begun::Skipped(target)) };
+        let replacement = if choosing == FileConflictChoice::Replace {
+            if choice.is_none() {
+                may_hold(&folder, &landing.file_name().unwrap_or_default().to_string_lossy())?;
+            }
+            may_be_a_folder(&landing)?;
+            Replacement::begin(scope, &landing, None)
+        } else {
+            Replacement::note(scope, &target, None, None)
+        };
+        let replacement = replacement.map_err(refused)?;
         let created = fs::create_dir(replacement.stage());
         let pending = FolderReplacement {
             replacement: Some(replacement),
+            choice,
         };
-        created.map(|()| pending).map_err(|error| refused(io_code(&error)))
+        created
+            .map(|()| Begun::Waiting(Box::new(pending), conflict))
+            .map_err(|error| refused(io_code(&error)))
+    }
+
+    /// 暫存資料夾裡的 `path` 最後的位置;不在裡面,或 app 沒有指定同名的怎麼處理時沒有。
+    pub fn landing(&self, path: &Path) -> Option<PathBuf> {
+        self.choice?;
+        let inside = path.strip_prefix(self.stage()).ok()?;
+        Some(self.target().components().chain(inside.components()).collect())
+    }
+
+    /// 同名的怎麼處理由 app 指定:不只是取代,每次上傳資料夾都用。
+    pub fn is_staging(&self) -> bool {
+        self.choice.is_some()
     }
 
     /// 放內容的暫存資料夾。
@@ -682,12 +788,26 @@ impl FolderReplacement {
         self.replacement.as_ref().expect("換上之前都在").target()
     }
 
-    /// 回報換上之後的路徑,與有沒有取代到東西。
-    pub fn finish(mut self, scope: &FileScope) -> Result<(PathBuf, bool), Refusal> {
+    /// 回報換上之後的路徑,與遇到同名的時怎麼處理了;`instead` 是改用的處理。
+    pub fn finish(self, scope: &FileScope, instead: Option<FileConflictChoice>) -> Result<(PathBuf, Option<FileConflictResult>), Refusal> {
+        self.finish_on(scope, instead, &RealDisk)
+    }
+
+    fn finish_on(mut self, scope: &FileScope, instead: Option<FileConflictChoice>, disk: &dyn Disk) -> Result<(PathBuf, Option<FileConflictResult>), Refusal> {
         let mut replacement = self.replacement.take().expect("換上之前都在");
-        let replaced = check_uploaded(scope, &replacement).and_then(|()| replacement.put_in_place(scope, &RealDisk).map_err(|code| (code, NOT_REPLACED)));
-        replacement.tidy(&RealDisk);
-        Ok((replacement.record.target, replaced?))
+        let choice = self.choice.map(|choice| instead.unwrap_or(choice));
+        let landed = match choice {
+            Some(FileConflictChoice::Unrecognized) => Err((ErrorCode::InvalidMessage, "unknown on_conflict")),
+            Some(choice @ (FileConflictChoice::KeepBoth | FileConflictChoice::Skip)) => replacement.put_beside(scope, disk, choice),
+            None | Some(FileConflictChoice::Replace) => {
+                let empty = if choice.is_some() { EmptyFolders::MayStay } else { EmptyFolders::Checked };
+                check_uploaded(scope, &replacement, empty)
+                    .and_then(|()| replacement.put_in_place(scope, disk).map_err(|code| (code, NOT_REPLACED)))
+                    .map(|replaced| (replacement.target().to_owned(), replaced.then_some(FileConflictResult::Replaced)))
+            }
+        };
+        replacement.tidy(disk);
+        landed
     }
 }
 
@@ -705,6 +825,8 @@ const UPLOADED_FOLDER: Incoming<'static> = Incoming {
     source_stays: false,
 };
 
+const NOT_A_NAME: Refusal = (ErrorCode::InvalidMessage, "name must be a plain name without path separators or ..");
+
 fn may_be_a_folder(path: &Path) -> Result<(), Refusal> {
     if is_denied_folder(&path.to_string_lossy(), cfg!(windows)) {
         return Err(NOT_ALLOWED);
@@ -712,15 +834,28 @@ fn may_be_a_folder(path: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// 可以把一個檔案上傳到暫存資料夾裡,而它最後的位置是 `folder` 裡的 `name`。
+pub(crate) fn may_land(scope: &FileScope, folder: &Path, name: &str) -> Result<(), Refusal> {
+    may_hold(folder, name)?;
+    scope.check_resolved(&folder.join(name)).map_err(|_| NOT_ALLOWED)
+}
+
 fn may_hold(folder: &Path, name: &str) -> Result<(), Refusal> {
     may_be_a_folder(folder)?;
     check_file_name(&folder.to_string_lossy(), name, cfg!(windows)).map_err(|problem| match problem {
-        NameProblem::Invalid => (ErrorCode::InvalidMessage, "name must be a plain name without path separators or .."),
+        NameProblem::Invalid => NOT_A_NAME,
         NameProblem::Sensitive => NOT_ALLOWED,
     })
 }
 
-fn check_uploaded(scope: &FileScope, replacement: &Replacement) -> Result<(), Refusal> {
+/// 不能放檔案的資料夾(例如 `.git/hooks`)是空的時候。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmptyFolders {
+    Checked,
+    MayStay,
+}
+
+fn check_uploaded(scope: &FileScope, replacement: &Replacement, empty: EmptyFolders) -> Result<(), Refusal> {
     let (stage, target) = (replacement.stage(), replacement.target());
     let refused = |code| (code, NOT_REPLACED);
     if !exists(stage) {
@@ -728,21 +863,71 @@ fn check_uploaded(scope: &FileScope, replacement: &Replacement) -> Result<(), Re
     }
     place(scope, UPLOADED_FOLDER, target, Some(FileConflictChoice::Replace)).map_err(refused)?;
     files_api::scan_tree(scope, stage, Some(target)).map_err(refused)?;
-    check_names(stage, target)
+    check_names(stage, target, empty)
 }
 
 /// 上傳時檢查的是暫存資料夾底下的位置,換上之後的位置也要是能上傳的。
-fn check_names(uploaded: &Path, landing: &Path) -> Result<(), Refusal> {
+fn check_names(uploaded: &Path, landing: &Path, empty: EmptyFolders) -> Result<(), Refusal> {
     let unreadable = |error: io::Error| (io_code(&error), NOT_REPLACED);
     for child in fs::read_dir(uploaded).map_err(unreadable)? {
         let child = child.map_err(unreadable)?;
         let lands = landing.join(child.file_name());
         if child.file_type().map_err(unreadable)?.is_dir() {
-            may_be_a_folder(&lands)?;
-            check_names(&child.path(), &lands)?;
+            if empty == EmptyFolders::Checked {
+                may_be_a_folder(&lands)?;
+            }
+            check_names(&child.path(), &lands, empty)?;
         } else {
             may_hold(landing, &child.file_name().to_string_lossy())?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 選好的名稱在放上去的前一刻被別人用掉。
+    struct Taken(std::cell::Cell<bool>);
+    impl Disk for Taken {
+        fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if !self.0.replace(true) {
+                fs::write(to, "theirs")?;
+            }
+            RealDisk.rename_new(from, to)
+        }
+    }
+
+    #[test]
+    fn a_folder_never_lands_on_a_name_taken_at_the_last_moment() {
+        for (choice, landed, result) in [
+            (FileConflictChoice::KeepBoth, "docs (1)", FileConflictResult::KeptBoth),
+            (FileConflictChoice::Skip, "docs", FileConflictResult::Skipped),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let home = host_files::resolve(directory.path()).unwrap();
+            let (state, folder) = (home.join("state"), home.join("work"));
+            fs::create_dir(&state).unwrap();
+            fs::create_dir(&folder).unwrap();
+            let scope = FileScope::new(vec![folder.clone()], &state);
+            let Ok(Begun::Waiting(pending, None)) = FolderReplacement::begin(&scope, &folder.to_string_lossy(), "docs", Some(choice)) else {
+                panic!("沒有開始");
+            };
+            fs::write(pending.stage().join("new.txt"), "new").unwrap();
+
+            let finished = pending.finish_on(&scope, None, &Taken(std::cell::Cell::new(false)));
+
+            assert_eq!(finished, Ok((folder.join(landed), Some(result))));
+            assert_eq!(fs::read_to_string(folder.join("docs")).unwrap(), "theirs");
+            let mut left: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            left.sort();
+            let expected: &[&str] = if choice == FileConflictChoice::Skip {
+                &["docs"]
+            } else {
+                &["docs", "docs (1)"]
+            };
+            assert_eq!(left, expected);
+        }
+    }
 }

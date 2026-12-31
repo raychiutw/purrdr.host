@@ -147,6 +147,14 @@ async fn folders_are_made_and_things_are_renamed_without_replacing_anything(way:
     );
     assert_eq!(within(connection.rename_file("relative", "x", None)).await, Err(Error::InvalidFolder));
 
+    let too_long = "x".repeat(300);
+    assert_eq!(within(connection.create_folder(&home, &too_long)).await, Err(Error::InvalidName));
+    assert_eq!(within(connection.create_text(&disk.path(&too_long), "x")).await, Err(Error::InvalidName));
+    for same_name in [None, Some(SameName::KeepBoth)] {
+        let renamed = within(connection.rename_file(&disk.path("taken.txt"), &too_long, same_name)).await;
+        assert_eq!(renamed, Err(Error::InvalidName), "{same_name:?}");
+    }
+
     let watcher = host.connect_read_only(way).await;
     assert_eq!(within(watcher.create_folder(&home, "x")).await, Err(Error::ReadOnly));
     assert_eq!(within(watcher.rename_file(&disk.path("taken.txt"), "x", None)).await, Err(Error::ReadOnly));

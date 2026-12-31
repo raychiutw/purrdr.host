@@ -72,6 +72,11 @@ async fn a_worktree_that_was_not_created_says_why(way: Way) {
             Error::WorktreeRefused,
             Some("致命錯誤:[31m 已經存在"),
         ),
+        (
+            json!({"id": "", "error": {"code": "worktree_create_failed", "message": "program not found"}}),
+            Error::GitNotInstalled,
+            None,
+        ),
         (refusal("something_new"), Error::HerdrRefused, None),
     ] {
         host.herdr.reply_once("worktree.create", reply);

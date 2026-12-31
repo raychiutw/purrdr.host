@@ -332,6 +332,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "file_management",
             "file_conflicts",
             "large_folder_upload",
+            "folder_upload_staging",
             "question_answers",
             "agent_controls",
             "herdr_setup",

@@ -152,6 +152,16 @@ async fn a_file_of_exactly_one_mebibyte_reads_but_one_byte_more_is_too_large() {
     assert_eq!(ok["type"], "files.text.read.result");
     assert_eq!(too_large["type"], "error");
     assert_eq!(too_large["code"], "files_too_large");
+    assert_eq!(too_large["file_size"], 1024 * 1024 + 1);
+    let text = "a".repeat(1024 * 1024 + 2);
+    for (path, body, version, size) in [(&exact, text.as_str(), None, text.len()), (&over, "x", Some("v"), 1024 * 1024 + 1)] {
+        let refused = write(&mut client, path, body, version).await;
+        assert_eq!(
+            (&refused["code"], &refused["file_size"]),
+            (&json!("files_too_large"), &json!(size)),
+            "{refused}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -63,7 +63,7 @@ async fn a_file_that_cannot_be_edited_says_why(way: Way) {
 
     for (path, reason) in [
         (disk.path("photo.png"), Error::NotText),
-        (disk.path("large.txt"), Error::TextTooLarge),
+        (disk.path("large.txt"), Error::TextTooLarge { size: Some(TEXT_LIMIT + 1) }),
         (disk.path("folder"), Error::NotAFile),
         (disk.path("gone.txt"), Error::FileNotFound),
         (disk.path(".ssh/id_ed25519"), Error::FileNotFound),

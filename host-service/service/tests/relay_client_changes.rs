@@ -99,7 +99,31 @@ async fn a_diff_has_the_line_numbers_of_both_sides_and_says_what_it_leaves_out(w
     let readme = std::fs::File::create(garden.path().join("README.md")).unwrap();
     readme.set_len(MAXIMUM_FILE_SIZE + 1).unwrap();
     let large = within(connection.diff(&chat, "README.md")).await.unwrap().unwrap();
-    assert_eq!(large.content, DiffContent::TooLarge);
+    let size = Some(MAXIMUM_FILE_SIZE + 1);
+    assert_eq!(large.content, DiffContent::TooLarge { lines: None, size });
+}
+
+async fn a_diff_left_out_because_of_the_others_says_how_many_lines_changed(way: Way) {
+    let garden = garden_repository();
+    let long = format!("{}\n", "x".repeat(1023)).repeat(17 << 10);
+    for name in ["A.txt", "README.md"] {
+        write(garden.path(), name, long.as_bytes());
+    }
+    let host = host_working_in(garden.path()).await;
+    let connection = host.connect_read_only(way).await;
+    let chat = first_chat(&connection).await;
+
+    let diffs = within(connection.diffs(&chat)).await.unwrap();
+
+    assert!(diffs.truncated);
+    let DiffContent::TooLarge {
+        lines: Some(lines),
+        size: None,
+    } = content(&diffs, "README.md")
+    else {
+        panic!("{:?}", content(&diffs, "README.md"))
+    };
+    assert_eq!((lines.added, lines.removed), (17 << 10, 3));
 }
 
 async fn a_diff_larger_than_one_frame_is_still_read(way: Way) {
@@ -130,5 +154,6 @@ crate::each_way! {
     the_changed_files_are_listed_with_what_happened_to_each
     a_diff_has_the_line_numbers_of_both_sides_and_says_what_it_leaves_out
     a_diff_larger_than_one_frame_is_still_read
+    a_diff_left_out_because_of_the_others_says_how_many_lines_changed
     a_folder_that_is_not_in_a_git_project_has_its_own_reason
 }

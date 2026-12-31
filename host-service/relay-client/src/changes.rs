@@ -89,11 +89,24 @@ pub enum DiffContent {
     Hunks(Vec<DiffHunk>),
     /// 不是文字。
     Binary,
-    TooLarge,
+    TooLarge {
+        /// 差了幾行;空的是主機算不出來(檔案本身太大),或主機較舊而沒有說。
+        lines: Option<ChangedLines>,
+        /// 檔案本身太大時實際幾 bytes。
+        size: Option<u64>,
+    },
     /// 主機不給裝置看這個檔案,例如放密碼的。
     Withheld,
     /// 主機給了這個版本看不懂的內容。
     Unreadable,
+}
+
+/// 差異增加與刪除了幾行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ChangedLines {
+    pub added: u64,
+    pub removed: u64,
 }
 
 /// 改過的一段,前後各帶幾行沒改的。
@@ -155,11 +168,17 @@ fn hunks(diff: &str) -> Option<Vec<DiffHunk>> {
 
 impl FileDiff {
     fn of(file: GitFileDiff) -> Self {
+        let count = |number: Option<i64>| number.and_then(|number| u64::try_from(number).ok());
         let content = match (file.diff, file.omitted) {
             _ if file.renamed_from.is_some() => DiffContent::Hunks(Vec::new()),
             (Some(diff), _) => hunks(&diff).map_or(DiffContent::Unreadable, DiffContent::Hunks),
             (None, Some(GitDiffOmitted::Binary)) => DiffContent::Binary,
-            (None, Some(GitDiffOmitted::TooLarge)) => DiffContent::TooLarge,
+            (None, Some(GitDiffOmitted::TooLarge)) => DiffContent::TooLarge {
+                lines: count(file.added_lines)
+                    .zip(count(file.removed_lines))
+                    .map(|(added, removed)| ChangedLines { added, removed }),
+                size: count(file.size),
+            },
             (None, Some(GitDiffOmitted::Excluded)) => DiffContent::Withheld,
             (None, Some(GitDiffOmitted::Unrecognized) | None) => DiffContent::Unreadable,
         };
@@ -225,7 +244,7 @@ pub(crate) async fn diffs(host: &Host, chat: &Chat) -> Result<Diffs, Error> {
     let files = once_per_rename(files, |file| (&file.path, &file.change));
     Ok(Diffs {
         is_incomplete: result.incomplete == Some(true),
-        truncated: result.truncated && files.iter().any(|file| file.content == DiffContent::TooLarge),
+        truncated: result.truncated && files.iter().any(|file| matches!(file.content, DiffContent::TooLarge { .. })),
         files,
     })
 }

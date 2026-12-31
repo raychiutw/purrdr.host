@@ -1,7 +1,7 @@
 //! `files.list`(raychiutw/purrdr.host#298、ADR-0031):分頁列出允許根目錄內一個資料夾的項目。
 //!
 //! 路徑先過 `FileScope`(範圍外、symlink 逃逸被拒;排除與不存在對外同碼),子項目以 `FileScope::visible_child` 過濾
-//! (連結本身與解析後的目標都要在範圍內、不在排除清單)。結果不分大小寫排序(同名以原樣比大小寫),cursor 是上一頁最後一個名稱
+//! (連結本身與解析後的目標都要在範圍內、不在排除清單);還沒換上的暫存內容不列。結果不分大小寫排序(同名以原樣比大小寫),cursor 是上一頁最後一個名稱
 //! (十六進位編碼的不透明字串)。分頁以「串流讀取、只留下一頁份量的最小項目」完成:記憶體與逐項 stat 的工作量都只和頁大小有關,
 //! 超大資料夾不會卡住或被截斷。
 
@@ -9,6 +9,7 @@ use std::collections::BinaryHeap;
 use std::fs::Metadata;
 use std::path::Path;
 
+use crate::file_replacement;
 use crate::file_scope::FileScope;
 use crate::files_api::LIST_PAGE_SIZE;
 use crate::files_api::{error, scope_code};
@@ -85,9 +86,13 @@ fn list_page(scope: &FileScope, request: &FilesList) -> Result<(Vec<DirectoryEnt
 
     // 多留一筆:有第 page_size + 1 筆就代表還有下一頁。
     let wanted = page_size + 1;
+    let staged = file_replacement::staged_in(scope.state_directory(), &scoped.resolved);
     let mut heap: BinaryHeap<Candidate> = BinaryHeap::with_capacity(wanted + 1);
     for item in reader.flatten() {
         let Some(name) = item.file_name().into_string().ok() else { continue };
+        if staged.contains(&name) {
+            continue;
+        }
         let key = sort_key(&name);
         if after.as_ref().is_some_and(|after| key <= *after) {
             continue;

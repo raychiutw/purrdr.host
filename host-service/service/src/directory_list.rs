@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::file_replacement;
 use crate::host_files;
 
 /// 一次最多回傳的子資料夾數;多的以 `truncated` 告知。
@@ -66,6 +67,7 @@ fn list_with_scan_limit(path: &str, state_directory: &Path, include_files: bool,
     }
     let mut entries = std::fs::read_dir(&resolved).map_err(|_| ListError::Unreadable)?;
 
+    let staged = file_replacement::staged_in(&state, &resolved);
     let scanned: Vec<_> = entries.by_ref().take(scan_limit).collect();
     // 還有沒讀的項目:結果不完整。
     let scan_truncated = entries.next().is_some();
@@ -74,6 +76,9 @@ fn list_with_scan_limit(path: &str, state_directory: &Path, include_files: bool,
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
+            if staged.contains(&name) {
+                return None;
+            }
             let child: PathBuf = resolved.join(&name);
             // symlink 以解析後的目標判斷(目標不存在就略過),目標與連結本身都要通過排除清單。
             let is_symlink = entry.file_type().ok()?.is_symlink();

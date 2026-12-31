@@ -9,24 +9,29 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::audit_log::AuditLog;
-use crate::file_replacement::RealDisk;
+use crate::file_replacement::{self, RealDisk};
 use crate::file_scope::FileScope;
 use crate::files_api::{self, TreeCounts, code_name, error, io_code, scope_code};
 use crate::files_transfer::{self, Mode};
+use crate::folder_upload_policy::{is_impossible_name, is_usable_name};
 use crate::protocol::{
     ClientMessage, ErrorCode, FileConflictChoice, FileConflictResult, FilesDelete, FilesDeleteResult, FilesItemResult, FilesMkdir, FilesMkdirResult,
     FilesRename, FilesRenameResult, ServerMessage,
 };
 
-/// 處理 `files.delete`／`files.rename`／`files.mkdir`;其他訊息不會來這裡。
+/// 處理 `files.delete`／`files.rename`;其他訊息不會來這裡。
 pub fn handle(message: ClientMessage, scope: &FileScope, audit: &AuditLog, device_id: &str) -> ServerMessage {
     let context = Context { scope, audit, device_id };
     match message {
         ClientMessage::FilesDelete(request) => context.delete(request),
         ClientMessage::FilesRename(request) => context.rename(request),
-        ClientMessage::FilesMkdir(request) => context.mkdir(request),
-        _ => unreachable!("files_mutate 只收 delete、rename、mkdir"),
+        _ => unreachable!("這裡只收 delete、rename"),
     }
+}
+
+/// 處理 `files.mkdir`。`landing`:要新增的資料夾在上傳的暫存位置裡時,它最後的位置;那裡也要能放。
+pub fn make_folder(request: FilesMkdir, scope: &FileScope, audit: &AuditLog, device_id: &str, landing: Option<&Path>) -> ServerMessage {
+    Context { scope, audit, device_id }.mkdir(request, landing)
 }
 
 struct Context<'a> {
@@ -62,6 +67,7 @@ impl Context<'_> {
                         path,
                         ok: true,
                         error_code: None,
+                        error_reason: None,
                         destination_path: None,
                         files: dry_run.then_some(counts.files),
                         directories: dry_run.then_some(counts.directories),
@@ -71,6 +77,7 @@ impl Context<'_> {
                         path,
                         ok: false,
                         error_code: Some(code),
+                        error_reason: None,
                         destination_path: None,
                         files: None,
                         directories: None,
@@ -130,7 +137,7 @@ impl Context<'_> {
                 path: request.path,
                 conflict,
             }),
-            Err(code) => error(Some(request.request_id), code, "files.rename failed"),
+            Err(code) => files_api::error_about(request.request_id, code, "files.rename failed", &request.path),
         }
     }
 
@@ -141,13 +148,23 @@ impl Context<'_> {
         new_name: &str,
         on_conflict: Option<FileConflictChoice>,
     ) -> Result<(Option<String>, Option<FileConflictResult>), ErrorCode> {
-        let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
+        let missing = |code| files_api::blame_name(code, requested);
+        let entry = self.scope.resolve_entry(requested).map_err(|error| missing(scope_code(error)))?;
         if self.scope.is_root(&entry) {
             return Err(ErrorCode::FilesOutOfScope);
         }
-        let metadata = fs::symlink_metadata(&entry).map_err(|error| io_code(&error))?;
+        let metadata = fs::symlink_metadata(&entry).map_err(|error| missing(io_code(&error)))?;
+        if is_impossible_name(new_name, cfg!(windows)) {
+            return Err(ErrorCode::InvalidMessage);
+        }
+        if metadata.is_dir() && file_replacement::holds_stage(self.scope.state_directory(), &entry) {
+            return Err(ErrorCode::FilesInUse);
+        }
         let destination = entry.parent().ok_or(ErrorCode::FilesOutOfScope)?.join(new_name);
         self.scope.check_resolved(&destination).map_err(scope_code)?;
+        if !is_usable_name(new_name, cfg!(windows)) {
+            return Err(ErrorCode::InvalidMessage);
+        }
         if on_conflict.is_some() {
             let mut landing = None;
             let conflict = files_transfer::put(self.scope, Mode::Move, &entry, &metadata, &destination, on_conflict, &RealDisk, &mut landing)?;
@@ -162,20 +179,27 @@ impl Context<'_> {
         Ok((Some(destination.to_string_lossy().into_owned()), None))
     }
 
-    fn mkdir(&self, request: FilesMkdir) -> ServerMessage {
-        let outcome = self.mkdir_one(&request.path);
+    fn mkdir(&self, request: FilesMkdir, landing: Option<&Path>) -> ServerMessage {
+        let outcome = self.mkdir_one(&request.path, landing);
         self.record("mkdir", &request.path, &outcome);
         match outcome {
             Ok(()) => ServerMessage::FilesMkdirResult(FilesMkdirResult {
                 request_id: request.request_id,
                 path: request.path,
             }),
-            Err(code) => error(Some(request.request_id), code, "files.mkdir failed"),
+            Err(code) => files_api::error_about(request.request_id, code, "files.mkdir failed", &request.path),
         }
     }
 
-    fn mkdir_one(&self, requested: &str) -> Result<(), ErrorCode> {
+    fn mkdir_one(&self, requested: &str, landing: Option<&Path>) -> Result<(), ErrorCode> {
+        if files_api::has_impossible_name(requested) {
+            return Err(ErrorCode::InvalidMessage);
+        }
+        if let Some(landing) = landing {
+            self.scope.check_resolved(landing).map_err(scope_code)?;
+        }
         let entry = self.scope.resolve_entry(requested).map_err(scope_code)?;
+        files_api::check_new_name(requested)?;
         let parent = entry.parent().ok_or(ErrorCode::FilesOutOfScope)?;
         if !parent.is_dir() {
             return Err(ErrorCode::FilesNotDirectory);
@@ -195,6 +219,6 @@ fn ensure_absent(path: &Path) -> Result<(), ErrorCode> {
 }
 
 /// 單一名稱:不空、不是 `.`／`..`、不含任一平台的路徑分隔符號與控制字元。
-fn is_plain_name(name: &str) -> bool {
+pub(crate) fn is_plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']) && !name.chars().any(char::is_control)
 }

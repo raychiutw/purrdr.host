@@ -186,7 +186,60 @@ async fn files_over_the_size_limit_are_not_diffed() {
         .request(json!({"type": "git.diff", "request_id": "r2", "cwd": path_text(repository.path()), "path": "src/huge.log"}))
         .await;
 
-    assert_eq!(reply["files"], json!([{"path": "src/huge.log", "change": "untracked", "omitted": "too_large"}]));
+    assert_eq!(
+        reply["files"],
+        json!([{"path": "src/huge.log", "change": "untracked", "omitted": "too_large", "lines_unknown": true, "size": 26 * 1024 * 1024}])
+    );
+}
+
+fn commit_readme(repository: &Path, contents: Vec<u8>) {
+    let repo = gix::open(repository).unwrap();
+    let blob = repo.write_blob(contents).unwrap().detach();
+    let mut tree: gix::objs::Tree = repo.head_tree().unwrap().decode().unwrap().to_owned();
+    tree.entries.iter_mut().find(|entry| entry.filename == "README.md").unwrap().oid = blob;
+    let tree = repo.write_object(tree).unwrap().detach();
+    let signature = gix::actor::SignatureRef {
+        name: BStr::new("demo"),
+        email: BStr::new("demo@example.com"),
+        time: "1763600001 +0000",
+    };
+    let parent = repo.head_id().unwrap().detach();
+    repo.commit_as(signature, signature, "HEAD", "large", tree, [parent]).unwrap();
+}
+
+#[tokio::test]
+async fn a_diff_that_does_not_fit_says_how_many_lines_changed() {
+    let repository = garden_repository();
+    let lines = |letter: &str, count: usize| format!("{}\n", letter.repeat(1023)).repeat(count);
+    commit_readme(repository.path(), lines("a", 17_000).into_bytes());
+    std::fs::write(repository.path().join("README.md"), lines("b", 18_000)).unwrap();
+    let (_herdr, _service, mut client) = connected(repository.path()).await;
+
+    let reply = client
+        .request(json!({"type": "git.diff", "request_id": "r2", "cwd": path_text(repository.path()), "path": "README.md"}))
+        .await;
+
+    assert_eq!(reply["truncated"], true);
+    assert_eq!(
+        reply["files"],
+        json!([{"path": "README.md", "change": "modified", "omitted": "too_large", "added_lines": 18_000, "removed_lines": 17_000}])
+    );
+}
+
+#[tokio::test]
+async fn a_committed_file_that_was_too_large_says_how_large() {
+    let repository = garden_repository();
+    commit_readme(repository.path(), vec![b'x'; 26 * 1024 * 1024]);
+    let (_herdr, _service, mut client) = connected(repository.path()).await;
+
+    let reply = client
+        .request(json!({"type": "git.diff", "request_id": "r2", "cwd": path_text(repository.path()), "path": "README.md"}))
+        .await;
+
+    assert_eq!(
+        reply["files"],
+        json!([{"path": "README.md", "change": "modified", "omitted": "too_large", "lines_unknown": true, "size": 26 * 1024 * 1024}])
+    );
 }
 
 #[tokio::test]

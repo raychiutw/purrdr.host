@@ -18,10 +18,12 @@ use crate::protocol::{ErrorCode, FilesDownload, FilesDownloadResult};
 pub struct DownloadFailure {
     pub code: ErrorCode,
     pub message: &'static str,
+    /// 太大的檔案實際幾 bytes。
+    pub size: Option<u64>,
 }
 
 fn failure(code: ErrorCode, message: &'static str) -> DownloadFailure {
-    DownloadFailure { code, message }
+    DownloadFailure { code, message, size: None }
 }
 
 /// 範圍檢查失敗對應的錯誤碼與訊息(`files.*` 共用的對照在 `files_api`)。
@@ -63,7 +65,10 @@ pub fn read_chunk(scope: &FileScope, request: &FilesDownload) -> Result<FilesDow
     }
     let size = before.len();
     if size > FILE_MAXIMUM_BYTES {
-        return Err(failure(ErrorCode::FilesTooLarge, "file is larger than the host limit"));
+        return Err(DownloadFailure {
+            size: Some(size),
+            ..failure(ErrorCode::FilesTooLarge, "file is larger than the host limit")
+        });
     }
     let version = version_of(&before);
     if request.version.as_deref().is_some_and(|expected| expected != version) {

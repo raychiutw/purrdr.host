@@ -51,7 +51,7 @@ impl FilesLocation {
         crate::file_scope::FileScope::load(&self.state_directory, self.home.as_deref())
     }
 }
-use crate::file_replacement::FolderReplacement;
+use crate::file_replacement::{self, Begun, FolderReplacement};
 use crate::files_transfer::{self, Transfer};
 use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
@@ -72,9 +72,9 @@ use crate::plan_usage::{self, PlanUsage, ServedUsage, UsageFailure};
 use crate::protocol::{
     AdeStatusResult, Agent, AgentActionOutcome, AgentBackgroundResult, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome,
     AgentStopResult, AgentStopTarget, AgentSwitchControl, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult,
-    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult,
-    FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
-    FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
+    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, ErrorReason, EventsEnded, EventsSubscribe, EventsSubscribeResult,
+    EventsUnsubscribeResult, FileConflictResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult,
+    FileUploadStart, FileUploadStartResult, FolderReplaceFinish, FolderReplaceFinishResult, FolderReplaceStart, FolderReplaceStartResult, FolderUploadChunk,
     FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
     HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, HerdrUpdateResult, HerdrUpdateStatusResult, PROTOCOL_VERSION, PairedDevice,
     PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
@@ -153,6 +153,8 @@ const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 const FEATURE_FILE_CONFLICTS: &str = "file_conflicts";
 /// folder.upload.start 一個檔案最多 200 MiB,不是 `x-maximum-file-size`。
 const FEATURE_LARGE_FOLDER_UPLOAD: &str = "large_folder_upload";
+/// folder.replace.* 的 on_conflict。
+const FEATURE_FOLDER_UPLOAD_STAGING: &str = "folder_upload_staging";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 /// herdr.setup／herdr.setup.status(#432)。
@@ -1366,7 +1368,7 @@ impl SharedHandlers {
                 blocking(move || crate::files_list::list(&scope.load(), request)).await
             }
             ClientMessage::FilesDownload(request) => self.files_download(request, device).await,
-            message @ (ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_)) => {
+            message @ (ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_)) => {
                 let scope = FilesLocation::of(&self.files);
                 let (audit, device_id) = (self.audit.clone(), device.device_id.clone());
                 blocking(move || crate::files_mutate::handle(message, &scope.load(), &audit, &device_id)).await
@@ -1556,6 +1558,7 @@ impl SharedHandlers {
             | ClientMessage::FolderUploadChunk(_)
             | ClientMessage::FolderReplaceStart(_)
             | ClientMessage::FolderReplaceFinish(_)
+            | ClientMessage::FilesMkdir(_)
             | ClientMessage::DeviceApprovalsSubscribe(_) => return None,
         };
         Some(reply)
@@ -1619,6 +1622,12 @@ impl ClientConnection {
             ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
             ClientMessage::FolderUploadStart(request) => self.folder_upload_start(request, device).await,
             ClientMessage::FolderUploadChunk(request) => self.folder_upload_chunk(request, device).await,
+            ClientMessage::FilesMkdir(request) => {
+                let scope = FilesLocation::of(&self.files);
+                let (audit, device_id) = (self.audit.clone(), device.device_id.clone());
+                let landing = self.landing(&request.path);
+                blocking(move || crate::files_mutate::make_folder(request, &scope.load(), &audit, &device_id, landing.as_deref())).await
+            }
             ClientMessage::FolderReplaceStart(request) => self.folder_replace_start(request, device).await,
             ClientMessage::FolderReplaceFinish(request) => self.folder_replace_finish(request, device).await,
             _ => return None,
@@ -2632,7 +2641,7 @@ impl SharedHandlers {
             }
             Err(failure) => {
                 self.audit_files(device, "download", path, files_api::code_name(failure.code), None);
-                error(Some(request_id), failure.code, failure.message)
+                ServerMessage::ErrorMessage(files_api::sized_error(request_id, failure.code, failure.message, failure.size))
             }
         }
     }
@@ -2944,11 +2953,16 @@ impl ClientConnection {
         // 目的資料夾一律必須在允許根目錄內(#299),之後用解析後的實際路徑;範圍外回 directory_not_allowed(舊 app 也認得)。
         let home = self.files.home.clone();
         let (state, requested) = (state_directory.clone(), request.folder.clone());
+        let (landing, name) = (self.landing(&request.folder), request.name.clone());
         let scoped = blocking(move || {
             if !host_files::is_plain_absolute(&requested) {
                 return Err((ErrorCode::InvalidMessage, "folder must be an absolute path without . or .. segments"));
             }
-            match crate::file_scope::FileScope::load(&state, home.as_deref()).resolve_existing(&requested) {
+            let scope = crate::file_scope::FileScope::load(&state, home.as_deref());
+            if let Some(landing) = landing {
+                file_replacement::may_land(&scope, &landing, &name)?;
+            }
+            match scope.resolve_existing(&requested) {
                 Ok(scoped) => Ok(Some(scoped.resolved)),
                 Err(crate::file_scope::ScopeError::InvalidPath) => Err((ErrorCode::InvalidMessage, "folder must be an absolute path")),
                 // 不存在或排除清單:交給下面既有的規則回 directory_not_found／directory_not_allowed。
@@ -3067,7 +3081,12 @@ impl ClientConnection {
         }
     }
 
-    /// 上傳的資料夾要取代同名的:先給一個暫存資料夾。
+    /// 上傳的資料夾還在暫存位置時,裡面的 `path` 最後的位置。
+    fn landing(&self, path: &str) -> Option<PathBuf> {
+        self.folder_replacements.values().find_map(|replacement| replacement.landing(Path::new(path)))
+    }
+
+    /// 上傳的資料夾先放在暫存位置:給一個暫存資料夾。
     async fn folder_replace_start(&mut self, request: FolderReplaceStart, device: &Device) -> ServerMessage {
         self.folder_replacements.retain(|stage, _| Path::new(stage).exists());
         if self.folder_replacements.len() >= MAXIMUM_FOLDER_REPLACEMENTS {
@@ -3075,18 +3094,33 @@ impl ClientConnection {
         }
         let files = FilesLocation::of(&self.files);
         let (folder, name) = (request.folder.clone(), request.name.clone());
-        match blocking(move || FolderReplacement::begin(&files.load(), &folder, &name)).await {
-            Ok(replacement) => {
+        let choice = request.on_conflict;
+        match blocking(move || FolderReplacement::begin(&files.load(), &folder, &name, choice)).await {
+            Ok(Begun::Skipped(there)) => {
+                let conflict = Some(FileConflictResult::Skipped);
+                self.audit_folder_replacement(device, there.clone(), None, conflict);
+                ServerMessage::FolderReplaceStartResult(FolderReplaceStartResult {
+                    request_id: request.request_id,
+                    path: there.to_string_lossy().into_owned(),
+                    conflict,
+                })
+            }
+            Ok(Begun::Waiting(replacement, conflict)) => {
                 let path = replacement.stage().to_string_lossy().into_owned();
-                self.folder_replacements.insert(path.clone(), replacement);
+                self.folder_replacements.insert(path.clone(), *replacement);
                 ServerMessage::FolderReplaceStartResult(FolderReplaceStartResult {
                     request_id: request.request_id,
                     path,
+                    conflict: choice.and(conflict),
                 })
             }
-            Err((code, message)) => {
+            Err(refusal) => {
+                let (code, message) = refusal;
                 self.audit_folder_replacement(device, Path::new(&request.folder).join(&request.name), Some(code), None);
-                error(Some(request.request_id), code, message)
+                ServerMessage::ErrorMessage(ErrorMessage {
+                    reason: (refusal == file_replacement::UNUSABLE_NAME).then_some(ErrorReason::NameNotAllowed),
+                    ..error_message(Some(request.request_id), code, message)
+                })
             }
         }
     }
@@ -3094,6 +3128,10 @@ impl ClientConnection {
     async fn folder_replace_finish(&mut self, request: FolderReplaceFinish, device: &Device) -> ServerMessage {
         let stage = Path::new(&request.path);
         if self.pending_folder_uploads.values().any(|upload| upload.folder().starts_with(stage)) {
+            if self.folder_replacements.get(&request.path).is_some_and(FolderReplacement::is_staging) {
+                self.pending_folder_uploads.retain(|_, upload| !upload.folder().starts_with(stage));
+                self.folder_replacements.remove(&request.path);
+            }
             return error(
                 Some(request.request_id),
                 ErrorCode::InvalidMessage,
@@ -3109,9 +3147,9 @@ impl ClientConnection {
         };
         let target = replacement.target().to_owned();
         let files = FilesLocation::of(&self.files);
-        match blocking(move || replacement.finish(&files.load())).await {
-            Ok((path, replaced)) => {
-                let conflict = replaced.then_some(FileConflictResult::Replaced);
+        let instead = request.on_conflict;
+        match blocking(move || replacement.finish(&files.load(), instead)).await {
+            Ok((path, conflict)) => {
                 self.audit_folder_replacement(device, target, None, conflict);
                 ServerMessage::FolderReplaceFinishResult(FolderReplaceFinishResult {
                     request_id: request.request_id,
@@ -3358,6 +3396,7 @@ impl SharedHandlers {
             FEATURE_FILE_MANAGEMENT.to_owned(),
             FEATURE_FILE_CONFLICTS.to_owned(),
             FEATURE_LARGE_FOLDER_UPLOAD.to_owned(),
+            FEATURE_FOLDER_UPLOAD_STAGING.to_owned(),
             // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
             FEATURE_QUESTION_ANSWERS.to_owned(),
             FEATURE_AGENT_CONTROLS.to_owned(),

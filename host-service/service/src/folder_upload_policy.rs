@@ -122,6 +122,16 @@ pub fn check_file_name(folder: &str, name: &str, windows: bool) -> Result<(), Na
     Ok(())
 }
 
+/// 主機的系統收不收這個名稱;各系統都不收的(空的、含 `/`)另外看。
+pub(crate) fn is_usable_name(name: &str, windows: bool) -> bool {
+    !windows || is_windows_file_name(name)
+}
+
+/// 同 [`is_usable_name`] 的相反,但不管結尾的點與空白。
+pub(crate) fn is_impossible_name(name: &str, windows: bool) -> bool {
+    !is_usable_name(name.trim_end_matches(['.', ' ']), windows)
+}
+
 /// Windows 的檔名限制:保留字元、保留裝置名稱(含副檔名)、結尾的點或空白。
 fn is_windows_file_name(name: &str) -> bool {
     if name.contains([':', '<', '>', '|', '?', '*', '"']) || name.ends_with(['.', ' ']) {

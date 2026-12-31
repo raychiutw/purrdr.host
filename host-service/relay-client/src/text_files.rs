@@ -81,8 +81,9 @@ pub(crate) async fn create(host: &Host, path: &str, text: &str) -> Result<TextVe
 }
 
 async fn write(host: &Host, path: &str, text: &str, over: Option<&TextVersion>) -> Result<FilesTextWriteResult, Error> {
-    if text.len() as u64 > TEXT_LIMIT {
-        return Err(Error::TextTooLarge);
+    let size = text.len() as u64;
+    if size > TEXT_LIMIT {
+        return Err(Error::TextTooLarge { size: Some(size) });
     }
     let ask = |request_id| {
         ClientMessage::FilesTextWrite(FilesTextWrite {
@@ -100,5 +101,8 @@ async fn write(host: &Host, path: &str, text: &str, over: Option<&TextVersion>) 
 }
 
 fn about_text(reason: Error) -> Error {
-    if reason == Error::FileTooLarge { Error::TextTooLarge } else { reason }
+    match reason {
+        Error::FileTooLarge { size } => Error::TextTooLarge { size },
+        reason => reason,
+    }
 }

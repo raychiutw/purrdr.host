@@ -174,7 +174,12 @@ async fn a_file_the_host_does_not_give_has_its_own_reason(way: Way) {
 
     for (path, expected) in [
         (missing.as_str(), Error::FileNotFound),
-        (&large, Error::FileTooLarge),
+        (
+            &large,
+            Error::FileTooLarge {
+                size: Some(purrdr_relay_client::FILE_LIMIT + 1),
+            },
+        ),
         (&outside.to_string_lossy(), Error::FileNotAllowed),
         (&secret, Error::FileNotAllowed),
         (&folder.to_string_lossy(), Error::NotAFile),

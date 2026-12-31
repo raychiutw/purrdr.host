@@ -26,9 +26,11 @@ impl Attachment {
 pub(crate) async fn upload(host: &Host, content: &[u8], extension: Option<&str>, mut progress: impl FnMut(u64)) -> Result<Attachment, Error> {
     host.may_write()?;
     host.require(Capability::Attachments)?;
-    let size = i64::try_from(content.len()).map_err(|_| Error::FileTooLarge)?;
+    let size = i64::try_from(content.len()).map_err(|_| Error::FileTooLarge { size: None })?;
     if content.len() as u64 > FILE_LIMIT {
-        return Err(Error::FileTooLarge);
+        return Err(Error::FileTooLarge {
+            size: Some(content.len() as u64),
+        });
     }
     let extension = extension.filter(|extension| (1..=16).contains(&extension.len()) && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()));
     let start = |request_id| {

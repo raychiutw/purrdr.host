@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
+use crate::cli_search;
 use crate::connection::{change_error, error, herdr_error, telling_reach};
 use crate::herdr_client::{HerdrClient, HerdrFailure, Reach};
 use crate::herdr_snapshot::{HerdrSnapshot, HerdrWorkspace};
@@ -17,8 +18,8 @@ use crate::launch_options;
 use crate::legacy_app::parse_version;
 use crate::pane_terminal;
 use crate::protocol::{
-    AgentStart, AgentStartResult, ClaudePermissionMode, ErrorCode, ResumableAgentKind, ServerMessage, TabClose, TabCloseResult, TabCreate, TabCreateResult,
-    TabRename, TabRenameResult, Workspace, WorkspaceClose, WorkspaceCloseResult, WorkspaceCreate, WorkspaceCreateResult, WorkspaceRename,
+    AgentStart, AgentStartResult, ClaudePermissionMode, ErrorCode, ErrorReason, ResumableAgentKind, ServerMessage, TabClose, TabCloseResult, TabCreate,
+    TabCreateResult, TabRename, TabRenameResult, Workspace, WorkspaceClose, WorkspaceCloseResult, WorkspaceCreate, WorkspaceCreateResult, WorkspaceRename,
     WorkspaceRenameResult, WorktreeCreate, WorktreeCreateResult,
 };
 use crate::session_history;
@@ -358,8 +359,30 @@ pub async fn worktree_create(herdr: &HerdrClient, request: WorktreeCreate) -> Se
                 root_pane_id,
             })
         }
-        Err(failure) => change_error(request.request_id, "worktree.create", failure),
+        Err(failure) => {
+            let refusal = match &failure {
+                HerdrFailure::Herdr { code, message } if code == "worktree_create_failed" => message.clone(),
+                _ => String::new(),
+            };
+            let is_git_missing = blocking(move || is_git_missing(&refusal, || cli_search::locate("git").is_some())).await;
+            let mut reply = change_error(request.request_id, "worktree.create", failure);
+            if let ServerMessage::ErrorMessage(error) = &mut reply {
+                error.reason = is_git_missing.then_some(ErrorReason::GitNotInstalled);
+            }
+            reply
+        }
     }
+}
+
+/// herdr 執行 git 失敗時說的是不是找不到 git。資料夾不見了也是 os error 2,所以要主機上真的沒有才算;
+/// macOS 沒有安裝命令列工具時 `/usr/bin/git` 還在,執行後才說沒有。
+fn is_git_missing(refusal: &str, has_git: impl FnOnce() -> bool) -> bool {
+    let refusal = refusal.trim();
+    refusal == "program not found"
+        || ["xcode-select: ", "xcrun: error: invalid active developer path"]
+            .iter()
+            .any(|said| refusal.starts_with(said))
+        || (refusal.ends_with("(os error 2)") && !has_git())
 }
 
 /// 啟動 Agent 時要讀的主機資料:對話紀錄與設定的位置、Antigravity 的模型清單。
@@ -595,4 +618,26 @@ fn invalid(request_id: String, message: &str) -> ServerMessage {
 fn created_workspace(result: &Value) -> (String, String) {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     (text(&result["workspace"]["workspace_id"]), text(&result["root_pane"]["pane_id"]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_git_is_told_apart() {
+        let not_found = "No such file or directory (os error 2)";
+        assert!(is_git_missing(not_found, || false));
+        assert!(!is_git_missing(not_found, || true));
+        for said in [
+            "program not found",
+            "xcode-select: note: No developer tools were found, requesting install.\n",
+            "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)",
+        ] {
+            assert!(is_git_missing(said, || true), "{said}");
+        }
+        for said in ["fatal: not a git repository", "fatal: a branch named 'x' already exists", ""] {
+            assert!(!is_git_missing(said, || false), "{said}");
+        }
+    }
 }

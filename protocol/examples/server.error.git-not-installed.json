@@ -1,0 +1,1 @@
+{"type":"error","request_id":"r80","code":"herdr_error","message":"program not found","herdr_code":"worktree_create_failed","reason":"git_not_installed"}

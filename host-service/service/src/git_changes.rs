@@ -91,17 +91,28 @@ pub(crate) fn diff(cwd: &Path, only: Option<&str>) -> Result<Diffs, GitFailure> 
             diff: None,
             omitted: None,
             renamed_from: change.renamed_from.clone(),
+            added_lines: None,
+            removed_lines: None,
+            lines_unknown: None,
+            size: None,
         };
         match file_diff(&repository, &change)? {
-            Ok(text) if text.len() as u64 <= budget => {
-                budget -= text.len() as u64;
-                file.diff = Some(text);
+            FileContent::Text { diff, .. } if diff.len() as u64 <= budget => {
+                budget -= diff.len() as u64;
+                file.diff = Some(diff);
             }
-            Ok(_) => {
+            FileContent::Text { added, removed, .. } => {
                 truncated = true;
                 file.omitted = Some(GitDiffOmitted::TooLarge);
+                file.added_lines = Some(added.into());
+                file.removed_lines = Some(removed.into());
             }
-            Err(omitted) => file.omitted = Some(omitted),
+            FileContent::TooLarge { size } => {
+                file.omitted = Some(GitDiffOmitted::TooLarge);
+                file.lines_unknown = Some(true);
+                file.size = i64::try_from(size).ok();
+            }
+            FileContent::Omitted(omitted) => file.omitted = Some(omitted),
         }
         files.push(file);
     }
@@ -329,36 +340,58 @@ fn untracked(repository: &Repository, index: &gix::worktree::Index, tracked: &BT
     Ok((found, false))
 }
 
-/// 一個變更的 diff 文字，或不給 diff 的原因。
-fn file_diff(repository: &Repository, change: &Change) -> Result<Result<String, GitDiffOmitted>, GitFailure> {
+/// 一個變更的 diff。
+enum FileContent {
+    /// 文字,與增加、刪除的行數。
+    Text {
+        diff: String,
+        added: u32,
+        removed: u32,
+    },
+    /// 檔案本身太大,沒有比對。
+    TooLarge {
+        size: u64,
+    },
+    Omitted(GitDiffOmitted),
+}
+
+fn file_diff(repository: &Repository, change: &Change) -> Result<FileContent, GitFailure> {
     let full = repository.workdir.join(&change.path);
     if host_files::is_excluded(&full) {
-        return Ok(Err(GitDiffOmitted::Excluded));
+        return Ok(FileContent::Omitted(GitDiffOmitted::Excluded));
+    }
+    let current = std::fs::symlink_metadata(&full).ok().filter(|metadata| !metadata.is_dir());
+    if let Some(size) = current.as_ref().map(std::fs::Metadata::len).filter(|size| *size > MAXIMUM_FILE_SIZE) {
+        return Ok(FileContent::TooLarge { size });
     }
     let before = match change.head {
         Some(id) => {
             let object = repository.repo.find_object(id).map_err(read_failure)?;
             if object.data.len() as u64 > MAXIMUM_FILE_SIZE {
-                return Ok(Err(GitDiffOmitted::TooLarge));
+                return Ok(FileContent::TooLarge {
+                    size: object.data.len() as u64,
+                });
             }
             object.data.clone()
         }
         None => Vec::new(),
     };
-    let after = match std::fs::symlink_metadata(&full) {
-        Ok(metadata) if metadata.is_dir() => Vec::new(),
-        Ok(metadata) if metadata.len() > MAXIMUM_FILE_SIZE => return Ok(Err(GitDiffOmitted::TooLarge)),
-        Ok(metadata) => worktree_bytes(&full, &metadata).map_err(read_failure)?,
-        Err(_) => Vec::new(),
+    let after = match current {
+        Some(metadata) => worktree_bytes(&full, &metadata).map_err(read_failure)?,
+        None => Vec::new(),
     };
     let (Some(before), Some(after)) = (text(&before), text(&after)) else {
-        return Ok(Err(GitDiffOmitted::Binary));
+        return Ok(FileContent::Omitted(GitDiffOmitted::Binary));
     };
     let input = InternedInput::new(before, after);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
     let printer = GitHunkPrinter(BasicLineDiffPrinter(&input.interner));
-    Ok(Ok(diff.unified_diff(&printer, UnifiedDiffConfig::default(), &input).to_string()))
+    Ok(FileContent::Text {
+        diff: diff.unified_diff(&printer, UnifiedDiffConfig::default(), &input).to_string(),
+        added: diff.count_additions(),
+        removed: diff.count_removals(),
+    })
 }
 
 /// 可以當文字 diff 的內容：UTF-8 且沒有 NUL。

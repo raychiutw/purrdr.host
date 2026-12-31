@@ -192,7 +192,7 @@ impl Host {
         match self.ask(limit, &Arc::default(), message).await.map_err(unsent)? {
             ServerMessage::ErrorMessage(error) => {
                 let reason = Error::of_change(&error, |error| match error.code {
-                    ErrorCode::InvalidMessage => rejected,
+                    ErrorCode::InvalidMessage => Error::told(error.reason).unwrap_or(rejected),
                     ErrorCode::HerdrUnavailable => Error::OutcomeUnknown,
                     _ if Error::leaves_doubt(error) => Error::OutcomeUnknown,
                     _ => Error::reason(error),

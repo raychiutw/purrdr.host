@@ -127,6 +127,8 @@ pub enum Capability {
     LargeFolderUploads,
     /// 搬移、複製、改名與上傳時指定同名的怎麼處理([`SameName`](crate::SameName))。
     SameNameChoices,
+    /// 上傳的資料夾全部傳完才出現,中斷或取消時什麼都不留下;沒有的主機上,取代以外的會留下已經傳完的。看 [`Connection::upload_to`](crate::Connection::upload_to)。
+    WholeFolderUploads,
     /// 主機使用者的登入 Shell;經中繼時不能用。
     LoginShells,
     /// 主機使用中繼的狀態與今天的用量。
@@ -206,6 +208,7 @@ impl Capability {
             Capability::FolderUploads => Sign::Feature("folder_upload", (0, 22, 0)),
             Capability::LargeFolderUploads => Sign::Feature("large_folder_upload", (0, 31, 0)),
             Capability::SameNameChoices => Sign::Feature("file_conflicts", (0, 31, 0)),
+            Capability::WholeFolderUploads => Sign::Feature("folder_upload_staging", (0, 31, 0)),
             Capability::LoginShells => Sign::Feature("login_shell", (0, 23, 0)),
         }
     }
