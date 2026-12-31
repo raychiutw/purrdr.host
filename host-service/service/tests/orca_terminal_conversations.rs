@@ -379,6 +379,21 @@ async fn the_same_conversation_is_read_again_after_orca_restarts() {
 }
 
 #[tokio::test]
+async fn a_conversation_first_read_from_another_host_version_is_read_again_from_the_start() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "更新前");
+    let (_service, mut client) = app(&orca).await;
+    let opened = open(&mut client, None).await;
+    let position = opened["cursor"].as_str().unwrap().rsplit('~').next().unwrap();
+
+    for cursor in [position.to_owned(), format!("0.31.0-beta.121~{position}")] {
+        let page = open(&mut client, Some(&json!(cursor))).await;
+
+        assert_eq!((page["reset"].as_bool(), texts(&page)), (Some(true), vec!["更新前".to_owned()]), "{cursor}");
+    }
+}
+
+#[tokio::test]
 async fn a_message_too_large_to_push_is_read_again_in_full() {
     let orca = orca_with_a_named_terminal().await;
     orca.say_in_terminal(ROOT, "user", "一");
