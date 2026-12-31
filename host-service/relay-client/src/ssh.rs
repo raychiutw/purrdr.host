@@ -11,6 +11,7 @@ use crate::deadline::Deadline;
 use crate::error::Error;
 use crate::host_program::{self, Finished, Launch};
 use crate::host_setup::{HostTask, TaskOutput};
+use crate::local_files;
 use crate::ssh_command::{self, HostKeyRecord, Purpose, RemoteSystem};
 use crate::ssh_destination::SshDestination;
 use crate::ssh_host_key::{self, SshHostKey};
@@ -52,6 +53,42 @@ impl SshSettings {
         let (prompts, sign_ins) = tailscale_sign_in::prompts();
         self.sign_ins = Some(prompts);
         (self, sign_ins)
+    }
+
+    /// 刪除使用者確認過的 `destination` 的主機金鑰,之後再連要重新確認;沒有紀錄也算完成。只改 [`SshSettings::new`] 指定的檔案。
+    /// `still_used` 是其他還在用的目的地:寫法不同也可能是同一台主機(例如只有帳號不同),有一個共用同一份紀錄就留著。
+    /// 不連線,但要執行 `ssh` 看這個目的地現在的設定,紀錄是照設定裡的位址記的;設定改過的話,照舊位址記的找不到。
+    /// 檔案讀寫不了是 [`Error::LocalFile`],任何錯誤都是什麼都沒刪。開始寫之後放掉 future 也會寫完。
+    pub async fn forget_host_key(&self, destination: &SshDestination, still_used: &[SshDestination]) -> Result<(), Error> {
+        if !self.known_hosts.try_exists().map_err(local_files::failed)? {
+            return Ok(());
+        }
+        let name = self.recorded_name(destination).await?;
+        for used in still_used {
+            if self.recorded_name(used).await?.eq_ignore_ascii_case(&name) {
+                return Ok(());
+            }
+        }
+        let file = self.known_hosts.clone();
+        local_files::blocking(move || ssh_host_key::forget(&name, &file)).await
+    }
+
+    /// `ssh` 在 `known_hosts` 裡怎麼寫這個目的地。
+    async fn recorded_name(&self, destination: &SshDestination) -> Result<String, Error> {
+        let Finished { outcome, output, .. } = host_program::finish(self.launch(destination, Purpose::Describe, "exit")?).await?;
+        if outcome? != 0 {
+            return Err(Error::ConnectionFailed);
+        }
+        let setting = |name: &str| {
+            output
+                .lines()
+                .find_map(|line| line.split_once(' ').filter(|(key, _)| *key == name).map(|(_, value)| value.trim()))
+        };
+        if let Some(alias) = setting("hostkeyalias") {
+            return Ok(alias.to_owned());
+        }
+        let (host, port) = setting("hostname").zip(setting("port")).ok_or(Error::ConnectionFailed)?;
+        Ok(if port == "22" { host.to_owned() } else { format!("[{host}]:{port}") })
     }
 
     pub(crate) async fn reach(&self, destination: &SshDestination) -> Result<SshReach, Error> {
@@ -128,7 +165,7 @@ impl SshSettings {
     fn launch(&self, destination: &SshDestination, purpose: Purpose, remote: &str) -> Result<Launch, Error> {
         let asking = Asking {
             destination: destination.clone(),
-            prompts: self.sign_ins.clone().filter(|_| !matches!(purpose, Purpose::Learn)),
+            prompts: self.sign_ins.clone().filter(|_| !matches!(purpose, Purpose::Learn | Purpose::Describe)),
             caller: None,
         };
         ssh_command::launch(&self.program, &self.known_hosts, asking, purpose, remote)

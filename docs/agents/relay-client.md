@@ -19,6 +19,7 @@
 - Tailscale SSH 要使用者先在瀏覽器登入時,登入頁只出現在 `ssh` 印到標準錯誤輸出的橫幅裡;`tailscale_sign_in.rs` 讀它,交給 `SshSettings::with_tailscale_sign_ins` 的接收端。使用端不可以自動打開登入頁,要先顯示是哪一台主機要求的,使用者按下才打開(ADR-0045)。只認 `https://login.tailscale.com/a/…`,網址不寫進記錄、錯誤訊息或 `Debug`。橫幅與遠端程式的標準錯誤輸出同一條:`bridge` 連上之後只讀掉不看,其他的指令一直看到結束。沒有對真的 Tailscale 驗證過。
 - 會等到使用者登入的時限都用 `deadline.rs` 的 `Deadline`,不用 `timeout`:等登入時放寬成 10 分鐘,登入完重新算原本的時限,放棄就馬上結束。外層的時限(連線、重連、移除裝置)要把同一個 `Deadline` 傳進 `Connector::open`,否則外層會先到。沒有要登入時和一般的時限一樣。
 - 沒確認過的主機金鑰一律停在登入之前;連線只用 `StrictHostKeyChecking=yes`。金鑰變了沒有略過的選項,也不自動改用另一份紀錄。
+- 移除主機時以 `SshSettings::forget_host_key` 刪除它的金鑰,只改 Purrdr 自己那一份。只有帳號不同的目的地共用同一筆紀錄,所以呼叫端要交出其他還在用的目的地。紀錄的名稱由 `ssh -G` 問出來(不連線),不自己從目的地推算。
 - 以 SSH 安裝與移除主機服務在 `host_setup.rs`。安裝只執行正式 Release 的一行安裝腳本(`install.sh`),下載、核對雜湊值與失敗時的還原都由它和主機服務做;腳本整份下載完才執行,並清掉主機上會改變來源或版本的環境變數。要裝哪一版是 `HostServiceRelease`,只收合格的版本號,因為它會寫進遠端指令。安裝與移除都拿著 `SshHost`,所以一定登入過、核對過主機金鑰,呼叫端也看得到會改變什麼。
 - 安裝與移除沒有連線可以重送:做之前先看有沒有裝,途中斷線就再登入看實際狀態,最多等 90 秒,看不出來是 `OutcomeUnknown`,從不自動執行第二次。安裝期間主機上有 `~/.purrdr-installing`(內容是那個 shell 的識別碼,留下它的那一小段以 `~/.purrdr-installing.lock` 輪流做,同時開始的只有一個會安裝),看到它還在進行就只等結果;超過 15 分鐘或那個 shell 不在了就不算。有沒有裝看 `install.json` 與 `--version`,不用 `version`:它會先連 GitHub,主機連不出去時要等到逾時。
 - 失敗的原因:`install --json` 的失敗種類對應到 `Error`;還沒執行到主機服務時只有 `install.sh` 的英文訊息,由 `why_not_installed` 比對其中幾句,改那個腳本的訊息時要一起看。主機的說明放在 `HostSetupError::detail`。
