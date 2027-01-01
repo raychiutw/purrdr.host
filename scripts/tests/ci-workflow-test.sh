@@ -1,5 +1,5 @@
 #!/bin/sh
-# .github/workflows/ci.yml 的結構:往 master 的 PR 代表三個平台都通過、一次最多占一台 runner、略過的條件。
+# .github/workflows/ci.yml 的結構:往 master 的 PR 代表三個平台都通過、一次最多占一台 runner、略過的條件與快取的寫入權。
 # 用法(repo 根目錄):scripts/tests/ci-workflow-test.sh [workflow]
 # 這份檢查自己也要驗:最後逐一把 workflow 改壞,每一種都必須失敗。需要 python3 與 PyYAML。
 set -u
@@ -64,26 +64,32 @@ def problems(workflow):
     need(plan["steps"][0].get("with", {}).get("fetch-depth") == 2, "要有合併 commit 的 parent 才看得出改了什麼")
     need(
         plan["outputs"].get("complete") == "${{ steps.plan.outputs.complete }}"
-        and plan["outputs"].get("platforms") == "${{ steps.plan.outputs.platforms }}",
+        and plan["outputs"].get("platforms") == "${{ steps.jobs.outputs.platforms }}"
+        and plan["outputs"].get("tests") == "${{ steps.jobs.outputs.tests }}",
         "plan 的輸出",
     )
+    need("steps.plan.outputs.platforms" in str(step(plan, "快取與要開的 job").get("env")), "要開的 job 以 ci-plan.sh 的結果為準")
     for name in ("版本說明", "CI 流程測試", "發行流程測試", "beta 版號與清理測試", "中繼服務的來源", "終端機延遲量測腳本測試"):
         need(step(plan, name).get("if") == CHECKS, f"「{name}」只在 tree 已驗證過時略過")
-    for script in ("ci-workflow-test.sh", "ci-plan-test.sh", "verified-tree-test.sh"):
+    for script in ("ci-workflow-test.sh", "ci-plan-test.sh", "ci-cache-key-test.sh", "verified-tree-test.sh"):
         need(script in step(plan, "CI 流程測試").get("run", ""), f"要跑 {script}")
 
     # 測試:直連跑全部,橋接只重跑走得到橋接的(範圍由 support/bridge_round.rs 守)
+    run_tests = "needs.plan.outputs.tests == 'true'"
     need(tests.get("if") == "needs.plan.outputs.platforms != '[]'", "沒有平台要跑才略過")
     direct, bridge = step(tests, "cargo test"), step(tests, "協定測試走主機橋接")
-    need(direct.get("run") == "cargo test --workspace --locked" and "if" not in direct, "直連要跑全部測試")
-    need(bridge.get("run") == "../scripts/host-service-bridge-tests.sh" and "if" not in bridge, "每個平台都要跑橋接")
+    need(direct.get("run") == "cargo test --workspace --locked" and direct.get("if") == run_tests, "直連要跑全部測試")
+    need(bridge.get("run") == "../scripts/host-service-bridge-tests.sh" and bridge.get("if") == run_tests, "每個平台都要跑橋接")
     need("PURRDR_TEST_TRANSPORT" not in str(workflow), "傳輸只由橋接腳本切換,直連那一輪不能被改掉")
     lint = step(tests, "格式與 clippy")
     need("cargo clippy --workspace --all-targets --locked -- -D warnings" in lint.get("run", "") and lint.get("if") == "runner.os == 'Linux'", "Linux 要跑 clippy")
+    save = step(tests, "存相依套件的快取")
     for job in jobs.values():
         need("continue-on-error" not in job, "job 失敗不能當成通過")
         for each in job["steps"]:
-            need("continue-on-error" not in each or each.get("name") in ("上傳紀錄",), f"「{each.get('name')}」失敗不能當成通過")
+            need("continue-on-error" not in each or each.get("name") in ("快取只留相依套件", "存相依套件的快取", "上傳紀錄"), f"「{each.get('name')}」失敗不能當成通過")
+            need("actions/cache@" not in each.get("uses", ""), "快取的讀與存要分開,PR 不能存")
+    need(str(save.get("if", "")).startswith("github.event_name == 'push' && "), "只有 master 存快取")
 
     # 結果
     need(result.get("if") == "always()", "結果一定要跑:被略過的 job 在必要檢查裡算通過")
@@ -161,6 +167,7 @@ MUTATIONS = {
     "橋接只在 Linux": edit("host-service", "協定測試走主機橋接", "if", "runner.os == 'Linux'"),
     "直連少跑": edit("host-service", "cargo test", "run", "cargo test --workspace --locked --lib"),
     "直連失敗算通過": edit("host-service", "cargo test", "continue-on-error", True),
+    "PR 也存快取": edit("host-service", "存相依套件的快取", "if", "steps.cache.outputs.cache-hit != 'true'"),
     "結果被略過": change((*RESULT, "if"), None),
     "結果不分 base": change((*RESULT, "name"), "CI 通過"),
     "結果不看測試": edit("result", "該跑的都通過", "run", '[ "$PLAN" = success ] || exit 1'),

@@ -18,6 +18,8 @@ concurrency:
 env:
   RUSTFLAGS: -D warnings
   CARGO_TERM_COLOR: always
+  # 每次都是新的機器,增量資料用不到,只占磁碟與時間。
+  CARGO_INCREMENTAL: 0
 
 # 三個 job 一個接一個,測試的平台也一個接一個(max-parallel: 1):一次 run 任何時候最多占一台 runner。
 # 守門:scripts/tests/ci-workflow-test.sh。
@@ -28,11 +30,13 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # 查 PR 通過的 CI。
+      # 查 PR 通過的 CI 與已有的快取。
       actions: read
     outputs:
-      platforms: ${{ steps.plan.outputs.platforms }}
+      platforms: ${{ steps.jobs.outputs.platforms }}
+      tests: ${{ steps.jobs.outputs.tests }}
       complete: ${{ steps.plan.outputs.complete }}
+      cache-key: ${{ steps.jobs.outputs.cache-key }}
       tree: ${{ steps.jobs.outputs.tree }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -68,6 +72,7 @@ jobs:
         run: |
           scripts/tests/ci-workflow-test.sh
           scripts/tests/ci-plan-test.sh
+          scripts/tests/ci-cache-key-test.sh
           scripts/tests/verified-tree-test.sh
 
       # 發行 workflow 的觸發條件與發不發行的判斷(含 release/* 與試跑)。
@@ -90,9 +95,35 @@ jobs:
         if: steps.verified.outputs.verified != 'true'
         run: scripts/tests/terminal-latency-test.sh
 
-      - name: 這次測的 tree
+      # 相依套件的快取只由 master 存,PR 只讀:PR 存的只有它自己讀得到(GitHub Actions 的快取範圍)。
+      # 不必跑測試的 push 若發現 master 還沒有這個 key 的快取(相依或 Rust 換版),就在缺的平台編譯一次。
+      - name: 快取與要開的 job
         id: jobs
-        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORMS: ${{ steps.plan.outputs.platforms }}
+          EVERY: ${{ steps.plan.outputs.every }}
+        run: |
+          set -euo pipefail
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          if [ "$PLATFORMS" = '[]' ]; then tests=false; else tests=true; fi
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+          if [ "$tests" = false ] && [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo 'platforms=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rustup toolchain install stable --profile minimal
+          key="$(RUSTC_VERSION="$(rustc +stable --version)" scripts/ci-cache-key.sh)"
+          echo "cache-key=$key" >> "$GITHUB_OUTPUT"
+          if [ "$tests" = false ]; then
+            # 查不到就當成已經有:少一份快取只是慢一點,不值得為它編譯。
+            stored="$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/master&per_page=100" --jq '[.actions_caches[].key]')" || stored=
+            if [ -n "$stored" ]; then
+              PLATFORMS="$(jq -cn --arg key "$key" --argjson stored "$stored" --argjson every "$EVERY" \
+                '$every | map(select("cargo-\(.)-\($key)" as $wanted | $stored | index($wanted) | not))')"
+            fi
+          fi
+          echo "platforms=$PLATFORMS" >> "$GITHUB_OUTPUT"
 
   # 主機服務(host-service/,ADR-0010):三平台各跑一次(往整合分支的 PR 只跑 Linux)，herdr socket 路徑解析與假 herdr socket
   # (macOS／Linux 是 Unix socket,Windows 是 named pipe)都要在該平台實跑。
@@ -123,6 +154,19 @@ jobs:
           rustup default stable
           cargo --version
 
+      # 只有相依套件(scripts/ci-cache-prune.sh),自己的程式碼每次都重編。
+      # PR 改了相依時退而用 master 最近的一份;master 自己不用舊的當底,免得存下去的越疊越大。
+      - name: 讀取相依套件的快取
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &cache-path |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            host-service/target
+          key: cargo-${{ matrix.os }}-${{ needs.plan.outputs.cache-key }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('cargo-{0}-', matrix.os) || '' }}
+
       - name: 格式與 clippy
         if: runner.os == 'Linux'
         run: |
@@ -130,12 +174,33 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: cargo test
+        if: needs.plan.outputs.tests == 'true'
         run: cargo test --workspace --locked
 
       # 主機橋接(raychiutw/purrdr.host#119):走得到橋接的協定測試改經 `purrdr-host-service bridge` 的 stdio 再跑一次。
       # 沿用上一步編好的測試執行檔。
       - name: 協定測試走主機橋接
+        if: needs.plan.outputs.tests == 'true'
         run: ../scripts/host-service-bridge-tests.sh
+
+      - name: 只為快取編譯
+        if: needs.plan.outputs.tests != 'true'
+        run: cargo test --workspace --locked --no-run
+
+      - name: 快取只留相依套件
+        id: prune
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        # 沒有快取只會讓之後的 CI 慢一點,不該讓 master 變紅。
+        continue-on-error: true
+        run: ../scripts/ci-cache-prune.sh
+
+      - name: 存相依套件的快取
+        if: github.event_name == 'push' && steps.prune.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *cache-path
+          key: cargo-${{ matrix.os }}-${{ needs.plan.outputs.cache-key }}
 
   # 唯一要看的結果。往整合分支的 PR 用另一個名稱:同一個 commit 改成往 master 時,不能拿只跑過 Linux 的綠燈充數。
   result:
