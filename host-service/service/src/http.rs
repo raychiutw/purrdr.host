@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use purrdr_relay_wire::direct;
 use purrdr_relay_wire::pairing_code::{Commitment, Nonce};
 use serde::Deserialize;
+use tokio::io::DuplexStream;
 
 use crate::Heartbeat;
 use crate::audit_log::{AuditEvent, AuditLog};
@@ -44,6 +45,8 @@ pub const PAIR_STATUS_PATH: &str = "/v1/pair/status";
 pub const PAIR_REVEAL_PATH: &str = "/v1/pair/reveal";
 
 const MAX_DEVICE_NAME_LENGTH: usize = 64;
+
+const IN_MEMORY_BUFFER: usize = 64 * 1024;
 
 /// 被拒絕寫稽核的視窗與每個視窗最多逐筆記幾筆。
 const REJECTION_AUDIT_WINDOW: Duration = Duration::from_secs(60);
@@ -231,6 +234,30 @@ pub(crate) fn router(context: ServiceContext) -> Router {
             post(crate::hook_events::antigravity_permission),
         )
         .with_state(context)
+}
+
+struct InMemoryListener(Option<DuplexStream>);
+
+impl axum::serve::Listener for InMemoryListener {
+    type Io = DuplexStream;
+    type Addr = ();
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.0.take() {
+            Some(stream) => (stream, ()),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(())
+    }
+}
+
+pub(crate) fn serve_in_memory(context: ServiceContext) -> DuplexStream {
+    let (app, host) = tokio::io::duplex(IN_MEMORY_BUFFER);
+    tokio::spawn(axum::serve(InMemoryListener(Some(host)), router(context)).into_future());
+    app
 }
 
 /// 對外 TLS 監聽(ADR-0036)只開 app 連線、配對、配對狀態、揭露亂數與撤銷自己;其他路由(hook、權限請求等本機專用)一律 404。

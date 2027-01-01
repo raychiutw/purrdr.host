@@ -11,10 +11,11 @@ use serde_json::{Value, json};
 
 use super::actions::operation_id;
 use super::calls::{CALL_TIMEOUT, CallFailure, OrcaCalls, Reply};
-use super::chats::{Chats, text};
+use super::chats::{Chats, chat_key, text};
 use super::controls::{self, CLAUDE};
 use super::creation::plain_chats_trouble;
 use super::link::OrcaFeatures;
+use super::new_groups::{self, Known};
 use super::source;
 use super::terminals::UNDECIDED;
 use crate::agent_source::{ActFailure, AddEnd, CreateEnd, CreateOptions, NewInSource};
@@ -623,7 +624,12 @@ async fn create_group(calls: &OrcaCalls, features: OrcaFeatures, group: &AgentSo
         Err(failed) => return failed.before_anything(),
     };
     let members: Vec<&str> = rows(&made["group"]["members"]).filter_map(|member| member["sessionId"].as_str()).collect();
-    let session = listed(calls, features, |chats| members.iter().find_map(|session| chats.key_of_chat(session))).await;
+    let new_groups = new_groups::read(calls, &Known::default(), CALL_TIMEOUT).await.unwrap_or_default();
+    let new_group = new_groups.iter().find(|group| members.contains(&group.session_id.as_str()));
+    let session = match new_group {
+        Some(group) => Some(chat_key(group.session_id.clone())),
+        None => listed(calls, features, |chats| members.iter().find_map(|session| chats.key_of_chat(session))).await,
+    };
     Ok(CreateEnd::Created {
         session,
         workspace: None,

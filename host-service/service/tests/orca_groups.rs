@@ -1,10 +1,13 @@
+use std::time::Duration;
+
 use purrdr_host_service::agent_source::{ActFailure, Action, Outcome};
+use purrdr_host_service::orca::OrcaOptions;
 use purrdr_host_service::protocol::AgentCapability::{self, Answer, PostToGroup, Read, Stop};
 use serde_json::{Value, json};
 
-use crate::orca_actions::{Listening, SESSION, agent_until, app, pane_until, refused, send};
-use crate::support::TestClient;
+use crate::orca_actions::{Listening, SESSION, agent_until, app, greet, hello, pane_until, refused, send};
 use crate::support::fake_orca::{self, FakeOrca};
+use crate::support::{HANG_LIMIT, TestClient, TestHostService, start_service_paired_with_orca, start_service_paired_with_orca_tuned, unique_socket};
 
 const CHAT: &str = "orca:chat-a";
 const PEER: &str = "bot-group-member-b";
@@ -326,4 +329,180 @@ async fn a_member_count_that_can_no_longer_be_read_is_not_kept() {
 
     let agent = agent_until(&mut client, |agent| agent.get("group_member_count").is_none()).await;
     assert_eq!(agent["group_name"], "種子小組");
+}
+
+const NEW_GROUP: &str = "orca:bot-group-member-b";
+
+fn in_group(list: &Value) -> Vec<&Value> {
+    let agents = list["agents"].as_array().unwrap().iter();
+    agents.filter(|agent| agent["group_name"] == "種子小組").collect()
+}
+
+async fn listed(client: &mut TestClient) -> Value {
+    client.request(json!({"type": "agents.list", "request_id": "list"})).await
+}
+
+/// 剛建立的群組:成員都還沒說過話,`agent.list` 沒有它們。
+async fn orca_with_a_new_group() -> FakeOrca {
+    let orca = FakeOrca::start().await;
+    orca.open_group("種子小組", &[("Fern", PEER), ("Rose", SESSION_IN_GROUP)]);
+    orca
+}
+
+async fn app_without_chats(orca: &FakeOrca) -> (TestHostService, TestClient) {
+    let service = start_service_paired_with_orca(unique_socket(), orca, None, None).await;
+    let client = hello(&service).await;
+    (service, client)
+}
+
+#[tokio::test]
+async fn a_new_group_can_be_opened_and_spoken_to_before_any_member_has_spoken() {
+    let orca = orca_with_a_new_group().await;
+    let (_service, mut client) = app_without_chats(&orca).await;
+
+    let agent = pane_until(&mut client, NEW_GROUP, |agent| agent["group_name"] == "種子小組").await;
+
+    assert_eq!(
+        (
+            &agent["agent"],
+            &agent["status"],
+            &agent["title"],
+            &agent["chat_kind"],
+            &agent["group_member_count"]
+        ),
+        (&json!("claude"), &json!("idle"), &json!("種子小組"), &json!("bot_group"), &json!(2))
+    );
+    assert_eq!(agent["capabilities"], json!(["read", "post_to_group", "stop", "answer"]));
+    assert_eq!(in_group(&listed(&mut client).await).len(), 1);
+    let open = json!({"type": "conversation.open", "request_id": "open", "stream_id": "s", "conversation": agent["conversation"], "limit": 50});
+    let opened = client.request(open).await;
+    assert_eq!(opened["page"]["messages"], json!([]), "{opened}");
+    let first = json!({"type": "agent.prompt", "request_id": "prompt", "pane_id": NEW_GROUP, "text": "大家好", "expected_session": PEER});
+    let reply = client.request(first).await;
+    assert_eq!(reply["outcome"], "accepted", "{reply}");
+    assert_eq!(texts(&orca), ["@Fern \n大家好"]);
+
+    orca.open_chat("chat-later", "session-later");
+    pane_until(&mut client, "orca:chat-later", |agent| agent["conversation"].is_string()).await;
+    assert_eq!(in_group(&listed(&mut client).await).len(), 1, "成員還沒列出來之前");
+
+    orca.open_chat(PEER, PEER);
+    let spoken = pane_until(&mut client, NEW_GROUP, |agent| agent["title"] == format!("對話 {PEER}")).await;
+
+    assert_eq!(spoken["conversation"], agent["conversation"]);
+    assert_eq!(in_group(&listed(&mut client).await).len(), 1);
+}
+
+#[tokio::test]
+async fn a_group_is_listed_by_its_members_once_any_of_them_has_spoken() {
+    let orca = orca_with_a_new_group().await;
+    orca.change_group(|group| {
+        group["threads"] = json!([{ "id": "thread-1", "members": [{ "botId": "bot-Rose", "sessionId": "bot-group-thread" }] }]);
+    });
+    let (_service, mut client) = app_without_chats(&orca).await;
+    pane_until(&mut client, NEW_GROUP, |agent| agent["group_name"] == "種子小組").await;
+
+    orca.open_chat("chat-thread", "bot-group-thread");
+    pane_until(&mut client, "orca:chat-thread", |agent| agent["group_name"] == "種子小組").await;
+
+    let list = listed(&mut client).await;
+    let panes: Vec<&Value> = in_group(&list).iter().map(|agent| &agent["pane_id"]).collect();
+    assert_eq!(panes, ["orca:chat-thread"]);
+}
+
+#[tokio::test]
+async fn a_new_group_stays_while_orca_cannot_say_who_its_bots_are_and_goes_when_deleted() {
+    let orca = orca_with_a_new_group().await;
+    let (_service, mut client) = app_without_chats(&orca).await;
+    pane_until(&mut client, NEW_GROUP, |agent| agent["group_name"] == "種子小組").await;
+
+    let asked = orca.requests("bots.list").len();
+    orca.refuse_with("bots.list", "runtime_error");
+    orca.open_chat("chat-later", "session-later");
+    pane_until(&mut client, "orca:chat-later", |agent| agent["conversation"].is_string()).await;
+    wait_for_reads(&orca, "bots.list", asked + 1).await;
+    assert_eq!(in_group(&listed(&mut client).await).len(), 1);
+
+    orca.delete_groups();
+    orca.open_chat("chat-last", "session-last");
+    pane_until(&mut client, NEW_GROUP, Value::is_null).await;
+    assert_eq!(in_group(&listed(&mut client).await).len(), 0);
+}
+
+#[tokio::test]
+async fn a_group_made_while_orca_is_still_answering_is_asked_about_right_after() {
+    let orca = FakeOrca::start().await;
+    orca.forget("terminal.binary-stream.v1");
+    orca.hold_next_reply("bots.groups.list");
+    let never_given_up = |options: &mut OrcaOptions| options.bots_timeout = HANG_LIMIT * 2;
+    let service = start_service_paired_with_orca_tuned(unique_socket(), &orca, None, None, never_given_up).await;
+    let mut client = hello(&service).await;
+    wait_for_reads(&orca, "bots.groups.list", 1).await;
+
+    orca.open_group("種子小組", &[("Fern", PEER), ("Rose", SESSION_IN_GROUP)]);
+    orca.open_chat("chat-later", "session-later");
+    pane_until(&mut client, "orca:chat-later", |agent| agent["conversation"].is_string()).await;
+    let before = orca.received().len();
+    orca.release_held_replies();
+    pane_until(&mut client, NEW_GROUP, |agent| agent["group_name"] == "種子小組").await;
+
+    let received = orca.received();
+    let after = received[before..].iter().filter_map(|request| request["method"].as_str());
+    let until_asked: Vec<&str> = after.take_while(|method| *method != "bots.groups.list").collect();
+    assert!(!until_asked.contains(&"agent.list"), "{until_asked:?}");
+}
+
+#[tokio::test]
+async fn a_group_that_has_spoken_before_is_not_offered_as_new() {
+    let orca = orca_with_a_new_group().await;
+    orca.change_group(|group| group["latest"] = json!({ "authorName": "Fern", "text": "早安", "at": 1_767_225_600_000_u64 }));
+    orca.open_chat("chat-a", "session-a");
+    let (_service, mut client) = app(&orca).await;
+    wait_for_reads(&orca, "bots.groups.list", 1).await;
+
+    orca.open_chat("chat-later", "session-later");
+    pane_until(&mut client, "orca:chat-later", |agent| agent["conversation"].is_string()).await;
+
+    assert_eq!(in_group(&listed(&mut client).await).len(), 0);
+    assert_eq!(orca.requests("bots.list").len(), 0);
+}
+
+#[tokio::test]
+async fn other_chats_do_not_wait_while_orca_is_slow_to_say_which_groups_are_new() {
+    for method in ["bots.groups.list", "bots.list"] {
+        let orca = orca_with_a_new_group().await;
+        orca.open_chat("chat-a", SESSION);
+        orca.hold_replies(method);
+        let never_given_up = |options: &mut OrcaOptions| options.bots_timeout = HANG_LIMIT * 2;
+        let service = start_service_paired_with_orca_tuned(unique_socket(), &orca, None, None, never_given_up).await;
+        let mut client = greet(&service).await;
+        wait_for_reads(&orca, method, 1).await;
+
+        orca.change_summary(SESSION, json!({"status": "working"}));
+        agent_until(&mut client, |agent| agent["status"] == "working").await;
+        let reply = send(&mut client, "繼續", "key").await;
+
+        assert_eq!((&reply["outcome"], orca.requests(method).len()), (&json!("accepted"), 1), "{method}");
+    }
+}
+
+async fn wait_for_reads(orca: &FakeOrca, method: &str, times: usize) {
+    let asked = async {
+        while orca.requests(method).len() < times {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(HANG_LIMIT, asked).await.expect(method);
+}
+
+#[tokio::test]
+async fn a_new_group_without_a_known_bot_here_is_left_out() {
+    let orca = orca_with_a_new_group().await;
+    orca.change_group(|group| group["members"] = json!([{ "botId": "bot-gone", "sessionId": PEER }]));
+    orca.open_chat("chat-a", "session-a");
+    let (_service, mut client) = app(&orca).await;
+
+    agent_until(&mut client, |agent| agent["conversation"].is_string()).await;
+
+    assert_eq!(in_group(&listed(&mut client).await).len(), 0);
 }

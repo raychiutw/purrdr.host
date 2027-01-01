@@ -8,6 +8,7 @@ use tokio::time::Instant;
 use super::background::Background;
 use super::groups::Room;
 use super::link::OrcaFeatures;
+use super::new_groups::{self, NewGroup};
 use super::prompts::TerminalPrompt;
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{BackgroundWork, SourceActivity, SourceRequest, SourceSession};
@@ -71,6 +72,7 @@ pub(super) struct Chats {
     features: OrcaFeatures,
     rows: Vec<Row>,
     rooms: Vec<Room>,
+    new_groups: Vec<NewGroup>,
     bots: Bots,
     terminals: Vec<Terminal>,
     summaries: HashMap<String, Value>,
@@ -109,6 +111,7 @@ impl Chats {
             features,
             rows: Vec::new(),
             rooms: Vec::new(),
+            new_groups: Vec::new(),
             bots: Bots::default(),
             terminals: Vec::new(),
             summaries: HashMap::new(),
@@ -185,6 +188,7 @@ impl Chats {
             }
         }
         self.rows = rows;
+        self.drop_listed_groups();
         let mut terminals: Vec<Terminal> = Vec::new();
         for terminal in agents.iter().filter_map(|row| Terminal::read(row, self.features)) {
             if terminals.iter().all(|known| known.pane_key != terminal.pane_key) {
@@ -209,6 +213,25 @@ impl Chats {
 
     pub fn set_rooms(&mut self, rooms: Vec<Room>) {
         self.rooms = rooms;
+    }
+
+    pub fn new_groups(&self) -> &[NewGroup] {
+        &self.new_groups
+    }
+
+    pub fn known_groups(&self) -> new_groups::Known {
+        new_groups::Known::of(self.rows.iter().map(|row| row.session_id.clone()).collect(), &self.new_groups)
+    }
+
+    pub fn set_new_groups(&mut self, new_groups: Vec<NewGroup>) {
+        self.new_groups = new_groups;
+        self.drop_listed_groups();
+    }
+
+    /// 問到之後才列出來的,以列出來的為準。
+    fn drop_listed_groups(&mut self) {
+        let rows = &self.rows;
+        self.new_groups.retain(|group| !rows.iter().any(|row| group.has(&row.session_id)));
     }
 
     /// 這次問不到群組:成員數可能變了,其他照舊。
@@ -312,8 +335,19 @@ impl Chats {
                 let work = known.and_then(|known| known.background.as_ref()?.work());
                 row.session(self.summaries.get(&row.session_id), requests, room, kind, work, self.features)
             })
+            .chain(self.new_groups.iter().map(|group| self.new_group_session(group)))
             .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
             .collect()
+    }
+
+    fn new_group_session(&self, group: &NewGroup) -> SourceSession {
+        let summary = self.summaries.get(&group.session_id);
+        let row = Row::of_new_group(group);
+        let mut session = row.session(summary, None, group.room(), Some(AgentChatKind::BotGroup), None, self.features);
+        if summary.is_none_or(|summary| summary["status"].is_null()) {
+            session.status = AgentStatus::Idle;
+        }
+        session
     }
 
     pub fn has_named_terminals(&self) -> bool {
@@ -391,6 +425,19 @@ impl Row {
             runs_here: runs_here(row),
             folder: row["worktreeId"].as_str().and_then(|id| id.strip_prefix(FOLDER_PREFIX)).map(str::to_owned),
         })
+    }
+
+    /// 和成員說過話之後 `agent.list` 給的是同一段:沒有清除過的對話,Orca 的識別碼就是 session id。
+    fn of_new_group(group: &NewGroup) -> Row {
+        Row {
+            key: chat_key(group.session_id.clone()),
+            session_id: group.session_id.clone(),
+            agent: Some(group.agent.clone()),
+            title: group.room().map(|room| room.name.clone()),
+            cwd: None,
+            runs_here: true,
+            folder: None,
+        }
     }
 
     fn capabilities(&self, requests: Option<&Vec<SourceRequest>>, room: Option<&Room>, features: OrcaFeatures) -> Vec<AgentCapability> {
@@ -545,7 +592,7 @@ pub(super) fn is_terminal(key: &str) -> bool {
     key.split_once(':').is_some_and(|(kind, _)| kind == TERMINAL_KEY)
 }
 
-fn chat_key(id: String) -> String {
+pub(super) fn chat_key(id: String) -> String {
     let is_plain = id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte));
     let fits = super::source::ID.len() + 1 + id.len() <= MAXIMUM_PANE_ID_LENGTH;
     if is_plain && fits { id } else { short_key("chat", &id) }

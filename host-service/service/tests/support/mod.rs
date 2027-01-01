@@ -447,7 +447,7 @@ async fn reply_to<W: AsyncWrite + Unpin>(
         && let Some(text) = scripted_screen(shared)
     {
         let delay = shared.replies.lock().unwrap().get("pane.read").map_or(Duration::ZERO, |(_, delay)| *delay);
-        tokio::time::sleep(delay).await;
+        wait_before_reply(delay).await;
         let mut reply = serde_json::json!({"result": {"type": "pane_read", "read": {"pane_id": "w1:pB", "source": "visible", "format": "text", "text": text, "truncated": false}}});
         reply["id"] = request["id"].clone();
         cut_to_requested_lines(request, &mut reply);
@@ -461,7 +461,7 @@ async fn reply_to<W: AsyncWrite + Unpin>(
     else {
         return false;
     };
-    tokio::time::sleep(delay).await;
+    wait_before_reply(delay).await;
     let mut reply = reply;
     let filters = (method == "events.subscribe").then(|| subscription_filters(&request["params"]));
     if let Some(None) = filters {
@@ -477,6 +477,12 @@ async fn reply_to<W: AsyncWrite + Unpin>(
         shared.subscriptions.lock().unwrap().push(Subscription { filters, pushes, ended: false });
     }
     true
+}
+
+async fn wait_before_reply(delay: Duration) {
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
 }
 
 /// 畫面腳本目前該回的畫面;沒設腳本回 None。
@@ -567,16 +573,15 @@ impl TestClient {
         TestClient { stream, bridge: None }
     }
 
-    /// 一律直連(不看 `PURRDR_TEST_TRANSPORT`)。**暫停時鐘(`start_paused`)的測試只能用這個**:
-    /// 橋接是真的子行程、真的管線 I/O,暫停時鐘的 runtime 在等它時會把虛擬時間瞬間推進(逾時、心跳、期限
-    /// 都在真實回覆到達前就到了),結果取決於子行程的排程而不是被測行為。橋接只是位元組中繼,
-    /// 這些測試測的是主機服務自己的計時,與傳輸無關(`paused_time_guard.rs` 守住)。
-    pub async fn connect_in_process(service: &TestHostService) -> TestClient {
-        let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
-        TestClient::handshake(service, Some(&service.device_token), Box::new(tcp), None).await
+    /// 以記憶體接上同一套 HTTP 與 WebSocket 處理。**暫停時鐘(`start_paused`)的測試只能用這個**:
+    /// 等真的 I/O(TCP、橋接子行程)時,暫停時鐘的 runtime 會把虛擬時間瞬間推進,逾時、心跳、期限
+    /// 都在資料真的送達前就到了(`paused_time_guard.rs` 守住)。
+    pub async fn connect_websocket_in_memory(service: &TestHostService) -> TestClient {
+        let stream = service.service.connect_websocket_in_memory();
+        TestClient::handshake(service, Some(&service.device_token), Box::new(stream), None).await
     }
 
-    /// 同 `connect_in_process`,用指定的裝置權杖。
+    /// 一律以 TCP 直連(不看 `PURRDR_TEST_TRANSPORT`),用指定的裝置權杖。
     pub async fn connect_with_token_in_process(service: &TestHostService, device_token: &str) -> TestClient {
         let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
         TestClient::handshake(service, Some(device_token), Box::new(tcp), None).await
@@ -1754,25 +1759,49 @@ pub async fn run_to_end(command: std::process::Command, input: String) -> std::p
 
 /// 停住 tokio 時鐘,drop 時恢復。只呼叫 `tokio::time::pause` 不夠:執行期閒下來等 I/O 時會自動快轉到
 /// 下一個計時器,真實 socket 的資料晚到(作業系統重送可達數百毫秒)就會讓虛擬時間跑掉一大段。
-/// 這裡放一個一直讓出的 task,執行期永遠不閒,時間只由 `tokio::time::advance` 推進。
-pub struct FrozenClock(tokio::task::JoinHandle<()>);
+/// 這裡放一個一直讓出的 task,執行期不閒,時間只由 `tokio::time::advance` 推進;真實時間到 `HANG_LIMIT` 才放手,讓卡住的等待逾時。
+pub struct FrozenClock(BusyRuntime);
 
 impl FrozenClock {
     pub fn freeze() -> Self {
         tokio::time::pause();
-        Self(tokio::spawn(async {
-            loop {
-                tokio::task::yield_now().await;
-            }
-        }))
+        Self(BusyRuntime::start())
     }
 }
 
 impl Drop for FrozenClock {
     fn drop(&mut self) {
-        self.0.abort();
+        self.0.stop();
         tokio::time::resume();
     }
+}
+
+struct BusyRuntime(tokio::task::JoinHandle<()>);
+
+impl BusyRuntime {
+    fn start() -> Self {
+        Self(tokio::spawn(async {
+            let deadline = std::time::Instant::now() + HANG_LIMIT;
+            while std::time::Instant::now() < deadline {
+                tokio::task::yield_now().await;
+            }
+        }))
+    }
+
+    fn stop(&self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for BusyRuntime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub async fn without_time_passing<F: Future>(work: F) -> F::Output {
+    let _busy = BusyRuntime::start();
+    work.await
 }
 
 /// 讓已經就緒的 task 與到期的計時器跑完(單執行緒執行期;每次讓出都會輪詢一次 I/O 與計時器)。

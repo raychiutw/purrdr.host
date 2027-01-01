@@ -119,7 +119,8 @@ pub use host_setup::{
 pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
 pub use message::{
-    AgentMessage, AgentMessageDirection, DelegationKind, DelegationResult, FileAction, ImageSource, Message, OutputId, Part, Role, TaskId, WorkflowId,
+    AgentMessage, AgentMessageDirection, AgentMessagePurpose, DelegationKind, DelegationResult, FileAction, ImageSource, Message, OutputId, Part, Role, TaskId,
+    WorkflowId,
 };
 pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab, ReadyAgent};
 pub use new_devices::{NewDevice, NewDeviceAnswer, NewDeviceChange, NewDeviceEnd, NewDeviceId, NewDevices};

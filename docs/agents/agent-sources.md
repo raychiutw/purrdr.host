@@ -52,6 +52,11 @@
   - Orca 明確拒絕(例如沒有這個方法、不允許)當成問過,照同樣的時機再問;5 秒沒回或斷線不算,下一次清單重讀再問。兩種情況都沿用上次成功的結果。
   - 重新連上 Orca 時先用上次成功的結果,問到新的再換掉;服務剛啟動時清單先不帶分類。
   - 只刪除 Bot、沒有其他變化時,靠清單的定期重讀(Orca 支援終端機畫面時 5 秒,否則 30 秒)發現,最晚約 60 秒。群組成員每次清單重讀都重問,刪除群組在下一次重讀就反映。
+- 沒人說過話的群組(`orca/new_groups.rs`,#622;讀 1.4.328 原始碼,只用假 Orca 驗過):
+  - 成員的對話在建立群組時就開好了,但沒有任何一輪,Orca 不給狀態,所以 `agent.list` 沒有它們;`bots.groups.list` 有。主機對每個這樣的群組列出第一個認得的成員,`agent` 取自 `bots.list`;沒有狀態時是 `idle`。
+  - 沒有 `latest`(群組最新的貼文)、任何成員也不在 `agent.list` 的才算。Orca 重新啟動後,說過話的群組也會暫時不在 `agent.list`,它們有 `latest`,照舊不列。不帶 `latest` 的舊版 Orca 分不出來,會當成沒人說過話。
+  - 貼出第一句話後 `latest` 馬上就有,成員可能還沒列出來,所以先前列過的會留到成員出現。由同一個成員回答時識別碼不變,app 開著的對話接得下去;第一句話指名別的成員時,換成那個成員的對話。
+  - 每次清單重讀後在背景問,清單、狀態與動作都不等它;同時只有一個在途,問不到就沿用上次的。它問的 `bots.list` 與分類用的那一次各自獨立。
 - 在 bot 群組發言(`orca/groups.rs`,#499;以下都對真的 Orca 1.4.324 試過,除非另外註明):
   - 群組成員的對話(`bot-group-` 開頭)不能直接送訊息。主機用成員的 session 在 `bots.groups.list` 找出群組與討論串,經 `bots.groups.send` 發言;能力是 `post_to_group`,不是 `send`,舊版 app 不認得就不會提供輸入。
   - 只呼叫 `bots.list`(成員的名字只有這裡有)、`bots.groups.list`、`bots.groups.send`,發言不碰會建立、修改、刪除 bot 或群組的方法(新增在 `orca/creating.rs`)。
@@ -101,11 +106,13 @@
 - 主機不存轉換後的訊息。app 把讀過的訊息與游標留在記憶體,所以 herdr 與 Orca 對話的游標都帶主機版本(`conversation.rs` 的 `versioned_cursor`):別的版本給的游標當成失效,整頁重讀,舊訊息才會換成新的樣子。
 - Agent 訊息與安靜回覆(#567,`orca/agent_mail.rs`;讀 1.4.326 原始碼,1.4.327 的格式相同):
   - 是不是 Agent 寄的只看 journal 的 `from`,不看文字;使用者打的假信封仍是使用者的話。背景回報看 `memorySource`(有 `origin` 的是使用者排定的自動化,照常顯示)。Orca 自己開始的巡視與整理、群組裡別的 Bot 點名,1.4.326 沒有欄位可看,只認 Orca 寫的固定開頭(`BACKGROUND_RUNS`、`groups::asked_by`),只留標題或名稱、不送指示;帶 `typedBy` 的一律是使用者的話。啟動、交辦與追加交代(`agent-start`、`agent-handoff`)是 `sent`。
+  - 用 `orca orchestration send` 寄給另一個聊天的信(#621;讀 1.4.328 原始碼)是 `status` 加 `presentation: sent-session-request`,`sentSessionRequest` 只有 `purpose`(`question`、`handoff`)、`recipient` 與 `subject`,沒有內文,所以卡片的內文是空的、多帶 `purpose`。有欄位讀不懂,或 app 沒有帶 `accepts_agent_messages` 時,照原本送 Orca 的那行文字。
   - 主旨與內文依 `orchestration.messages[].content` 的範圍取,以 UTF-16 計。範圍缺漏或對不上就拿掉信封、任務代碼與指示行(`ORCA_INSTRUCTIONS`),新版 Orca 多了指示要補進去。
   - 信太長時 Orca 只送「有幾封信、用什麼指令看」,沒有信封也沒有範圍:只送寄件者名稱,內文是空的。
   - 安靜回覆只認整則就是 `NO_REPLY`。沒有帶 `accepts_agent_messages` 的 app 不送它;寫到一半的可能已經送出,寫完時要整頁重來,接回的連線也一樣(`may_hold`)。
   - 送哪一種由 `ReadRequest::agent_messages` 決定;通知一律讀看得懂的那種:最近做完的一輪由 Agent 訊息或 Orca 自己開始、途中使用者也沒說話(`is_between_agents`,途中的訊息看 `turnScope`),或最後是安靜回覆時,不送「完成」通知(#598);「需要你」照送,最後是安靜回覆時不帶內容;讀不到對話時照常送。
   - 終端機 Agent 的對話沒有寄件者欄位,Agent 寄的訊息仍顯示成使用者的話。
+- 背景工作區塊(`orca/background_rows.rs`,#623;讀 1.4.328 原始碼):`background-task` 換成一句話的 `note`。Orca 在同一則訊息先寫了同一句(`backgroundTaskFallbackText`),逐字相同就不重複;Orca 改了寫法時會說兩次,不會漏。缺狀態或名稱的仍是 `unrecognized`。
 - 建議提示詞(#568;讀 1.4.326 原始碼,只用假 Orca 驗過):
   - 有 `agent-session.prompt-suggestions.v1` 才在 `agentSession.subscribe` 帶 `capabilities.promptSuggestions: 1`;較舊的 Orca 遇到不認得的參數會整個拒絕。
   - 建議不在 journal 裡,只在沒有項目的 `batch` 帶 `promptSuggestion`(`null` 是拿掉)。每次訂閱後 Orca 都會重述現在的值,所以打開與重新開始的頁一律先帶空的 `suggestion`,不把舊的留給 app。

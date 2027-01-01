@@ -164,6 +164,16 @@ pub struct AgentMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     pub body: String,
+    /// 寄出的信是要問對方還是交給對方;來源沒說時不帶。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<AgentMessagePurpose>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentMessagePurpose {
+    Question,
+    Handoff,
 }
 
 /// 中斷的種類。

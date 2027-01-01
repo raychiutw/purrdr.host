@@ -1,6 +1,7 @@
 use serde_json::{Map, Value, json};
 
 use super::agent_mail::AgentMail;
+use super::background_rows;
 use super::groups;
 use crate::claude_transcript::{
     INPUT_PREVIEW_LIMIT, InterruptionKind, QuestionAnswer, QuestionOutcome, Role, TranscriptMessage, TranscriptPart, file_path, input_preview,
@@ -51,6 +52,9 @@ pub(super) fn messages(item: &Value, agent_messages: bool) -> Vec<Message> {
         Some("tool-call") => with_result(id, tool_call(id, body), tool_result(id, body)),
         Some("diff") => with_result(id, diff_call(id, body), Some(result(id, bounded(&body["patch"]), false))),
         Some("question") => with_result(id, question_call(id, body), question_answer(id, body)),
+        Some("status") if let Some(mail) = AgentMail::of_sent_request(body).filter(|_| agent_messages) => {
+            vec![message(id.to_owned(), Role::System, mail.parts(agent_messages))]
+        }
         Some("status") => {
             let is_hidden = body["turnLifecycle"].is_object() || body["liveRetryShown"] == true;
             let text = body["text"].as_str().filter(|text| !is_hidden && !text.trim().is_empty());
@@ -101,7 +105,8 @@ fn with_result(id: &str, call: TranscriptPart, result: Option<TranscriptPart>) -
 
 fn spoken(id: &str, body: &Value) -> (Role, Vec<TranscriptPart>) {
     let role = body["role"].as_str();
-    let blocks = body["blocks"].as_array().into_iter().flatten();
+    let blocks = body["blocks"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut told = background_rows::Told::by(blocks);
     let mut parts = Vec::new();
     for block in blocks {
         match block["type"].as_str() {
@@ -118,9 +123,11 @@ fn spoken(id: &str, body: &Value) -> (Role, Vec<TranscriptPart>) {
                 }
             }
             Some("image-ref") => {}
-            _ => match async_questions(block) {
-                Some(questions) => parts.push(asked(&call_id(id, block), &questions)),
-                None => parts.extend(block.as_object().map(unrecognized)),
+            _ => match (async_questions(block), background_rows::sentence(block)) {
+                (Some(questions), _) => parts.push(asked(&call_id(id, block), &questions)),
+                (None, Some(text)) if told.already_says(&text) => {}
+                (None, Some(text)) => parts.push(TranscriptPart::Note { text }),
+                (None, None) => parts.extend(block.as_object().map(unrecognized)),
             },
         }
     }

@@ -349,6 +349,7 @@ fn mail(name: Option<&str>, subject: Option<&str>, body: &str) -> AgentMessage {
         name: name.map(str::to_owned),
         subject: subject.map(str::to_owned),
         body: body.to_owned(),
+        purpose: None,
     }
 }
 
