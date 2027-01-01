@@ -17,6 +17,7 @@ pub mod orca_usage;
 pub mod relay_app;
 pub mod relay_host;
 
+mod bridge_round;
 mod limits;
 pub use limits::{HANG_LIMIT, quiet_window};
 
@@ -541,6 +542,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for T {}
 
 /// `PURRDR_TEST_TRANSPORT=bridge` 時，協定測試改經主機橋接連線(raychiutw/purrdr.host#119)。
 pub fn connects_through_bridge() -> bool {
+    bridge_round::assert_repeats_this_test();
     std::env::var("PURRDR_TEST_TRANSPORT").is_ok_and(|transport| transport == "bridge")
 }
 
