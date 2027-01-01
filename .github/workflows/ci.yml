@@ -2,36 +2,118 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [master]
   workflow_call:
 
 permissions:
   contents: read
 
-# 群組名稱帶 workflow 名稱：被其他 workflow(例如 Release)呼叫時不會跟 PR 的 CI 搶同一個群組。
+# 同一個 PR 推新的 commit 就取消舊的。push 到 master 的各跑各的:共用群組時,後面的 push 會取消前面還沒跑完的完整驗證。
+# 群組名稱帶 workflow 名稱：被其他 workflow 呼叫時不會跟 PR 的 CI 搶同一個群組。
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  RUSTFLAGS: -D warnings
+  CARGO_TERM_COLOR: always
+
+# 三個 job 一個接一個,測試的平台也一個接一個(max-parallel: 1):一次 run 任何時候最多占一台 runner。
+# 守門:scripts/tests/ci-workflow-test.sh。
 jobs:
-  # 主機服務(host-service/,ADR-0010):三平台各跑一次，herdr socket 路徑解析與假 herdr socket
+  plan:
+    name: 檢查腳本並決定要跑的平台
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # 查 PR 通過的 CI。
+      actions: read
+    outputs:
+      platforms: ${{ steps.plan.outputs.platforms }}
+      complete: ${{ steps.plan.outputs.complete }}
+      tree: ${{ steps.jobs.outputs.tree }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 2
+
+      # 合併後 master 的 tree 若與 PR 三個平台都通過的 CI 測過的完全相同，就不重跑;判斷不了時照常全跑。
+      - name: 這個 tree 是否已由 PR 驗證
+        id: verified
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verified-tree.sh
+
+      - name: 決定要跑的平台
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          VERIFIED: ${{ steps.verified.outputs.verified }}
+        run: scripts/ci-plan.sh
+
+      # Release 頁面的「本版更新」取自這份檔案，升版時要一起寫。
+      - name: 版本說明
+        if: steps.verified.outputs.verified != 'true'
+        run: |
+          version="$(scripts/host-service-version.sh)"
+          grep -qx "## $version" host-service/CHANGELOG.md || { echo "::error::host-service/CHANGELOG.md 缺少 ## $version 的版本說明"; exit 1; }
+
+      # 決定跑什麼與略過什麼的腳本,以及這個 workflow 的結構。
+      - name: CI 流程測試
+        if: steps.verified.outputs.verified != 'true'
+        run: |
+          scripts/tests/ci-workflow-test.sh
+          scripts/tests/ci-plan-test.sh
+          scripts/tests/verified-tree-test.sh
+
+      # 發行 workflow 的觸發條件與發不發行的判斷(含 release/* 與試跑)。
+      - name: 發行流程測試
+        if: steps.verified.outputs.verified != 'true'
+        run: |
+          scripts/tests/host-service-release-test.sh
+          scripts/tests/host-service-verify-binary-test.sh
+
+      - name: beta 版號與清理測試
+        if: steps.verified.outputs.verified != 'true'
+        run: scripts/tests/host-service-beta-test.sh
+
+      - name: 中繼服務的來源
+        if: steps.verified.outputs.verified != 'true'
+        run: scripts/sync-relay-service.sh --check
+
+      # 終端機延遲量測腳本(#198):統計、WebSocket framing 與 --dry-run,不起任何程序。
+      - name: 終端機延遲量測腳本測試
+        if: steps.verified.outputs.verified != 'true'
+        run: scripts/tests/terminal-latency-test.sh
+
+      - name: 這次測的 tree
+        id: jobs
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+  # 主機服務(host-service/,ADR-0010):三平台各跑一次(往整合分支的 PR 只跑 Linux)，herdr socket 路徑解析與假 herdr socket
   # (macOS／Linux 是 Unix socket,Windows 是 named pipe)都要在該平台實跑。
   # 協定型別(Rust 與 generated/swift/)是否與 protocol/host-service.schema.json 同步，由 codegen 的測試把關。
   # 主機外掛(host-plugin/)的 notify.sh 測試在 macOS／Linux 實跑(plugin-tests)。
   host-service:
     name: 主機服務測試(cargo test,${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.platforms != '[]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || startsWith(matrix.os, 'windows') && 50 || 40 }}
     strategy:
-      fail-fast: false
+      # 照清單順序一次一個平台,Linux 先;前一個失敗,後面的就不跑。
+      max-parallel: 1
+      fail-fast: true
       matrix:
-        os: [macos-26-intel, ubuntu-24.04, windows-2025]
+        os: ${{ fromJSON(needs.plan.outputs.platforms) }}
     defaults:
       run:
         working-directory: host-service
         shell: bash
-    env:
-      RUSTFLAGS: -D warnings
-      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
@@ -40,38 +122,6 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
           cargo --version
-
-      # Release 頁面的「本版更新」取自這份檔案，升版時要一起寫。
-      - name: 版本說明
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: |
-          version="$(scripts/host-service-version.sh)"
-          grep -qx "## $version" host-service/CHANGELOG.md || { echo "::error::host-service/CHANGELOG.md 缺少 ## $version 的版本說明"; exit 1; }
-
-      # 發行 workflow 的觸發條件與發不發行的判斷(含 release/* 與試跑)。
-      - name: 發行流程測試
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: |
-          scripts/tests/host-service-release-test.sh
-          scripts/tests/host-service-verify-binary-test.sh
-
-      - name: beta 版號與清理測試
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: scripts/tests/host-service-beta-test.sh
-
-      - name: 中繼服務的來源
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: scripts/sync-relay-service.sh --check
-
-      # 終端機延遲量測腳本(#198):統計、WebSocket framing 與 --dry-run,不起任何程序。
-      - name: 終端機延遲量測腳本測試
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: scripts/tests/terminal-latency-test.sh
 
       - name: 格式與 clippy
         if: runner.os == 'Linux'
@@ -86,3 +136,41 @@ jobs:
       # 沿用上一步編好的測試執行檔。
       - name: 協定測試走主機橋接
         run: ../scripts/host-service-bridge-tests.sh
+
+  # 唯一要看的結果。往整合分支的 PR 用另一個名稱:同一個 commit 改成往 master 時,不能拿只跑過 Linux 的綠燈充數。
+  result:
+    name: ${{ startsWith(github.base_ref, 'integration/') && 'CI 通過(只跑 Linux)' || 'CI 通過(三平台)' }}
+    needs: [plan, host-service]
+    # 一定要跑:被略過的 job 在必要檢查裡算通過。
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 該跑的都通過
+        env:
+          PLAN: ${{ needs.plan.result }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
+          TESTS: ${{ needs.host-service.result }}
+        run: |
+          echo "檢查腳本:$PLAN;平台 $PLATFORMS:$TESTS"
+          [ "$PLAN" = success ] || exit 1
+          if [ "$PLATFORMS" = '[]' ]; then [ "$TESTS" = skipped ]; else [ "$TESTS" = success ]; fi
+
+      # 給合併後的 master 比對(scripts/verified-tree.sh)。整個 run 成功才算數;只跑 Linux 或沒跑測試的不記。
+      - name: 記下三個平台都測過的 tree
+        id: tree
+        if: github.event_name == 'pull_request' && needs.plan.outputs.complete == 'true'
+        env:
+          TREE: ${{ needs.plan.outputs.tree }}
+        run: echo "$TREE" > "$RUNNER_TEMP/ci-tree.txt"
+
+      - name: 上傳紀錄
+        if: steps.tree.outcome == 'success'
+        # 沒有紀錄只會讓 master 照常跑完整驗證,不該擋 PR。
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-tree-${{ needs.plan.outputs.tree }}
+          path: ${{ runner.temp }}/ci-tree.txt
+          retention-days: 7
+          overwrite: true
