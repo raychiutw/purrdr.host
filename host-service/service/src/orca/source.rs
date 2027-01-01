@@ -145,11 +145,16 @@ fn read_background(calls: &OrcaCalls, session_id: String) -> impl Future<Output 
 /// 在背景問一件事:Orca 回得慢也不擋清單與狀態。同時只有一個在途;跟著連線丟掉。
 struct OneRead<T> {
     running: JoinSet<T>,
+    /// 問的途中又該問了:在途的答案可能是舊的,回來後接著再問。
+    is_outdated: bool,
 }
 
 impl<T: Send + 'static> Default for OneRead<T> {
     fn default() -> Self {
-        OneRead { running: JoinSet::new() }
+        OneRead {
+            running: JoinSet::new(),
+            is_outdated: false,
+        }
     }
 }
 
@@ -189,8 +194,12 @@ impl OneRead<BotsRead> {
 type NewGroupsRead = Result<Vec<NewGroup>, CallFailure>;
 
 impl OneRead<NewGroupsRead> {
-    fn start_unless_running(&mut self, calls: &OrcaCalls, features: OrcaFeatures, chats: &Chats, timeout: Duration) {
-        if self.is_running() || !features.groups {
+    fn start(&mut self, calls: &OrcaCalls, features: OrcaFeatures, chats: &Chats, timeout: Duration) {
+        if !features.groups {
+            return;
+        }
+        self.is_outdated = self.is_running();
+        if self.is_outdated {
             return;
         }
         let (calls, known) = (calls.clone(), chats.known_groups());
@@ -354,7 +363,7 @@ impl OrcaSource {
         let mut bots = OneRead::<BotsRead>::default();
         bots.start_if_due(calls, &chats, self.control.bots_max_age(), self.control.bots_timeout());
         let mut new_groups = OneRead::<NewGroupsRead>::default();
-        new_groups.start_unless_running(calls, features, &chats, self.control.bots_timeout());
+        new_groups.start(calls, features, &chats, self.control.bots_timeout());
         let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
         let mut listed_at = Instant::now();
         let mut list_again_at = listed_at + interval;
@@ -385,11 +394,14 @@ impl OrcaSource {
                     listed_at = Instant::now();
                     list_again_at = listed_at + interval;
                     bots.start_if_due(calls, &chats, self.control.bots_max_age(), self.control.bots_timeout());
-                    new_groups.start_unless_running(calls, features, &chats, self.control.bots_timeout());
+                    new_groups.start(calls, features, &chats, self.control.bots_timeout());
                 }
                 read = new_groups.next() => {
                     if let Ok(read) = read {
                         chats.set_new_groups(read);
+                    }
+                    if new_groups.is_outdated {
+                        new_groups.start(calls, features, &chats, self.control.bots_timeout());
                     }
                 }
                 (asked_at, folder_chats, list) = bots.next() => {

@@ -416,15 +416,40 @@ async fn a_new_group_stays_while_orca_cannot_say_who_its_bots_are_and_goes_when_
     let (_service, mut client) = app_without_chats(&orca).await;
     pane_until(&mut client, NEW_GROUP, |agent| agent["group_name"] == "種子小組").await;
 
+    let asked = orca.requests("bots.list").len();
     orca.refuse_with("bots.list", "runtime_error");
     orca.open_chat("chat-later", "session-later");
     pane_until(&mut client, "orca:chat-later", |agent| agent["conversation"].is_string()).await;
+    wait_for_reads(&orca, "bots.list", asked + 1).await;
     assert_eq!(in_group(&listed(&mut client).await).len(), 1);
 
     orca.delete_groups();
     orca.open_chat("chat-last", "session-last");
-    pane_until(&mut client, "orca:chat-last", |agent| agent["conversation"].is_string()).await;
+    pane_until(&mut client, NEW_GROUP, Value::is_null).await;
     assert_eq!(in_group(&listed(&mut client).await).len(), 0);
+}
+
+#[tokio::test]
+async fn a_group_made_while_orca_is_still_answering_is_asked_about_right_after() {
+    let orca = FakeOrca::start().await;
+    orca.forget("terminal.binary-stream.v1");
+    orca.hold_next_reply("bots.groups.list");
+    let never_given_up = |options: &mut OrcaOptions| options.bots_timeout = HANG_LIMIT * 2;
+    let service = start_service_paired_with_orca_tuned(unique_socket(), &orca, None, None, never_given_up).await;
+    let mut client = hello(&service).await;
+    wait_for_reads(&orca, "bots.groups.list", 1).await;
+
+    orca.open_group("種子小組", &[("Fern", PEER), ("Rose", SESSION_IN_GROUP)]);
+    orca.open_chat("chat-later", "session-later");
+    pane_until(&mut client, "orca:chat-later", |agent| agent["conversation"].is_string()).await;
+    let before = orca.received().len();
+    orca.release_held_replies();
+    pane_until(&mut client, NEW_GROUP, |agent| agent["group_name"] == "種子小組").await;
+
+    let received = orca.received();
+    let after = received[before..].iter().filter_map(|request| request["method"].as_str());
+    let until_asked: Vec<&str> = after.take_while(|method| *method != "bots.groups.list").collect();
+    assert!(!until_asked.contains(&"agent.list"), "{until_asked:?}");
 }
 
 #[tokio::test]
