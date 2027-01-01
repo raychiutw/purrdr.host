@@ -130,8 +130,16 @@ pub struct AgentMessage {
     /// 收到的是寄件者,寄出的是收件者;主機不知道時是空的。
     pub name: Option<String>,
     pub subject: Option<String>,
-    /// 主機只知道是誰寄的時是空字串。
+    /// 主機只知道是誰寄的、或寄出的信只知道主旨時是空字串。
     pub body: String,
+    /// 寄出的信是要問對方還是交給對方;主機沒說或說了不認得的時是空的。
+    pub purpose: Option<AgentMessagePurpose>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentMessagePurpose {
+    Question,
+    Handoff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +342,7 @@ struct WireAgentMessage {
     name: Option<String>,
     subject: Option<String>,
     body: String,
+    purpose: Option<Value>,
 }
 
 /// 主機送來的一頁。`of_subagent` 是假的時,背景 Agent 自己的訊息不屬於這個對話,略過。
@@ -477,9 +486,16 @@ fn part(value: Value) -> Part {
                 "sent" => AgentMessageDirection::Sent,
                 _ => return Part::Unsupported,
             };
-            let messages = items
-                .into_iter()
-                .map(|WireAgentMessage { name, subject, body }| AgentMessage { name, subject, body });
+            let messages = items.into_iter().map(|item| AgentMessage {
+                name: item.name,
+                subject: item.subject,
+                body: item.body,
+                purpose: match item.purpose.as_ref().and_then(Value::as_str) {
+                    Some("question") => Some(AgentMessagePurpose::Question),
+                    Some("handoff") => Some(AgentMessagePurpose::Handoff),
+                    _ => None,
+                },
+            });
             Part::AgentMessages {
                 direction,
                 messages: messages.collect(),
@@ -660,6 +676,11 @@ mod tests {
                                     name: text(&item["name"]),
                                     subject: text(&item["subject"]),
                                     body: text(&item["body"]).unwrap(),
+                                    purpose: item["purpose"].as_str().map(|purpose| match purpose {
+                                        "question" => AgentMessagePurpose::Question,
+                                        "handoff" => AgentMessagePurpose::Handoff,
+                                        other => panic!("{other}"),
+                                    }),
                                 })
                                 .collect(),
                         },
@@ -729,6 +750,13 @@ mod tests {
     fn a_direction_from_a_newer_host_is_not_guessed() {
         let newer = json!({"type": "agentMessages", "direction": "overheard", "items": [{"body": "好"}]});
         assert_eq!(part(newer), Part::Unsupported);
+    }
+
+    #[test]
+    fn a_purpose_from_a_newer_host_is_left_out() {
+        let newer = json!({"type": "agentMessages", "direction": "sent", "items": [{"body": "好", "purpose": "broadcast"}]});
+        let Part::AgentMessages { messages, .. } = part(newer) else { panic!() };
+        assert_eq!(messages[0].purpose, None);
     }
 
     #[test]

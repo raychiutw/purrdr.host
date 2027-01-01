@@ -1,5 +1,5 @@
 {
-  "description": "Orca journal 項目換成對話訊息的共用案例(raychiutw/purrdr.host#567)。item 是 agentSession 的 journal 項目;messages 是 hello 帶 accepts_agent_messages 時的訊息 [role, parts],without_agent_messages 是沒帶時的。片段格式:agentMessages{direction:received|sent,items[{name?,subject?,body}]}、quiet{}。",
+  "description": "Orca journal 項目換成對話訊息的共用案例(raychiutw/purrdr.host#567)。item 是 agentSession 的 journal 項目;messages 是 hello 帶 accepts_agent_messages 時的訊息 [role, parts],without_agent_messages 是沒帶時的。片段格式:agentMessages{direction:received|sent,items[{name?,subject?,body,purpose?:question|handoff}]}、quiet{}。",
   "cases": [
     {
       "name": "收到一封信:依欄位範圍取主旨與內文,emoji 與中文以 UTF-16 計",
@@ -1187,6 +1187,334 @@
             {
               "type": "note",
               "text": "文件工人\n寫文件"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "寄信交辦給另一個聊天",
+      "item": {
+        "itemId": "orca:sent-1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "presentation": "sent-session-request",
+          "text": "Handed to 審查工人 · #621 交接",
+          "sentSessionRequest": {
+            "purpose": "handoff",
+            "recipient": "審查工人",
+            "subject": "#621 交接"
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "sent",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "subject": "#621 交接",
+                  "body": "",
+                  "purpose": "handoff"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "寄信問另一個聊天",
+      "item": {
+        "itemId": "orca:sent-1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "presentation": "sent-session-request",
+          "text": "Asked 審查工人 · 可以合併嗎?",
+          "sentSessionRequest": {
+            "purpose": "question",
+            "recipient": "審查工人",
+            "subject": "可以合併嗎?"
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "sent",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "subject": "可以合併嗎?",
+                  "body": "",
+                  "purpose": "question"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Asked 審查工人 · 可以合併嗎?"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "寄出的信沒有主旨",
+      "item": {
+        "itemId": "orca:sent-1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "presentation": "sent-session-request",
+          "text": "Handed to 審查工人",
+          "sentSessionRequest": {
+            "purpose": "handoff",
+            "recipient": "審查工人",
+            "subject": ""
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "agentMessages",
+              "direction": "sent",
+              "items": [
+                {
+                  "name": "審查工人",
+                  "body": "",
+                  "purpose": "handoff"
+                }
+              ]
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "寄出的信用途不認得:照 Orca 的文字",
+      "item": {
+        "itemId": "orca:sent-1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "presentation": "sent-session-request",
+          "text": "Handed to 審查工人 · #621 交接",
+          "sentSessionRequest": {
+            "purpose": "broadcast",
+            "recipient": "審查工人",
+            "subject": "#621 交接"
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "寄出的信沒有收件者:照 Orca 的文字",
+      "item": {
+        "itemId": "orca:sent-1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "presentation": "sent-session-request",
+          "text": "Handed to 審查工人 · #621 交接",
+          "sentSessionRequest": {
+            "purpose": "handoff",
+            "subject": "#621 交接"
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "寄出的信收件者是空的:照 Orca 的文字",
+      "item": {
+        "itemId": "orca:sent-1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "presentation": "sent-session-request",
+          "text": "Handed to 審查工人 · #621 交接",
+          "sentSessionRequest": {
+            "purpose": "handoff",
+            "recipient": "",
+            "subject": "#621 交接"
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "寄出的信主旨欄位不見了:照 Orca 的文字",
+      "item": {
+        "itemId": "orca:sent-1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "presentation": "sent-session-request",
+          "text": "Handed to 審查工人 · #621 交接",
+          "sentSessionRequest": {
+            "purpose": "handoff",
+            "recipient": "審查工人"
+          }
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "寄出的信沒有欄位:照 Orca 的文字",
+      "item": {
+        "itemId": "orca:sent-1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "presentation": "sent-session-request",
+          "text": "Handed to 審查工人 · #621 交接"
+        }
+      },
+      "messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
+            }
+          ]
+        ]
+      ],
+      "without_agent_messages": [
+        [
+          "system",
+          [
+            {
+              "type": "note",
+              "text": "Handed to 審查工人 · #621 交接"
             }
           ]
         ]

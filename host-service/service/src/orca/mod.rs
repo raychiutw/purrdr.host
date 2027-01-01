@@ -2,6 +2,7 @@ mod actions;
 mod agent_mail;
 mod answers;
 mod background;
+mod background_rows;
 mod calls;
 mod chats;
 pub mod command;

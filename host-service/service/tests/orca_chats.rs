@@ -781,6 +781,67 @@ async fn the_shared_agent_message_cases() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+fn background_task(fields: Value) -> Value {
+    let mut block = json!({"type": "background-task", "taskId": "b1", "kind": "command", "label": "cargo test", "state": "working",
+        "parentToolUseId": "toolu_1", "startedAt": 1_767_225_600_000_u64});
+    block.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    block
+}
+
+/// 系統訊息裡有這些區塊時,app 看到的片段。
+async fn shown_blocks(blocks: Value) -> Value {
+    let item = json!({"itemId": "orca:task-1", "revision": 1, "body": {"kind": "message", "role": "system", "blocks": blocks}});
+    shown_item(item, true).await[0]["parts"].clone()
+}
+
+#[tokio::test]
+async fn background_work_already_told_in_words_is_not_told_again() {
+    for (told, fields) in [
+        ("Started background command \"cargo test\"", json!({})),
+        ("Started background agent \"審查\"", json!({"kind": "agent", "label": "審查"})),
+        (
+            "Started background workflow \"發行\"",
+            json!({"kind": "workflow", "label": "發行", "state": "waiting"}),
+        ),
+        ("Started background monitor", json!({"kind": "monitor", "label": " ", "state": "monitoring"})),
+        ("Background command \"cargo test\" finished", json!({"state": "done"})),
+        ("Background command \"cargo test\" failed", json!({"state": "blocked"})),
+        ("Background command \"cargo test\" was stopped", json!({"state": "idle"})),
+        ("Background command \"cargo test\" stopped reporting", json!({"state": "unverifiable"})),
+        ("Background task \"cargo test\" stopped reporting", json!({"kind": "later", "state": "later"})),
+        ("測試全過", json!({"state": "done", "summary": " 測試全過 ", "error": "沒用到"})),
+        ("磁碟滿了", json!({"state": "blocked", "summary": "", "error": "磁碟滿了"})),
+    ] {
+        let shown = shown_blocks(json!([{"type": "text", "text": told}, background_task(fields)])).await;
+
+        assert_eq!(shown, json!([{"type": "note", "text": told}]));
+    }
+}
+
+#[tokio::test]
+async fn background_work_nobody_told_in_words_is_told_once_each() {
+    let started = json!({"type": "note", "text": "Started background command \"cargo test\""});
+
+    let alone = shown_blocks(json!([background_task(json!({}))])).await;
+    let beside_other_words = shown_blocks(json!([{"type": "text", "text": "先跑測試"}, background_task(json!({}))])).await;
+    let twice_told_once = shown_blocks(json!([{"type": "text", "text": started["text"]}, background_task(json!({})), background_task(json!({}))])).await;
+
+    assert_eq!(alone, json!([started]));
+    assert_eq!(beside_other_words, json!([{"type": "note", "text": "先跑測試"}, started]));
+    assert_eq!(twice_told_once, json!([started, started]));
+}
+
+#[tokio::test]
+async fn what_the_host_does_not_know_is_still_said_to_be_unknown() {
+    let later = json!({"type": "background-plan", "label": "cargo test"});
+    let incomplete = json!({"type": "background-task", "taskId": "b1"});
+
+    let shown = shown_blocks(json!([{"type": "text", "text": "先跑測試"}, later, incomplete])).await;
+
+    let kinds: Vec<&Value> = shown.as_array().unwrap().iter().map(|part| &part["type"]).collect();
+    assert_eq!(kinds, ["note", "unrecognized", "unrecognized"]);
+}
+
 #[tokio::test]
 async fn a_reply_that_only_says_stay_silent_is_not_shown() {
     let orca = orca_with_a_chat().await;

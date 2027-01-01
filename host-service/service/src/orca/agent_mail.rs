@@ -7,7 +7,7 @@ use std::ops::Range;
 use serde_json::Value;
 
 use super::groups;
-use crate::claude_transcript::{AgentMessage, AgentMessageDirection, TranscriptPart};
+use crate::claude_transcript::{AgentMessage, AgentMessageDirection, AgentMessagePurpose, TranscriptPart};
 
 const BANNER_START: &str = "──── From: ";
 const BANNER_END: &str = " ────";
@@ -25,6 +25,8 @@ const ORCA_INSTRUCTIONS: [&str; 9] = [
     "[This answers your request",
     "[This worker was started for item ",
 ];
+
+const SENT_REQUEST: &str = "sent-session-request";
 
 const ORCA: &str = "Orca";
 /// Orca 自己開始的工作(巡視、整理記憶)給 Agent 的指示,journal 沒有欄位標示。
@@ -63,6 +65,7 @@ impl AgentMail {
                 name: senders.first().and_then(name),
                 subject: None,
                 body: task(text),
+                purpose: None,
             }],
             _ => without_envelopes(text, senders),
         })
@@ -81,6 +84,29 @@ impl AgentMail {
                 name: name(recipient),
                 subject: None,
                 body: body["task"].as_str()?.to_owned(),
+                purpose: None,
+            }],
+        })
+    }
+
+    /// 這段對話用 `orca orchestration send` 寄給另一個聊天的信;Orca 只記用途、收件者與主旨。有欄位讀不懂就是 `None`。
+    pub fn of_sent_request(body: &Value) -> Option<AgentMail> {
+        let sent = body["sentSessionRequest"].as_object().filter(|_| body["presentation"] == SENT_REQUEST)?;
+        let text = |field: &str| sent.get(field).and_then(Value::as_str);
+        let purpose = match text("purpose")? {
+            "question" => AgentMessagePurpose::Question,
+            "handoff" => AgentMessagePurpose::Handoff,
+            _ => return None,
+        };
+        let recipient = text("recipient").filter(|recipient| !recipient.trim().is_empty())?;
+        let subject = text("subject")?;
+        Some(AgentMail {
+            direction: AgentMessageDirection::Sent,
+            items: vec![AgentMessage {
+                name: Some(recipient.to_owned()),
+                subject: (!subject.trim().is_empty()).then(|| subject.to_owned()),
+                body: String::new(),
+                purpose: Some(purpose),
             }],
         })
     }
@@ -121,6 +147,7 @@ fn told_by_orca(body: &Value, text: &str) -> Option<AgentMessage> {
             name: name.map(str::to_owned),
             subject: None,
             body: groups::passed_on(text).unwrap_or(text).to_owned(),
+            purpose: None,
         });
     }
     if let Some(member) = groups::asked_by(text) {
@@ -128,6 +155,7 @@ fn told_by_orca(body: &Value, text: &str) -> Option<AgentMessage> {
             name: Some(member.to_owned()),
             subject: None,
             body: String::new(),
+            purpose: None,
         });
     }
     let (title, _) = text.split_once(BACKGROUND_RUN)?;
@@ -135,6 +163,7 @@ fn told_by_orca(body: &Value, text: &str) -> Option<AgentMessage> {
         name: Some(ORCA.to_owned()),
         subject: Some(title.trim().to_owned()),
         body: String::new(),
+        purpose: None,
     })
 }
 
@@ -171,6 +200,7 @@ fn mails(text: &str, orchestration: &Value, senders: &[Value]) -> Option<Vec<Age
                 name: sender(senders, mail).and_then(name),
                 subject: Some(subject.to_owned()),
                 body: body.to_owned(),
+                purpose: None,
             })
         })
         .collect()
@@ -214,6 +244,7 @@ fn delivered(text: &str, senders: &[Value]) -> Vec<AgentMessage> {
         name,
         subject: None,
         body: String::new(),
+        purpose: None,
     };
     match senders {
         [] => vec![unknown(None)],
@@ -261,6 +292,7 @@ fn without_envelopes(text: &str, senders: &[Value]) -> Vec<AgentMessage> {
                 name: senders.iter().find(named).or_else(only).and_then(name),
                 subject,
                 body: kept.join("\n").trim().to_owned(),
+                purpose: None,
             }
         })
         .collect()
