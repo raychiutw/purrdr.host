@@ -329,6 +329,7 @@ impl ServerCertVerifier for Verifier {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
     use std::sync::Mutex;
 
     use rcgen::{CertificateParams, KeyPair, PublicKeyData};
@@ -396,10 +397,13 @@ mod tests {
 
     const OK: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
 
-    fn certificate(key: &KeyPair, name: &str, year: i32) -> CertificateDer<'static> {
+    const STILL_VALID: Range<i32> = 2026..4096;
+    const EXPIRED: Range<i32> = 2001..2002;
+
+    fn certificate(key: &KeyPair, name: &str, years: Range<i32>) -> CertificateDer<'static> {
         let mut parameters = CertificateParams::new(vec![name.to_owned()]).unwrap();
-        parameters.not_before = rcgen::date_time_ymd(year, 1, 1);
-        parameters.not_after = rcgen::date_time_ymd(year + 1, 1, 1);
+        parameters.not_before = rcgen::date_time_ymd(years.start, 1, 1);
+        parameters.not_after = rcgen::date_time_ymd(years.end, 1, 1);
         parameters.self_signed(key).unwrap().der().clone()
     }
 
@@ -426,7 +430,7 @@ mod tests {
     #[tokio::test]
     async fn a_pinned_key_is_accepted_whatever_the_name_and_dates_and_no_other_key_is() {
         let key = KeyPair::generate().unwrap();
-        let server = serve(certificate(&key, "someone-else.example", 2001), &key, OK).await;
+        let server = serve(certificate(&key, "someone-else.example", EXPIRED), &key, OK).await;
 
         let answer = Https::default().request(&at(&server, Some(fingerprint(&key))), asking()).await.unwrap();
         assert_eq!((answer.status, answer.body.as_str()), (200, "ok"));
@@ -442,7 +446,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_fingerprint_only_the_system_authorities_count_and_the_key_is_told() {
         let key = KeyPair::generate().unwrap();
-        let certificate = certificate(&key, "127.0.0.1", 2026);
+        let certificate = certificate(&key, "127.0.0.1", STILL_VALID);
         let server = serve(certificate.clone(), &key, OK).await;
         assert_eq!(
             Https::default().request(&at(&server, None), asking()).await,
@@ -472,7 +476,7 @@ mod tests {
     #[tokio::test]
     async fn showing_the_right_certificate_without_its_key_is_not_enough() {
         let (key, stolen) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
-        let server = serve(certificate(&key, "127.0.0.1", 2026), &stolen, OK).await;
+        let server = serve(certificate(&key, "127.0.0.1", STILL_VALID), &stolen, OK).await;
         let refused = Https::default().request(&at(&server, Some(fingerprint(&key))), asking()).await;
         assert_eq!(refused, Err(HttpsFailure::Unreachable));
         assert_eq!(server.heard.lock().unwrap().len(), 0, "什麼都沒送出");
@@ -481,7 +485,7 @@ mod tests {
     #[tokio::test]
     async fn a_service_on_the_internet_needs_a_trusted_certificate_and_gets_the_body_as_it_is() {
         let key = KeyPair::generate().unwrap();
-        let certificate = certificate(&key, "127.0.0.1", 2026);
+        let certificate = certificate(&key, "127.0.0.1", STILL_VALID);
         let server = serve(certificate.clone(), &key, OK).await;
         let asked = || WebRequest {
             method: "PUT",
@@ -511,7 +515,7 @@ mod tests {
     async fn a_redirect_is_not_followed() {
         let key = KeyPair::generate().unwrap();
         let elsewhere = "HTTP/1.1 307 Temporary Redirect\r\nlocation: /elsewhere\r\ncontent-length: 0\r\n\r\n";
-        let server = serve(certificate(&key, "127.0.0.1", 2026), &key, elsewhere).await;
+        let server = serve(certificate(&key, "127.0.0.1", STILL_VALID), &key, elsewhere).await;
         let there = at(&server, Some(fingerprint(&key)));
         assert_eq!(Https::default().request(&there, asking()).await.unwrap().status, 307);
         assert_eq!(
@@ -526,7 +530,7 @@ mod tests {
     async fn a_proxy_without_a_host_behind_it_means_the_host_is_not_running() {
         let key = KeyPair::generate().unwrap();
         let down = "HTTP/1.1 502 Bad Gateway\r\nretry-after: 7\r\ncontent-length: 0\r\n\r\n";
-        let server = serve(certificate(&key, "127.0.0.1", 2026), &key, down).await;
+        let server = serve(certificate(&key, "127.0.0.1", STILL_VALID), &key, down).await;
         let there = at(&server, Some(fingerprint(&key)));
         assert_eq!(
             Https::default().open(&there, "device-token-value", TrafficCounter::default()).await.err(),
