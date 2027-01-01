@@ -27,11 +27,16 @@ pub(crate) async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
 }
 
 pub(crate) async fn greet(service: &TestHostService) -> TestClient {
+    let mut client = hello(service).await;
+    agent_until(&mut client, |agent| agent["conversation"].is_string()).await;
+    client
+}
+
+pub(crate) async fn hello(service: &TestHostService) -> TestClient {
     let mut client = TestClient::connect(service).await;
     let hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
         "accepts_agent_sources": true, "accepts_herdr_state": true});
     assert_eq!(client.request(hello).await["type"], "welcome");
-    agent_until(&mut client, |agent| agent["conversation"].is_string()).await;
     client
 }
 

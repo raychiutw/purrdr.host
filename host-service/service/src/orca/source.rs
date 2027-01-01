@@ -22,6 +22,7 @@ use super::conversation::Conversation;
 use super::creating;
 use super::groups;
 use super::link::{ConnectFailure, OrcaFeatures};
+use super::new_groups::{self, NewGroup};
 use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
 use super::requests;
 use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
@@ -68,6 +69,8 @@ struct State {
     watchers: Vec<mpsc::UnboundedSender<SourceChange>>,
     /// 上次問到的 Bot 資料夾工作區,跨連線保留。
     bot_workspaces: HashSet<String>,
+    /// 上次問到的新群組,跨連線保留。
+    new_groups: Vec<NewGroup>,
 }
 
 enum Current {
@@ -139,17 +142,38 @@ fn read_background(calls: &OrcaCalls, session_id: String) -> impl Future<Output 
     async move { background::read(&calls, &session_id).await }
 }
 
-type BotsRead = (Instant, FolderChats, Result<Value, CallFailure>);
-
-/// 在背景問 Bot 清單:Orca 回得慢也不擋清單與狀態。同時只有一個在途;跟著連線丟掉。
-#[derive(Default)]
-struct BotReads {
-    running: JoinSet<BotsRead>,
+/// 在背景問一件事:Orca 回得慢也不擋清單與狀態。同時只有一個在途;跟著連線丟掉。
+struct OneRead<T> {
+    running: JoinSet<T>,
 }
 
-impl BotReads {
+impl<T: Send + 'static> Default for OneRead<T> {
+    fn default() -> Self {
+        OneRead { running: JoinSet::new() }
+    }
+}
+
+impl<T: Send + 'static> OneRead<T> {
+    fn is_running(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    async fn next(&mut self) -> T {
+        loop {
+            match self.running.join_next().await {
+                Some(Ok(read)) => return read,
+                Some(Err(_)) => {}
+                None => std::future::pending().await,
+            }
+        }
+    }
+}
+
+type BotsRead = (Instant, FolderChats, Result<Value, CallFailure>);
+
+impl OneRead<BotsRead> {
     fn start_if_due(&mut self, calls: &OrcaCalls, chats: &Chats, max_age: Duration, timeout: Duration) {
-        if !self.running.is_empty() {
+        if self.is_running() {
             return;
         }
         let Some(folder_chats) = chats.bots_due(max_age) else { return };
@@ -160,15 +184,17 @@ impl BotReads {
             (asked_at, folder_chats, list)
         });
     }
+}
 
-    async fn next(&mut self) -> BotsRead {
-        loop {
-            match self.running.join_next().await {
-                Some(Ok(read)) => return read,
-                Some(Err(_)) => {}
-                None => std::future::pending().await,
-            }
+type NewGroupsRead = Result<Vec<NewGroup>, CallFailure>;
+
+impl OneRead<NewGroupsRead> {
+    fn start_unless_running(&mut self, calls: &OrcaCalls, features: OrcaFeatures, chats: &Chats, timeout: Duration) {
+        if self.is_running() || !features.groups {
+            return;
         }
+        let (calls, known) = (calls.clone(), chats.known_groups());
+        self.running.spawn(async move { new_groups::read(&calls, &known, timeout).await });
     }
 }
 
@@ -197,6 +223,7 @@ impl State {
     }
 
     fn update(&mut self, chats: &Chats) {
+        chats.new_groups().clone_into(&mut self.new_groups);
         let Some(Current::Listed {
             sessions: known,
             awaiting_answer,
@@ -308,6 +335,7 @@ impl OrcaSource {
     ) -> Result<std::convert::Infallible, CallFailure> {
         let mut chats = Chats::new(features);
         chats.remember_bots(self.state().bot_workspaces.clone());
+        chats.set_new_groups(self.state().new_groups.clone());
         let mut answering = takes_answers.subscribe();
         if !*answering.borrow_and_update() {
             chats.stop_answering();
@@ -323,8 +351,10 @@ impl OrcaSource {
             takes_answers: takes_answers.clone(),
             transcripts: transcripts.clone(),
         });
-        let mut bots = BotReads::default();
+        let mut bots = OneRead::<BotsRead>::default();
         bots.start_if_due(calls, &chats, self.control.bots_max_age(), self.control.bots_timeout());
+        let mut new_groups = OneRead::<NewGroupsRead>::default();
+        new_groups.start_unless_running(calls, features, &chats, self.control.bots_timeout());
         let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
         let mut listed_at = Instant::now();
         let mut list_again_at = listed_at + interval;
@@ -355,6 +385,12 @@ impl OrcaSource {
                     listed_at = Instant::now();
                     list_again_at = listed_at + interval;
                     bots.start_if_due(calls, &chats, self.control.bots_max_age(), self.control.bots_timeout());
+                    new_groups.start_unless_running(calls, features, &chats, self.control.bots_timeout());
+                }
+                read = new_groups.next() => {
+                    if let Ok(read) = read {
+                        chats.set_new_groups(read);
+                    }
                 }
                 (asked_at, folder_chats, list) = bots.next() => {
                     if let Ok(_) | Err(CallFailure::Refused(_)) = &list {
@@ -463,6 +499,7 @@ impl OrcaSource {
             _ => return Err(ActFailure::Unavailable),
         };
         let mut chats = Chats::new(features);
+        chats.set_new_groups(self.state().new_groups.clone());
         if !*takes_answers.borrow() {
             chats.stop_answering();
         }
@@ -780,10 +817,15 @@ impl AgentCreating for OrcaSource {
     }
 
     fn create(&self, new: NewInSource, key: &str) -> BoxFuture<'static, Result<CreateEnd, ActFailure>> {
-        let (connected, key) = (self.connected(), key.to_owned());
+        let (connected, key, list_again) = (self.connected(), key.to_owned(), self.list_again.clone());
+        let makes_group = matches!(new, NewInSource::BotGroup(_));
         async move {
             let (calls, features) = connected?;
-            creating::create(&calls, features, new, &key).await
+            let created = creating::create(&calls, features, new, &key).await;
+            if makes_group {
+                list_again.notify_one();
+            }
+            created
         }
         .boxed()
     }

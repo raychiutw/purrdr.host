@@ -48,7 +48,8 @@ pub(super) async fn rooms(calls: &OrcaCalls) -> Result<Vec<Room>, CallFailure> {
     Ok(list["groups"].as_array().into_iter().flatten().flat_map(rooms_of).collect())
 }
 
-fn rooms_of(group: &Value) -> Vec<Room> {
+/// 群組的聊天室在最前面,接著是各個討論串。
+pub(super) fn rooms_of(group: &Value) -> Vec<Room> {
     let (Some(group_id), Some(name)) = (group["id"].as_str(), group["name"].as_str()) else {
         return Vec::new();
     };

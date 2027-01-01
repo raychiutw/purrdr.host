@@ -16,6 +16,7 @@ pub mod link;
 mod mentions;
 mod messages;
 mod native_messages;
+mod new_groups;
 mod options;
 mod paging;
 pub mod pairing;

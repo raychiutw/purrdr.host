@@ -390,13 +390,14 @@ impl Chats {
                 Err(failure("groupMessageIdReused"))
             };
         }
-        let group = self.groups.iter().find(|group| group["id"] == params["groupId"]);
+        let group = self.groups.iter_mut().find(|group| group["id"] == params["groupId"]);
         let group = group.ok_or_else(|| json!({ "code": "runtime_error", "message": "Group not found." }))?;
         if group["revision"] != params["revision"] {
             return Err(failure("groupChangedBeforeSend"));
         }
         let post = json!({ "id": params["messageId"], "groupId": group["id"], "threadId": params["threadId"], "text": params["text"],
             "sequence": self.posts.len() + 1, "author": { "kind": "owner" }, "turns": [] });
+        group["latest"] = json!({ "authorName": null, "text": params["text"], "at": 1_767_225_600_000_u64 });
         self.posts.push(post.clone());
         Ok(json!({ "message": post }))
     }
@@ -1040,14 +1041,23 @@ impl FakeOrca {
         self.change_chats(|chats| chats.applies_options = true);
     }
 
-    /// 一個 bot 群組;成員是(名字, 對話)。
+    /// 一個 bot 群組;成員是(名字, 對話)。成員的對話已經在,說過話(`open_chat`)才會出現在 `agent.list`。
     pub fn open_group(&self, name: &str, members: &[(&str, &str)]) {
         let members = |chats: &mut Chats| {
             let listed: Vec<Value> = members
                 .iter()
                 .map(|(bot, session)| json!({ "botId": format!("bot-{bot}"), "sessionId": session }))
                 .collect();
-            chats.bots = members.iter().map(|(bot, _)| json!({ "id": format!("bot-{bot}"), "name": bot })).collect();
+            chats.bots = members
+                .iter()
+                .map(|(bot, _)| json!({ "id": format!("bot-{bot}"), "name": bot, "agent": "claude" }))
+                .collect();
+            for (_, session) in members {
+                chats.journals.entry((*session).to_owned()).or_insert_with(|| Journal {
+                    epoch: format!("epoch-{session}"),
+                    ..Journal::default()
+                });
+            }
             chats.groups = vec![json!({ "id": "group-1", "name": name, "revision": 1, "members": listed,
                 "replyMode": { "kind": "bot", "botId": chats.bots[0]["id"] } })];
         };

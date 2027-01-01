@@ -576,6 +576,25 @@ async fn a_group_is_made_from_existing_bots() {
 }
 
 #[tokio::test]
+async fn a_group_nobody_has_spoken_in_yet_can_be_opened_right_away() {
+    let orca = orca().await;
+    let (_service, mut client) = app(&orca, None).await;
+    orca.open_group("審查", &[("甲", "bot-group-member-a"), ("乙", "bot-group-member-b")]);
+    orca.answers(
+        "bots.groups.create",
+        json!({"group": {"id": "group-1", "name": "審查", "members": [{"botId": "bot-甲", "sessionId": "bot-group-member-a"}]}}),
+    );
+
+    let reply = ask(&mut client, group("審查", json!(["bot-甲", "bot-乙"]))).await;
+
+    assert_eq!(
+        (&reply["outcome"], &reply["conversation"]),
+        (&json!("created"), &json!("orca:bot-group-member-a")),
+        "{reply}"
+    );
+}
+
+#[tokio::test]
 async fn only_a_folder_in_the_allowed_range_becomes_a_project() {
     let orca = orca().await;
     orca.answers("repo.add", json!({"repo": {"id": "added"}}));
