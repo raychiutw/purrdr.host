@@ -130,7 +130,7 @@ impl Drop for Pairing {
 }
 
 impl Pairing {
-    pub(crate) fn start(connector: Arc<dyn Connector>, invitation: Invitation, device_name: String) -> Self {
+    pub(crate) fn start(connector: Arc<dyn Connector>, invitation: Invitation, device_name: String, approval_interval: Duration) -> Self {
         let (sender, steps) = mpsc::channel(STAGES);
         let (cancelling, mut cancelled) = oneshot::channel();
         let (agreeing, agreed) = mpsc::channel(1);
@@ -139,7 +139,7 @@ impl Pairing {
             if caller.tell(Stage::Connecting).await.is_err() {
                 return;
             }
-            let result = run(connector.clone(), invitation, device_name, &mut caller, &mut cancelled).await;
+            let result = run(connector.clone(), invitation, device_name, approval_interval, &mut caller, &mut cancelled).await;
             let Some(result) = result.transpose() else {
                 return;
             };
@@ -212,6 +212,7 @@ async fn run(
     connector: Arc<dyn Connector>,
     invitation: Invitation,
     device_name: String,
+    approval_interval: Duration,
     caller: &mut Caller,
     cancelled: &mut oneshot::Receiver<()>,
 ) -> Result<Option<Credentials>, Error> {
@@ -232,6 +233,7 @@ async fn run(
             connector: connector.clone(),
             pairing_code,
             device_name: device_name.clone(),
+            approval_interval,
             caller,
             issued: None,
         };

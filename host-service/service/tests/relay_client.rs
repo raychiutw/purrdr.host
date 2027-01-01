@@ -110,7 +110,8 @@ async fn start_host(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay) -
     let runtime = RelayRuntime {
         backend: relay.backend(),
         handshake: Some(handshake::handshake(HOST_SECRET)),
-        pairing_clock: None,
+        device_poll: Some(crate::support::APPROVAL_POLL),
+        ..RelayRuntime::default()
     };
     start_service_with_relay(herdr.socket.clone(), directory.path().to_owned(), runtime).await
 }

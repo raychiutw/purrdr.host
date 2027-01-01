@@ -620,7 +620,10 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
             Err(_) => true,
         }));
     }
-    let relay_control = relay::RelayControl::new(&config.state_directory, host_identity.is_some());
+    let mut relay_control = relay::RelayControl::new(&config.state_directory, host_identity.is_some());
+    if let Some(interval) = config.relay.device_poll {
+        relay_control = relay_control.checking_app_keys_every(interval);
+    }
     let agent_setup = agent_setup::AgentSetup::new(
         &config.state_directory,
         config.agent_setup.unwrap_or_else(|| {
@@ -694,6 +697,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         work_signal: config.work_signal.clone(),
         relay: relay_control,
         relay_pairing_guard: std::sync::Arc::new(relay::pairing_service::Guard::new(config.relay.pairing_clock.clone())),
+        relay_pairing_poll: config.relay.device_poll.unwrap_or(relay::pairing_service::OUTCOME_POLL),
         hello_proof: None,
     };
     let relay_task = host_identity.as_ref().map(|identity| {

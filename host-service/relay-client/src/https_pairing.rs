@@ -32,7 +32,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// 從收到主機的亂數起算:主機 30 秒沒收到揭露就作廢。
 const REVEAL_TIMEOUT: Duration = Duration::from_secs(30);
 const REVEAL_RETRY: Duration = Duration::from_secs(1);
-const STATUS_INTERVAL: Duration = Duration::from_secs(2);
+/// 隔多久問一次主機核准了沒。
+pub(crate) const STATUS_INTERVAL: Duration = Duration::from_secs(2);
 /// 主機說太多請求卻沒說要等多久。
 const BUSY_RETRY: Duration = Duration::from_secs(5);
 const DISCARD_TIMEOUT: Duration = Duration::from_secs(4);
@@ -68,6 +69,7 @@ pub(crate) struct Attempt<'a> {
     pub(crate) connector: Arc<dyn Connector>,
     pub(crate) pairing_code: String,
     pub(crate) device_name: String,
+    pub(crate) approval_interval: Duration,
     pub(crate) caller: &'a mut Caller,
     /// 主機發了、還沒核准的權杖。
     pub(crate) issued: Option<Issued>,
@@ -171,7 +173,7 @@ impl Attempt<'_> {
         let revealing = reveal(&*self.connector, server, device_token, device_nonce);
         timeout(REVEAL_TIMEOUT, revealing).await.map_err(|_| Error::ConnectionFailed)??;
         self.caller.tell(Stage::WaitingForApproval { verification_code }).await?;
-        let waiting = approval(&*self.connector, server, device_token);
+        let waiting = approval(&*self.connector, server, device_token, self.approval_interval);
         timeout(APPROVAL_TIMEOUT, waiting).await.map_err(|_| Error::ConnectionFailed)?
     }
 
@@ -256,12 +258,12 @@ async fn reveal(connector: &dyn Connector, server: &LinkAddress, device_token: &
 }
 
 /// 等主機核准;主機一段時間沒有回答就當成不在了。
-async fn approval(connector: &dyn Connector, server: &LinkAddress, device_token: &str) -> Result<(), Error> {
+async fn approval(connector: &dyn Connector, server: &LinkAddress, device_token: &str, interval: Duration) -> Result<(), Error> {
     let mut heard_at = Instant::now();
-    let mut wait = STATUS_INTERVAL;
+    let mut wait = interval;
     loop {
         sleep(wait).await;
-        wait = STATUS_INTERVAL;
+        wait = interval;
         let request = HttpsRequest {
             method: "GET",
             path: STATUS_PATH,
@@ -611,6 +613,33 @@ mod tests {
         );
         settle().await;
         assert_eq!((host.times("/v1/revoke"), host.opened.lock().unwrap().len()), (0, 0), "收下的憑證不會被撤銷");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_host_is_asked_for_the_approval_every_two_seconds_unless_a_test_asks_for_less() {
+        for (interval, expected) in [(None, Duration::from_secs(6)), (Some(Duration::from_millis(50)), Duration::from_millis(150))] {
+            let mut left = 2;
+            let (host, client) = host_where("/v1/pair/status", move || {
+                let status = if left == 0 { "approved" } else { "pending" };
+                left = i32::max(left - 1, 0);
+                answer(200, json!({"status": status}))
+            });
+            let client = match interval {
+                Some(interval) => client.checking_approval_every(interval),
+                None => client,
+            };
+            let mut pairing = client.pair(&home(), "Laptop").unwrap();
+            assert!(matches!(next(&mut pairing).await, Ok(Stage::WaitingForApproval { .. })));
+            let waiting_since = Instant::now();
+            assert!(matches!(next(&mut pairing).await, Ok(Stage::Approved(_))));
+
+            assert_eq!(host.times("/v1/pair/status"), 3);
+            let waited = waiting_since.elapsed();
+            assert!(
+                waited >= expected && waited < expected + Duration::from_millis(20),
+                "{interval:?}:等了 {waited:?}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

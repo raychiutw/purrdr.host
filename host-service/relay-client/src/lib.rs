@@ -216,6 +216,7 @@ impl Drop for Unclaimed {
 pub struct Client {
     connector: Arc<dyn connector::Connector>,
     accepts: resume::Accepts,
+    approval_interval: std::time::Duration,
 }
 
 impl Default for Client {
@@ -243,6 +244,7 @@ impl Client {
         Client {
             connector: Arc::new(connector::WebSocketConnector::new(installation, ssh)),
             accepts: resume::Accepts::default(),
+            approval_interval: https_pairing::STATUS_INTERVAL,
         }
     }
 
@@ -264,7 +266,15 @@ impl Client {
         Client {
             connector,
             accepts: resume::Accepts::default(),
+            approval_interval: https_pairing::STATUS_INTERVAL,
         }
+    }
+
+    /// 以 HTTPS 配對時,隔多久問主機一次核准了沒。正式版固定 [`https_pairing::STATUS_INTERVAL`]。
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn checking_approval_every(mut self, interval: std::time::Duration) -> Self {
+        self.approval_interval = interval;
+        self
     }
 
     /// 以主機 `purrdr pair` 的配對連結開始配對;連結格式不對立刻回錯誤,其餘結果由 [`Pairing::next`] 依序回報。
@@ -297,7 +307,7 @@ impl Client {
     }
 
     fn start(&self, invitation: pairing::Invitation, device_name: &str) -> Pairing {
-        Pairing::start(self.connector.clone(), invitation, device_name.to_owned())
+        Pairing::start(self.connector.clone(), invitation, device_name.to_owned(), self.approval_interval)
     }
 
     /// 這台電腦上有沒有可以加入的主機服務。

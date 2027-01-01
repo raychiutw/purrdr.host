@@ -56,6 +56,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
             backend: relay.backend(),
             handshake: Some(handshake::handshake(HOST_SECRET)),
             pairing_clock: clock.map(|now| -> purrdr_host_service::relay::PairingClock { Arc::new(move || now.load(Ordering::SeqCst)) }),
+            device_poll: Some(crate::support::APPROVAL_POLL),
         },
     )
     .await;

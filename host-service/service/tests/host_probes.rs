@@ -48,6 +48,11 @@ impl Harness {
         std::fs::write(path, contents).unwrap();
     }
 
+    fn write_seconds_ago(&self, relative: &str, contents: &str, seconds: u64) {
+        self.write(relative, contents);
+        support::set_written_seconds_ago(&self.home.path().join(relative), seconds);
+    }
+
     async fn installed(&self, read_only: bool) -> Value {
         self.send(json!({"type": "agents.installed", "request_id": "i1"}), read_only).await
     }
@@ -134,10 +139,8 @@ async fn model_catalog_returns_the_embedded_catalog_and_no_cache_when_there_is_n
 #[tokio::test]
 async fn model_catalog_returns_the_newest_claude_cache() {
     let harness = Harness::start().await;
-    harness.write(".claude/cache/model-catalog/aaa-cc.json", r#"{"old":true}"#);
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    harness.write(".claude/cache/model-catalog/bbb-cc.json", r#"{"new":true}"#);
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    harness.write_seconds_ago(".claude/cache/model-catalog/aaa-cc.json", r#"{"old":true}"#, 120);
+    harness.write_seconds_ago(".claude/cache/model-catalog/bbb-cc.json", r#"{"new":true}"#, 60);
     harness.write(".claude/cache/model-catalog/ccc.json", r#"{"not-cc":true}"#);
 
     let reply = harness.catalog(true).await;

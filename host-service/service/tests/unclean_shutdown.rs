@@ -307,12 +307,12 @@ mod real_process {
     #[allow(unsafe_code)] // 對自己啟動的子程序送 SIGTERM。
     fn sigterm_during_the_startup_window_is_still_a_clean_shutdown() {
         let state = TempDirectory::new("unclean-early-signal");
-        // running.json 寫好之後、進入等待之前還有一段啟動工作;這裡拉長它,讓訊號一定落在窗口內。
+        // running.json 寫好之後、進入等待之前還有一段啟動工作;這裡拉長它,讓訊號落在窗口內(每 50 毫秒看一次,餘裕約 2 秒)。
         let mut child = Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"))
             .args(["--port", "0", "--state-dir"])
             .arg(&state.0)
             .env("HERDR_SOCKET_PATH", "purrdr-unclean-missing-socket")
-            .env("PURRDR_TEST_STARTUP_DELAY_MS", "4000")
+            .env("PURRDR_TEST_STARTUP_DELAY_MS", "2000")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

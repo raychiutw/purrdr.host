@@ -34,6 +34,10 @@ pub struct RelayRuntime {
     /// 整合測試是外部 crate,所以得保持 `pub`,但不屬於對外介面。
     #[doc(hidden)]
     pub pairing_clock: Option<PairingClock>,
+    /// 僅供測試縮短:隔多久查一次裝置檔(別的行程會改它)。正式版不設:等核准時用 [`pairing_service::OUTCOME_POLL`],
+    /// 對照 app 金鑰用 [`supervisor::APP_KEYS_POLL`]。
+    #[doc(hidden)]
+    pub device_poll: Option<std::time::Duration>,
 }
 
 /// 單調時鐘,回傳毫秒。

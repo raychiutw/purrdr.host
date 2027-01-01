@@ -19,7 +19,7 @@ pub mod relay_host;
 
 mod bridge_round;
 mod limits;
-pub use limits::{HANG_LIMIT, quiet_window};
+pub use limits::{APPROVAL_POLL, HANG_LIMIT, quiet_window};
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -84,30 +84,32 @@ fn is_under_system_temporary_location(directory: &Path) -> bool {
 }
 
 thread_local! {
-    static PATIENT_HERDR_REQUESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HERDR_REQUEST_TIMEOUT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
-/// 存活期間,這個測試啟動的主機服務不讓 herdr 請求逾時。`wait_for_request` 需要它:
-/// 否則卡住的請求 10 秒就逾時,主機之後的重讀會讓它誤判為有發。
-pub struct PatientHerdrRequests(());
+/// 存活期間,這個測試啟動的主機服務改用指定的 herdr 請求逾時。
+pub struct HerdrRequestTimeout(());
 
-impl Drop for PatientHerdrRequests {
+impl Drop for HerdrRequestTimeout {
     fn drop(&mut self) {
-        PATIENT_HERDR_REQUESTS.set(false);
+        HERDR_REQUEST_TIMEOUT.set(None);
     }
 }
 
-pub fn patient_herdr_requests() -> PatientHerdrRequests {
-    PATIENT_HERDR_REQUESTS.set(true);
-    PatientHerdrRequests(())
+pub fn herdr_requests_time_out_after(timeout: Duration) -> HerdrRequestTimeout {
+    HERDR_REQUEST_TIMEOUT.set(Some(timeout));
+    HerdrRequestTimeout(())
+}
+
+/// 不讓 herdr 請求逾時。`wait_for_request` 需要它:否則卡住的請求 10 秒就逾時,主機之後的重讀會讓它誤判為有發。
+pub fn patient_herdr_requests() -> HerdrRequestTimeout {
+    herdr_requests_time_out_after(HANG_LIMIT * 2)
 }
 
 fn herdr_request_timeout() -> Duration {
-    if PATIENT_HERDR_REQUESTS.get() {
-        HANG_LIMIT * 2
-    } else {
-        purrdr_host_service::herdr_client::DEFAULT_REQUEST_TIMEOUT
-    }
+    HERDR_REQUEST_TIMEOUT
+        .get()
+        .unwrap_or(purrdr_host_service::herdr_client::DEFAULT_REQUEST_TIMEOUT)
 }
 
 /// 從真實主機錄下的 herdr 回應(repo 根目錄的 `fixtures/herdr-0.9.5/`)。
@@ -356,7 +358,10 @@ impl FakeHerdr {
     /// 等第 `count` 次 `method`;等不到代表主機沒有向 herdr 發這個請求(測試要的就是「有發」)就失敗。
     /// 呼叫端要在啟動主機服務前持有 [`patient_herdr_requests`]。
     pub async fn wait_for_request(&self, method: &str, count: usize, message: &str) {
-        assert!(PATIENT_HERDR_REQUESTS.get(), "wait_for_request 需要先 patient_herdr_requests()");
+        assert!(
+            HERDR_REQUEST_TIMEOUT.get().is_some_and(|timeout| timeout > HANG_LIMIT),
+            "wait_for_request 需要先 patient_herdr_requests()"
+        );
         let deadline = tokio::time::Instant::now() + HANG_LIMIT;
         while self.count(method) < count {
             assert!(tokio::time::Instant::now() < deadline, "{message}");
@@ -536,11 +541,19 @@ fn listen(socket: &HerdrSocket, shared: Arc<FakeHerdrState>) {
     });
 }
 
+/// 把檔案時間設成 `seconds` 秒前,先後明確(`sh` 的 `-nt` 可能只比到秒),不必真的等。
+pub fn set_written_seconds_ago(path: &std::path::Path, seconds: u64) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(seconds))
+        .unwrap();
+}
+
 /// 協定測試的位元組通道：直連的 TCP 或橋接程序的 stdio。
 pub trait ByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for T {}
 
 /// `PURRDR_TEST_TRANSPORT=bridge` 時，協定測試改經主機橋接連線(raychiutw/purrdr.host#119)。
+/// 每個會走橋接的測試都要問這裡,所以順便確認橋接那一輪會重跑它;不會就讓測試失敗。
 pub fn connects_through_bridge() -> bool {
     bridge_round::assert_repeats_this_test();
     std::env::var("PURRDR_TEST_TRANSPORT").is_ok_and(|transport| transport == "bridge")

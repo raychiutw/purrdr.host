@@ -599,6 +599,11 @@ mod launcher_script {
         }
 
         #[cfg(target_os = "macos")]
+        fn written_seconds_ago(&self, relative: &str, seconds: u64) {
+            crate::support::set_written_seconds_ago(&self.harness.path(relative), seconds);
+        }
+
+        #[cfg(target_os = "macos")]
         /// 假的 `herdr pane get`:印出一個 pane,標題取自 `FAKE_TITLE`;`FAKE_PANE_GONE=1` 時像 pane 不存在一樣失敗。
         fn install_fake_herdr(&self) {
             let path = self.real_bin.join("herdr");
@@ -767,7 +772,8 @@ mod launcher_script {
     async fn on_macos_a_marker_newer_than_the_config_brings_back_no_daemon() {
         let scene = scene().await;
         scene.write_config(".codex/config.toml", TITLE_CONFIG);
-        std::thread::sleep(std::time::Duration::from_millis(1100));
+        scene.written_seconds_ago(".codex/config.toml", 60);
+        scene.written_seconds_ago("real-bin/codex", 60);
         scene.harness.write(MARKER, "");
 
         let (_, lines) = scene.run(&PANE, &["resume"]);
@@ -779,8 +785,9 @@ mod launcher_script {
     #[tokio::test]
     async fn on_macos_a_marker_older_than_the_config_is_ignored_because_the_setting_changed() {
         let scene = scene().await;
+        scene.written_seconds_ago("real-bin/codex", 120);
         scene.harness.write(MARKER, "");
-        std::thread::sleep(std::time::Duration::from_millis(1100));
+        scene.written_seconds_ago(MARKER, 60);
         scene.write_config(".codex/config.toml", TITLE_CONFIG);
 
         let (_, lines) = scene.run(&PANE, &["resume"]);
@@ -793,8 +800,10 @@ mod launcher_script {
     async fn on_macos_a_marker_older_than_the_codex_binary_is_ignored_because_codex_was_upgraded() {
         let scene = scene().await;
         scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.written_seconds_ago(".codex/config.toml", 120);
+        scene.written_seconds_ago("real-bin/codex", 120);
         scene.harness.write(MARKER, "");
-        std::thread::sleep(std::time::Duration::from_millis(1100));
+        scene.written_seconds_ago(MARKER, 60);
         let real = scene.real_bin.join("codex");
         let contents = std::fs::read(&real).unwrap();
         std::fs::write(&real, contents).unwrap();
@@ -811,6 +820,10 @@ mod launcher_script {
         ("PURRDR_CODEX_TITLE_WAIT", "2"),
         ("FAKE_CODEX_SLEEP", "5"),
     ];
+
+    /// 以 [`WATCH`] 執行完之後還要看多久:執行本身等假的 Codex 睡完 5 秒,看標題的 2 秒期限早就過了,只留給背景的收尾。
+    #[cfg(target_os = "macos")]
+    const AFTER_WATCH: std::time::Duration = std::time::Duration::from_secs(1);
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
@@ -869,10 +882,7 @@ mod launcher_script {
 
         scene.run(&environment, &["resume"]);
 
-        assert!(
-            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
-            "標題有 thread ID:不能留標記"
-        );
+        assert!(!scene.wait_for_marker(quiet_window(AFTER_WATCH)).await, "標題有 thread ID:不能留標記");
     }
 
     #[cfg(target_os = "macos")]
@@ -895,49 +905,66 @@ mod launcher_script {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn on_macos_only_the_interactive_entry_points_start_the_title_watcher() {
-        for (arguments, expects_marker) in [
-            (vec![], true),
-            (vec!["resume"], true),
-            (vec!["fork"], true),
-            (vec!["--search"], true),
+        let interactive: &[&[&str]] = &[
+            &[],
+            &["resume"],
+            &["fork"],
+            &["--search"],
             // 帶值的旗標:值不是子命令,仍是互動式 TUI。
-            (vec!["--model", "gpt-5"], true),
-            (vec!["-c", "model=x", "--search"], true),
-            (vec!["--model", "gpt-5", "resume"], true),
-            (vec!["hello world"], true),
-            (vec!["exec", "hi"], false),
-            (vec!["e", "hi"], false),
-            (vec!["review"], false),
-            (vec!["mcp", "list"], false),
-            (vec!["mcp-server"], false),
-            (vec!["app-server"], false),
-            (vec!["app"], false),
-            (vec!["login"], false),
-            (vec!["logout"], false),
-            (vec!["proxy"], false),
-            (vec!["completion", "zsh"], false),
-            (vec!["apply"], false),
-            (vec!["a"], false),
-            (vec!["cloud"], false),
-            (vec!["debug"], false),
-            (vec!["features", "list"], false),
-            (vec!["sandbox"], false),
-        ] {
+            &["--model", "gpt-5"],
+            &["-c", "model=x", "--search"],
+            &["--model", "gpt-5", "resume"],
+            &["hello world"],
+        ];
+        let not_interactive: &[&[&str]] = &[
+            &["exec", "hi"],
+            &["e", "hi"],
+            &["review"],
+            &["mcp", "list"],
+            &["mcp-server"],
+            &["app-server"],
+            &["app"],
+            &["login"],
+            &["logout"],
+            &["proxy"],
+            &["completion", "zsh"],
+            &["apply"],
+            &["a"],
+            &["cloud"],
+            &["debug"],
+            &["features", "list"],
+            &["sandbox"],
+        ];
+
+        for (arguments, scene) in watched_at_once(interactive).await {
+            assert!(scene.wait_for_marker(HANG_LIMIT).await, "{arguments:?}");
+        }
+        let scenes = watched_at_once(not_interactive).await;
+        tokio::time::sleep(quiet_window(AFTER_WATCH)).await;
+        for (arguments, scene) in scenes {
+            assert!(!scene.harness.path(MARKER).exists(), "{arguments:?}");
+        }
+    }
+
+    /// 每組參數各在自己的家目錄執行一次,標題都沒有 thread ID;同時跑,一起等假的 Codex 結束。
+    #[cfg(target_os = "macos")]
+    async fn watched_at_once<'a>(cases: &[&'a [&'a str]]) -> Vec<(&'a [&'a str], Scene)> {
+        let mut scenes = Vec::new();
+        for arguments in cases {
             let scene = scene().await;
             scene.write_config(".codex/config.toml", TITLE_CONFIG);
             scene.install_fake_herdr();
-            let mut environment = WATCH.to_vec();
-            environment.push(("FAKE_TITLE", "spinner project"));
-
-            scene.run(&environment, &arguments);
-
-            let limit = if expects_marker {
-                HANG_LIMIT
-            } else {
-                quiet_window(std::time::Duration::from_secs(5))
-            };
-            assert_eq!(scene.wait_for_marker(limit).await, expects_marker, "{arguments:?}");
+            scenes.push((*arguments, scene));
         }
+        let mut environment = WATCH.to_vec();
+        environment.push(("FAKE_TITLE", "spinner project"));
+        std::thread::scope(|threads| {
+            for (arguments, scene) in &scenes {
+                let environment = &environment;
+                threads.spawn(move || scene.run(environment, arguments));
+            }
+        });
+        scenes
     }
 
     #[cfg(target_os = "macos")]
@@ -954,10 +981,7 @@ mod launcher_script {
 
         scene.run(&environment, &["resume"]);
 
-        assert!(
-            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
-            "冒號後有空白的 JSON 也要讀得到標題"
-        );
+        assert!(!scene.wait_for_marker(quiet_window(AFTER_WATCH)).await, "冒號後有空白的 JSON 也要讀得到標題");
     }
 
     #[cfg(target_os = "macos")]
@@ -971,10 +995,7 @@ mod launcher_script {
 
         scene.run(&environment, &["resume"]);
 
-        assert!(
-            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
-            "看不懂的輸出:不下結論、不寫標記"
-        );
+        assert!(!scene.wait_for_marker(quiet_window(AFTER_WATCH)).await, "看不懂的輸出:不下結論、不寫標記");
     }
 
     #[cfg(target_os = "macos")]
@@ -984,18 +1005,12 @@ mod launcher_script {
         scene.write_config(".codex/config.toml", TITLE_CONFIG);
         let mut environment = WATCH.to_vec();
         scene.run(&environment, &["resume"]);
-        assert!(
-            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
-            "找不到 herdr:無從驗證,不寫標記"
-        );
+        assert!(!scene.wait_for_marker(quiet_window(AFTER_WATCH)).await, "找不到 herdr:無從驗證,不寫標記");
 
         scene.install_fake_herdr();
         environment.push(("FAKE_PANE_GONE", "1"));
         scene.run(&environment, &["resume"]);
-        assert!(
-            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
-            "pane 已不存在:不寫標記"
-        );
+        assert!(!scene.wait_for_marker(quiet_window(AFTER_WATCH)).await, "pane 已不存在:不寫標記");
     }
 
     #[cfg(target_os = "macos")]
@@ -1030,7 +1045,7 @@ mod launcher_script {
         scene.run(&environment, &["resume"]);
 
         assert!(
-            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
+            !scene.wait_for_marker(quiet_window(AFTER_WATCH)).await,
             "沒有設定 thread-id(--no-daemon):沒有東西要驗證"
         );
     }
@@ -1039,17 +1054,17 @@ mod launcher_script {
     #[tokio::test]
     async fn on_macos_a_successful_launch_clears_an_old_marker() {
         let scene = scene().await;
+        scene.written_seconds_ago("real-bin/codex", 120);
         scene.harness.write(MARKER, "");
-        std::thread::sleep(std::time::Duration::from_millis(1100));
+        scene.written_seconds_ago(MARKER, 60);
         scene.write_config(".codex/config.toml", TITLE_CONFIG);
         scene.install_fake_herdr();
         let mut environment = WATCH.to_vec();
         environment.push(("FAKE_TITLE", "019e5c1a-2b3c-7d4e-8f9a-1b2c3d4e5f60"));
 
         scene.run(&environment, &["resume"]);
-        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
 
-        assert!(!scene.harness.path(MARKER).exists());
+        assert!(!scene.wait_for_marker(quiet_window(AFTER_WATCH)).await);
     }
 
     #[tokio::test]
