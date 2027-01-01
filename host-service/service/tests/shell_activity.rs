@@ -12,6 +12,7 @@ use crate::support::HANG_LIMIT;
 use std::time::Duration;
 
 use purrdr_host_service::agent_observer::ObserverOptions;
+use purrdr_host_service::work_signal::RootKind;
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_observer};
 
@@ -171,24 +172,39 @@ async fn nothing_is_queried_while_there_is_no_shell_pane() {
     );
 }
 
-// 暫停的 tokio 時鐘:1 秒是虛擬時間,輪數只取決於檢查間隔,不受機器負載影響(#354)。
-#[tokio::test(start_paused = true)]
+// 停住時鐘:只有 `advance` 讓時間走,herdr 的真實 socket 多慢都不影響輪數(#354)。
+#[tokio::test]
 async fn the_query_rate_is_bounded_by_the_check_interval() {
     let herdr = herdr_with_shell_panes(busy()).await;
+    let interval = Duration::from_secs(60);
     let options = ObserverOptions {
-        shell_check_interval: Duration::from_millis(200),
+        shell_check_interval: interval,
         ..options()
     };
-    let _service = start_service_with_observer(herdr.socket.clone(), None, None, options).await;
-    herdr.wait_until(|herdr| herdr.open_subscriptions() == 1).await;
-    _service.observer_subscribed().await;
+    let service = start_service_with_observer(herdr.socket.clone(), None, None, options).await;
+    service.observer_subscribed().await;
+    let signal = service.work_signal();
+    let _frozen = support::FrozenClock::freeze();
 
-    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let margin = Duration::from_millis(10);
+    for round in 1..=5 {
+        if round > 1 {
+            tokio::time::advance(interval - margin).await;
+            support::settle().await;
+            assert_eq!(
+                (signal.finished(RootKind::ShellCheck), signal.in_flight(RootKind::ShellCheck)),
+                (round - 1, 0),
+                "間隔還沒到就查了"
+            );
+            tokio::time::advance(margin * 2).await;
+        } else {
+            tokio::time::advance(interval + margin).await;
+        }
+        signal.settled(RootKind::ShellCheck, round).await;
 
-    // 4 個 shell Pane、每 200 毫秒一輪、每輪每個 Pane 最多問一次:1 秒內最多 5 輪。
-    let count = process_info_requests(&herdr).len();
-    assert!(count >= 4, "至少該查過一輪:{count}");
-    assert!(count <= 4 * 5, "查詢頻率超過檢查間隔的上限:{count}");
+        // 4 個 shell Pane,每輪每個 Pane 問一次。
+        assert_eq!(process_info_requests(&herdr).len() as u64, 4 * round);
+    }
 }
 
 #[tokio::test]

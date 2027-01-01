@@ -448,6 +448,11 @@ impl RunningHostService {
         peer
     }
 
+    #[doc(hidden)]
+    pub fn connect_websocket_in_memory(&self) -> tokio::io::DuplexStream {
+        http::serve_in_memory(self.context.clone())
+    }
+
     /// 一直執行到接受連線的迴圈結束(正式執行用)。
     pub async fn wait(&mut self) {
         let _ = (&mut self.accept_loop).await;
