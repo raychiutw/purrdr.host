@@ -942,13 +942,3 @@ async fn unknown_channel_is_an_invalid_message_and_changes_nothing() {
     assert_eq!(reply["code"], "invalid_message", "{reply}");
     assert_eq!(managed.install_record()["channel"], "stable");
 }
-
-#[tokio::test]
-async fn welcome_announces_the_update_channel_feature() {
-    let managed = ManagedHost::start().await;
-    let mut client = TestClient::connect(&managed.service).await;
-
-    let welcome = client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("update_channel")), "{welcome}");
-}

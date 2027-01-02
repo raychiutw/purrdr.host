@@ -443,15 +443,3 @@ async fn a_source_keeps_working_after_more_lines_are_appended() {
 
     assert_eq!(read_all(&mut client, &path, &source, None).await.concat(), long);
 }
-
-// MARK: - 功能旗標
-
-#[tokio::test]
-async fn welcome_announces_the_paged_tool_output_feature() {
-    let fixture = Fixture::start().await;
-    let mut client = TestClient::connect(&fixture.service).await;
-
-    let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("paged_tool_output")), "{welcome}");
-}

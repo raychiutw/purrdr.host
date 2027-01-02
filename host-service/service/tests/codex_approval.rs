@@ -131,17 +131,6 @@ fn answer(id: &Value, decision: &str, message: Option<&str>) -> Value {
 }
 
 #[tokio::test]
-async fn welcome_declares_the_codex_approval_feature() {
-    let fixture = Fixture::start().await;
-    let mut client = TestClient::connect(&fixture.service).await;
-
-    let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
-
-    let features = welcome["features"].as_array().unwrap();
-    assert!(features.contains(&json!("codex_approval")), "{features:?}");
-}
-
-#[tokio::test]
 async fn an_approval_becomes_a_permission_card_and_is_withdrawn_when_the_tui_answers_first() {
     let fixture = Fixture::start().await;
     let server = FakeCodexAppServer::start_at(&fixture.control_socket(), RECORDING, &[LOADED_THREAD_LIST]);

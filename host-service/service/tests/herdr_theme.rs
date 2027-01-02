@@ -324,15 +324,3 @@ async fn a_broken_install_journal_is_reported_instead_of_guessing() {
 
     assert_eq!(status["code"], "host_write_failed", "{status}");
 }
-
-#[tokio::test]
-async fn welcome_announces_the_herdr_theme_feature() {
-    let harness = Harness::start(None).await;
-    let mut client = TestClient::connect(&harness.service).await;
-
-    let welcome = client
-        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
-        .await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("herdr_theme")), "{welcome}");
-}

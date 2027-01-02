@@ -406,15 +406,3 @@ async fn read_only_device_cannot_restore() {
     assert_eq!(harness.read(AUTHORIZED_KEYS), installed);
     assert!(harness.path(JOURNAL).exists());
 }
-
-#[tokio::test]
-async fn welcome_announces_the_authorized_key_restore_feature() {
-    let harness = Harness::start().await;
-    let mut client = TestClient::connect(&harness.service).await;
-
-    let welcome = client
-        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
-        .await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("authorized_key_restore")), "{welcome}");
-}

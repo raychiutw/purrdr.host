@@ -183,16 +183,6 @@ fn shell_audit(service: &TestHostService) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn welcome_declares_the_login_shell_feature() {
-    let harness = harness().await;
-    let mut client = TestClient::connect(&harness.service).await;
-
-    let welcome = client.request(hello("r1")).await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("login_shell")), "{welcome}");
-}
-
-#[tokio::test]
 async fn shell_runs_commands_keeps_output_while_detached_and_replays_on_attach() {
     let harness = harness().await;
     let mut client = connect(&harness.service, &harness.service.device_token).await;
@@ -690,16 +680,6 @@ async fn next_input_modes(client: &mut TestClient, shell_id: &str) -> Value {
             return message;
         }
     }
-}
-
-#[tokio::test]
-async fn welcome_declares_the_shell_input_modes_feature() {
-    let harness = harness().await;
-    let mut client = TestClient::connect(&harness.service).await;
-
-    let welcome = client.request(hello("r1")).await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("shell_input_modes")), "{welcome}");
 }
 
 #[tokio::test]

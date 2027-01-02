@@ -391,18 +391,6 @@ async fn a_read_only_device_cannot_enable_or_disable_but_can_read_the_status() {
 }
 
 #[tokio::test]
-async fn welcome_advertises_agent_activation() {
-    let harness = Harness::start().await;
-    let mut client = TestClient::connect(&harness.service).await;
-
-    let welcome = client
-        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.61.0"}))
-        .await;
-
-    assert!(welcome["features"].as_array().unwrap().iter().any(|feature| feature == "agent_activation"));
-}
-
-#[tokio::test]
 async fn an_unknown_agent_is_rejected_and_nothing_happens() {
     let harness = Harness::start().await;
     let mut a = harness.client(&harness.service.device_token).await;

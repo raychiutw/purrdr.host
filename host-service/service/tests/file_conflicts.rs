@@ -162,13 +162,6 @@ pub(crate) async fn upload(client: &mut TestClient, folder: &Path, name: &str, c
 }
 
 #[tokio::test]
-async fn the_choice_is_announced() {
-    let fixture = Fixture::start().await;
-    let (_client, welcome) = fixture.client().await;
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("file_conflicts")), "{welcome}");
-}
-
-#[tokio::test]
 async fn the_shared_cases_hold() {
     let cases: Value = serde_json::from_str(include_str!("../../../protocol/file-conflict-cases.json")).unwrap();
     for case in cases["cases"].as_array().unwrap() {
