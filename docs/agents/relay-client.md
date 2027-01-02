@@ -135,7 +135,7 @@
 - 小工具從隱藏讀取到結束都不回顯,結束時丟掉還沒讀的輸入,貼上的多行才不會流進 shell。
 - 部署中繼服務(ADR-0046)不需要連到主機:`Cloudflare`(`cloudflare.rs`)送請求與分辨失敗的原因,`relay_service.rs` 決定步驟。對外只有 `Web` 一個接點,正式的是 `https.rs`,測試換成假的 Cloudflare。權杖只放在送給 `api.cloudflare.com` 的請求;失敗用自己的 `CloudflareError`,不用 `Error`。
 - `deploy_relay` 與 `delete_relay` 重來是安全的,因為每次都從帳號的實際狀態開始;改步驟時要保持這一點,並在 `starting_over_after_being_cut_off_does_not_create_anything_twice` 加上新的中斷點。
-- 中繼服務本體在 `relay-client/relay-service/`,只用 `scripts/sync-relay-service.sh` 更新,不手改;CI 以 `--check` 重新建置比對。
+- 中繼服務本體在 `relay-client/relay-service/`,只用 `scripts/sync-relay-service.sh` 更新,不手改;CI 以 `--check` 重新建置比對。比 `purrdr.server` 的 `master` 舊時 CI 以 `--check-latest` 提醒(只比版本號),不擋合併。
 - 設定碼(`relay_setup_code.rs`)的編碼與檢查碼在 `relay-wire` 的 `setup_code.rs`,主機服務共用;解析只有主機要做,在 `service/src/relay/setup_code.rs`。它含主機中繼金鑰,套件不存也不印;使用端貼到主機的標準輸入,不放進指令。
 - 主機使用中繼的情形與用量用 `Connection::relay`。額度是整個 Cloudflare 帳號共用的,同一個中繼服務的主機要由使用端加起來;`Credentials::relay_address` 只有經中繼連線的才有,其他連線方式的主機看不出用哪一個。
 

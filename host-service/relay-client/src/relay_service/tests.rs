@@ -234,6 +234,7 @@ async fn a_relay_that_is_already_there_is_only_ever_replaced_by_a_newer_one() {
     for (deployed, expected, version) in [
         ("1.4.0", RelayServiceChange::Deployed, relay_service_version()),
         ("2.0.0-beta.1", RelayServiceChange::Deployed, relay_service_version()),
+        ("2.0.0", RelayServiceChange::Deployed, relay_service_version()),
         (relay_service_version(), RelayServiceChange::AlreadyCurrent, relay_service_version()),
         ("99.0.0", RelayServiceChange::NewerDeployed, "99.0.0"),
     ] {
