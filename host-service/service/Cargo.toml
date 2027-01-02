@@ -11,7 +11,7 @@ alacritty_terminal = { version = "0.26.0", default-features = false }
 # 登入 Shell(#208):以 PTY 執行使用者的登入 Shell;Windows 走 ConPTY。MIT。
 portable-pty = "0.9.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
-base64 = "0.22.1"
+base64 = "0.23.1"
 # 主機取檔：開檔後以 handle 取得實際路徑(macOS F_GETPATH、Linux /proc/self/fd、Windows GetFinalPathNameByHandle)。
 filepath = "0.2.0"
 # 更新：解開 Release 壓縮檔(tar.gz、Windows 的 zip)。
