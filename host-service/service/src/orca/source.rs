@@ -829,11 +829,17 @@ impl AgentCreating for OrcaSource {
         async move { creating::projects(&connected?.0).await }.boxed()
     }
 
-    fn options(&self, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> BoxFuture<'static, Result<CreateOptions, ActFailure>> {
+    fn options(
+        &self,
+        kind: AdeCreatableKind,
+        agent: Option<String>,
+        model: Option<String>,
+        workspace: Option<String>,
+    ) -> BoxFuture<'static, Result<CreateOptions, ActFailure>> {
         let connected = self.connected();
         async move {
             let (calls, features) = connected?;
-            creating::options(&calls, features, kind, agent, workspace).await
+            creating::options(&calls, features, kind, agent, model, workspace).await
         }
         .boxed()
     }

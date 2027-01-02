@@ -53,6 +53,7 @@ fn creation() -> Creation {
                     default_effort: Some("high".to_owned()),
                     effort_options: vec!["low".to_owned(), "high".to_owned()],
                     chat_effort_options: Some(vec!["ultra".to_owned()]),
+                    effort_options_unknown: None,
                     unavailable_permission_modes: Some(vec!["auto".to_owned(), "later".to_owned()]),
                 }]),
                 permission_modes: ["normal", "plan", "later"].map(str::to_owned).to_vec(),
