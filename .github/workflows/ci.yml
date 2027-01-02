@@ -74,6 +74,7 @@ jobs:
           scripts/tests/ci-plan-test.sh
           scripts/tests/ci-cache-key-test.sh
           scripts/tests/verified-tree-test.sh
+          scripts/tests/sync-relay-service-test.sh
 
       # 發行 workflow 的觸發條件與發不發行的判斷(含 release/* 與試跑)。
       - name: 發行流程測試
@@ -89,6 +90,15 @@ jobs:
       - name: 中繼服務的來源
         if: steps.verified.outputs.verified != 'true'
         run: scripts/sync-relay-service.sh --check
+
+      # 副本比 purrdr.server master 舊時只提醒(註解與 job summary),不擋合併;連不到時說「無法確認」。
+      # 腳本自己 30 秒就放棄並以 0 結束;continue-on-error 是最後防線,提醒本身出錯也不能擋下 PR。
+      - name: 中繼服務是否過期
+        # 連不到來源時上一步會先失敗,這一步仍要說出原因。
+        if: ${{ !cancelled() && steps.verified.outputs.verified != 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: scripts/sync-relay-service.sh --check-latest
 
       # 終端機延遲量測腳本(#198):統計、WebSocket framing 與 --dry-run,不起任何程序。
       - name: 終端機延遲量測腳本測試
