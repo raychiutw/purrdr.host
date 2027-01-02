@@ -50,14 +50,16 @@ unicode-segmentation = "1.12.0"
 # Codex 即時層(raychiutw/purrdr.host#206):以 WebSocket 連 Codex daemon 的 unix control socket(測試的假 daemon 本來就用它)。
 tokio-tungstenite.workspace = true
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets"] }
-# 更新：向 GitHub Release 取版本與下載(rustls、ring)。
-ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+# 更新：向 GitHub Release 取版本與下載(rustls、ring)。3.6 起只能配 rustls 0.23.48 以上,且預設改用 aws-lc-rs,見下面的 rustls。
+ureq = { version = ">=3.5.2, <3.6", default-features = false, features = ["rustls"] }
 # app 的 WebSocket(axum 內建的不支援 permessage-deflate);zlib 讓 server_max_window_bits 協商正確。
 # tls／rustls-ring:中繼模式(#219)主機服務當 WebSocket client 連中繼服務的 wss://(rustls 與 ring 已在相依樹內)。
 yawc = { version = "0.5.0", default-features = false, features = ["axum", "zlib", "tls", "rustls-ring"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# 0.23.48 起 ring 後端標為 deprecated(沒有後量子金鑰交換)。換成 aws-lc-rs 會牽動五個發行 target 的建置與 TLS 行為,決定之前先停在 0.23.47。
+# relay-client 不寫上限:purrdr.desktop 也用它,已經在 0.23.49。
+rustls = { version = ">=0.23.46, <0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 
 [target.'cfg(unix)'.dependencies]
