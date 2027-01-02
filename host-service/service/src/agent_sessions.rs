@@ -150,7 +150,7 @@ impl Listing {
                     sessions,
                 }
             }
-            SourceChange::Changed(session) => match self.sessions.iter_mut().find(|known| known.key == session.key) {
+            SourceChange::Changed(session) | SourceChange::CaughtUp(session) => match self.sessions.iter_mut().find(|known| known.key == session.key) {
                 Some(known) => *known = *session,
                 None => self.sessions.push(*session),
             },
@@ -633,7 +633,7 @@ impl ConnectionSessions {
                     workspace_id: String::new(),
                     tab_id: String::new(),
                     agent: session.agent.clone(),
-                    status: sendable_status(is_available.then_some(session.status)),
+                    status: sendable_status(is_available.then(|| session.shown_status())),
                     title: session.title.clone(),
                     title_is_default: Some(session.title.is_none()),
                     session_title: session.title.clone(),

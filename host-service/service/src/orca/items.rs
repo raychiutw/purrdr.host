@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 
 use super::calls::{CallFailure, OrcaCalls};
 use crate::agent_source::{
-    ActFailure, ActResult, Answer, Outcome, QuestionReply, RequestContent, RequestEnd, SourceQuestion, SourceQuestionOption, SourceRequest,
+    ASIDE_REQUEST_PREFIX, ActFailure, ActResult, Answer, Outcome, QuestionReply, RequestContent, RequestEnd, SourceQuestion, SourceQuestionOption,
+    SourceRequest,
 };
 use crate::running_service::unix_millis;
 use crate::text_format::hex;
 
-const KEY_PREFIX: &str = "bot-item:";
 /// Orca 一個項目最多問幾題(`BOT_ITEM_ASK_LIMITS.questions`)。
 const MAX_QUESTIONS: usize = 5;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -23,7 +23,7 @@ const DOES_NOT_FIT: &str = "the answer does not fit this request";
 pub(super) type Asked = Vec<(String, SourceRequest)>;
 
 pub(super) fn is_item(request: &str) -> bool {
-    request.starts_with(KEY_PREFIX)
+    request.starts_with(ASIDE_REQUEST_PREFIX)
 }
 
 /// 讀 `bot` 的「需要你」項目。
@@ -58,7 +58,7 @@ fn asked(bot: &str, item: &Value, now: u64) -> Option<(String, SourceRequest)> {
         return None;
     }
     let request = SourceRequest {
-        key: format!("{KEY_PREFIX}{bot}:{uid}:{event}"),
+        key: format!("{ASIDE_REQUEST_PREFIX}{bot}:{uid}:{event}"),
         revision: questions.len().to_string(),
         content: RequestContent::Question { questions },
     };
@@ -98,7 +98,7 @@ struct Key<'a> {
 }
 
 fn parts(request: &str) -> Option<Key<'_>> {
-    let (bot, rest) = request.strip_prefix(KEY_PREFIX)?.split_once(':')?;
+    let (bot, rest) = request.strip_prefix(ASIDE_REQUEST_PREFIX)?.split_once(':')?;
     let (item, event) = rest.rsplit_once(':')?;
     Some(Key { bot, item, event })
 }

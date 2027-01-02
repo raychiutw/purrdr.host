@@ -148,20 +148,85 @@ async fn waiting_and_finishing_are_pushed_once_with_the_existing_shape_and_mutes
 /// Bot 的項目上有問題要回答,那段對話算「需要你」(raychiutw/purrdr.host#627)。
 #[tokio::test]
 async fn a_question_on_a_needs_you_item_is_pushed_once_as_waiting() {
-    const HOME: &str = "00000000-0000-4000-8000-0000000000c1";
-    let setup = Setup::start(LONG, |orca| {
-        orca.add_bot("Rose", HOME);
-        orca.change_row("chat-a", json!({ "worktreeId": format!("folder:{HOME}"), "workspace": HOME }));
-    })
-    .await;
+    let setup = Setup::start(LONG, bot_chat).await;
     setup.becomes(json!({"status": "idle"}), "idle").await;
 
-    let decisions = json!([{ "question": "Merge?", "replies": [{ "label": "Yes", "recommended": false }] }]);
-    setup.orca.put_item_question("item-1", "Rose", "chat-a", "e1", decisions);
+    ask_on_item(&setup.orca);
     setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
 
     let pushes = setup.pushes(1).await;
     assert_eq!((&pushes[0]["status"], &pushes[0]["pane"]), (&json!("blocked"), &json!("orca:chat-a")));
+}
+
+/// Bot 在 chat-a 有一個要回答的項目問題。
+const ITEM_HOME: &str = "00000000-0000-4000-8000-0000000000c1";
+
+fn bot_chat(orca: &FakeOrca) {
+    orca.add_bot("Rose", ITEM_HOME);
+    orca.change_row("chat-a", json!({ "worktreeId": format!("folder:{ITEM_HOME}"), "workspace": ITEM_HOME }));
+}
+
+fn ask_on_item(orca: &FakeOrca) {
+    let decisions = json!([{ "question": "Merge?", "replies": [{ "label": "Yes", "recommended": false }] }]);
+    orca.put_item_question("item-1", "Rose", "chat-a", "e1", decisions);
+}
+
+/// 主機重啟時原本就在等的項目問題,清單先送出、之後才讀到,也不是新變化:
+/// 和對話裡的提問一樣,不再推播一次。
+#[tokio::test]
+async fn an_item_question_already_waiting_at_start_is_not_pushed_again() {
+    let setup = Setup::start(LONG, |orca| {
+        bot_chat(orca);
+        ask_on_item(orca);
+        orca.hold_replies("bots.items.owner.list");
+    })
+    .await;
+
+    setup.orca.release_held_replies();
+    setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+
+    assert!(setup.keys(0).await.is_empty());
+}
+
+/// 做完之後才出現、又在別處收掉的項目問題:不能把同一次「做完」再通知一次。
+#[tokio::test]
+async fn withdrawing_an_item_question_does_not_push_done_again() {
+    let setup = Setup::start(LONG, bot_chat).await;
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "idle", "turnOutcome": "success"}), "done").await;
+    setup.pushes(1).await;
+    ask_on_item(&setup.orca);
+    setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
+    setup.pushes(2).await;
+
+    setup.orca.comment_elsewhere("item-1", "Yes");
+    setup.reaches("done", |list| list["agents"][0]["status"] == "done").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let pushed = setup.pushes(2).await;
+    let statuses: Vec<&Value> = pushed.iter().map(|push| &push["status"]).collect();
+    assert_eq!(statuses, [&json!("done"), &json!("blocked")]);
+}
+
+/// 項目問題不擋住 Agent 這一輪:做完時排隊的訊息照樣送出。
+#[tokio::test]
+async fn a_queued_message_is_sent_when_the_turn_ends_with_an_item_question_waiting() {
+    let setup = Setup::start(LONG, bot_chat).await;
+    setup.becomes(json!({"status": "working"}), "working").await;
+    let mut client = hello(&setup.service, &setup.service.device_token, Some(true)).await;
+    let queue = json!({"type": "queue.add", "request_id": "queue", "pane_id": "orca:chat-a", "text": "跑測試", "expected_session": "session-a"});
+    assert_eq!(client.request(queue).await["type"], "queue.add.result");
+    ask_on_item(&setup.orca);
+    setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
+
+    setup.orca.change_summary("session-a", json!({"status": "idle", "turnOutcome": "success"}));
+
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while setup.orca.actions().is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(setup.orca.actions().len(), 1, "排隊的訊息沒有送出");
 }
 
 /// 只有安靜回覆的那一輪不通知;同一段對話之後需要使用者、或真的有話要說時照常通知。

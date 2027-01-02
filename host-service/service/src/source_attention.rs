@@ -90,7 +90,8 @@ pub(crate) struct SourceAttention {
     source: Arc<dyn AgentSource>,
     pushes: SourcePushes,
     detector: AttentionDetector,
-    statuses: HashMap<String, AgentStatus>,
+    /// 每段對話上次顯示的狀態與 Agent 真正的狀態。
+    statuses: HashMap<String, (AgentStatus, AgentStatus)>,
     has_listed: bool,
 }
 
@@ -123,6 +124,7 @@ impl SourceAttention {
                 }
             }
             SourceChange::Changed(session) => self.update(session, true, true),
+            SourceChange::CaughtUp(session) => self.update(session, false, false),
             SourceChange::Removed { key } => {
                 self.statuses.remove(key);
                 self.detector.status(key, status_name(AgentStatus::Idle), Instant::now());
@@ -131,7 +133,7 @@ impl SourceAttention {
     }
 
     fn update(&mut self, session: &SourceSession, is_live: bool, may_push: bool) {
-        let status = session.status;
+        let status = session.shown_status();
         if matches!(status, AgentStatus::Unknown | AgentStatus::Unrecognized) {
             return;
         }
@@ -145,8 +147,11 @@ impl SourceAttention {
         } else {
             self.detector.snapshot_status(&session.key, status_name(status), now);
         }
-        let previous = self.statuses.insert(session.key.clone(), status);
-        let is_news = previous != Some(status) && (previous.is_some() || status == AgentStatus::Blocked);
+        let previous = self.statuses.insert(session.key.clone(), (status, session.status));
+        let shown = previous.map(|(shown, _)| shown);
+        // 只是收掉了項目提問、Agent 早就做完了:那次「做完」不再通知。
+        let is_withdrawal = status == AgentStatus::Done && previous == Some((AgentStatus::Blocked, AgentStatus::Done));
+        let is_news = !is_withdrawal && shown != Some(status) && (shown.is_some() || status == AgentStatus::Blocked);
         if may_push
             && is_news
             && let Some(kind) = direct_status(status)
@@ -157,7 +162,9 @@ impl SourceAttention {
 
     pub(crate) fn remind(&mut self, sessions: &[SourceSession]) {
         for key in self.detector.reminders(Instant::now()) {
-            let waiting = sessions.iter().find(|session| session.key == key && session.status == AgentStatus::Blocked);
+            let waiting = sessions
+                .iter()
+                .find(|session| session.key == key && session.shown_status() == AgentStatus::Blocked);
             if let Some(session) = waiting {
                 self.pushes.send(&self.source, session, "reminder", None);
             }

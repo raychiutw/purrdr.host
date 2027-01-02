@@ -635,13 +635,12 @@ impl Terminal {
     }
 }
 
-/// 項目上有還沒回答的問題,這段對話就算「需要你」,也能回答。
+/// 項目上還沒回答的問題掛到這段對話上,讓它能回答;「需要你」由 `SourceSession::shown_status` 算。
 fn with_item_requests<'a>(mut session: SourceSession, asked: impl Iterator<Item = &'a SourceRequest>) -> SourceSession {
     let mut asked = asked.peekable();
     if asked.peek().is_none() {
         return session;
     }
-    session.status = AgentStatus::Blocked;
     if !session.capabilities.contains(&AgentCapability::Answer) {
         let attach = session.capabilities.iter().position(|capability| *capability == AgentCapability::Attach);
         let at = attach.unwrap_or(session.capabilities.len());

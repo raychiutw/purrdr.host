@@ -216,6 +216,26 @@ async fn a_chat_question_and_an_item_question_are_both_answerable() {
     assert_eq!(orca.requests("agentSession.respondToQuestion").len(), 1);
 }
 
+/// Orca 一時讀不到項目,提問不能收掉又重開(重開會再推播一次)。
+#[tokio::test]
+async fn a_failed_item_read_keeps_the_question() {
+    let orca = bot_chat().await;
+    orca.put_item_question("item-1", "Rose", "chat-a", "e1", merge_or_wait());
+    let (_service, mut client) = app(&orca).await;
+    let first = asked(&mut client).await;
+    let read = orca.requests("bots.items.owner.list").len();
+
+    orca.refuse_with("bots.items.owner.list", "runtime_error");
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while orca.requests("bots.items.owner.list").len() < read + 2 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let now = pending(&mut client).await;
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0]["agent_request_id"], first["agent_request_id"]);
+}
+
 #[tokio::test]
 async fn an_unknown_result_is_reported_and_not_resent() {
     let orca = bot_chat().await;

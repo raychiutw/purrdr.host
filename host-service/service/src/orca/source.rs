@@ -71,6 +71,8 @@ struct State {
     watchers: Vec<mpsc::UnboundedSender<SourceChange>>,
     /// 上次問到的 Bot 與項目上的提問,跨連線保留。
     bots: KnownBots,
+    /// 啟動後讀到過項目了;第一次讀到的是原本就在等的提問。
+    has_read_items: bool,
     /// 上次問到的新群組,跨連線保留。
     new_groups: Vec<NewGroup>,
 }
@@ -193,6 +195,10 @@ impl OneRead<BotsRead> {
     }
 }
 
+fn is_absent(code: &str) -> bool {
+    matches!(code, "not_found" | "method_not_found" | "method_not_supported" | "unauthorized")
+}
+
 /// 每個 Bot 項目上還沒回答的提問;`None` 是這次沒讀到。
 type ItemsRead = Vec<(String, Option<items::Asked>)>;
 
@@ -208,8 +214,8 @@ impl OneRead<ItemsRead> {
             for bot in bots {
                 let asked = match items::open(&calls, &bot, timeout).await {
                     Ok(asked) => Some(asked),
-                    // Orca 明確拒絕(例如 Bot 不見了)就是沒有;沒回應不算。
-                    Err(CallFailure::Refused(_)) => Some(Vec::new()),
+                    // Bot 不見了或不給讀就是沒有;其他失敗可能只是一時的,收掉提問會再推播一次。
+                    Err(CallFailure::Refused(code)) if is_absent(&code) => Some(Vec::new()),
                     Err(_) => None,
                 };
                 read.push((bot, asked));
@@ -259,7 +265,7 @@ impl State {
         self.announce(&change);
     }
 
-    fn update(&mut self, chats: &Chats) {
+    fn update(&mut self, chats: &Chats, is_catching_up: bool) {
         chats.new_groups().clone_into(&mut self.new_groups);
         let Some(Current::Listed {
             sessions: known,
@@ -279,7 +285,12 @@ impl State {
         }
         for session in sessions {
             if !previous.contains(&session) {
-                self.announce(&SourceChange::Changed(Box::new(session)));
+                let session = Box::new(session);
+                self.announce(&if is_catching_up {
+                    SourceChange::CaughtUp(session)
+                } else {
+                    SourceChange::Changed(session)
+                });
             }
         }
     }
@@ -405,6 +416,7 @@ impl OrcaSource {
         loop {
             let mut changed = None;
             let mut is_time_to_read = false;
+            let mut is_catching_up = false;
             tokio::select! {
                 event = next_status(&mut statuses) => {
                     let event = event?;
@@ -443,6 +455,7 @@ impl OrcaSource {
                     }
                 }
                 read = item_asks.next() => {
+                    is_catching_up = !std::mem::replace(&mut self.state().has_read_items, true);
                     for (bot, asked) in read {
                         chats.set_item_asks(bot, asked);
                     }
@@ -489,7 +502,7 @@ impl OrcaSource {
             asking = still_asking;
             prompts.watch_only(&chats.asking_terminals());
             self.state().bots = chats.known_bots();
-            self.state().update(&chats);
+            self.state().update(&chats, is_catching_up);
         }
     }
 

@@ -38,6 +38,7 @@
   - 動作帶著主機看到的對話與請求版本,與來源現在的不同就回 `Changed`。請求已被別處回答(`AnsweredElsewhere`)與已不存在(`Gone`)要分得出來。
   - 請求從清單消失時,主機先等進行中的回答有結果,再用 `request_end` 問來源它怎麼結束,才通知所有裝置(`answered`、`answered_on_terminal`、`gone`)。來源答不出來、斷線或 5 秒沒回應都當成 `gone`。
   - 送訊息不可以順帶回答正在等的請求。
+  - Agent 放在這一輪之外等回答的問題(Orca Bot 的項目提問,#627)用 `ASIDE_REQUEST_PREFIX` 開頭的請求鍵:對話顯示「需要你」並推播,`SourceSession.status` 仍是 Agent 真正的狀態,排隊訊息與切換設定照它走;只是收掉這種提問不再推一次「完成」。
   - 核准與提問放在 `SourceSession.requests`,選項的文字、順序、語意都用工具給的;工具沒說語意就是 `other`。
   - 看不完整、看不懂的請求不放進 `requests`,也不讓使用者在不知情下核准。在等人(`blocked`)卻沒有任何能在這裡回答的請求時,來源收回 `Answer`;app 看到 `blocked` 而沒有 `answer`,就請使用者到那個工具處理。
 - **新增的規則**(`creating`,#524):

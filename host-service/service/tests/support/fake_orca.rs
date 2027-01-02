@@ -1110,7 +1110,7 @@ impl FakeOrca {
         self.change_chats(|chats| chats.groups.clear());
     }
 
-    /// `bot` 的「需要你」項目,掛在 `chat` 這段對話上;`decisions` 是 `(題目, 選項, 建議的序號, 複選)`。
+    /// `decisions` 是 Orca 的格式:`[{question, multi?, replies: [{label, detail?, recommended}]}]`。
     pub fn put_item_question(&self, uid: &str, bot: &str, chat: &str, event: &str, decisions: Value) {
         self.change_chats(|chats| {
             chats.bot_items.retain(|item| item["uid"] != uid);
