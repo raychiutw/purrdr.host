@@ -245,6 +245,25 @@ async fn a_turn_that_ends_under_an_item_question_is_pushed_once() {
     assert_eq!(statuses, [&json!("blocked"), &json!("done")]);
 }
 
+/// Agent 的狀態一時讀不出來再回到原樣,不是新的「做完」。
+#[tokio::test]
+async fn an_unreadable_status_under_an_item_question_does_not_push_done_again() {
+    let setup = Setup::start(LONG, bot_chat).await;
+    setup.becomes(json!({"status": "working"}), "working").await;
+    ask_on_item(&setup.orca);
+    setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
+    setup.pushes(1).await;
+    setup.orca.change_summary("session-a", json!({"status": "idle", "turnOutcome": "success"}));
+    setup.pushes(2).await;
+
+    setup.orca.change_summary("session-a", json!({"status": "a_status_from_the_future"}));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    setup.orca.change_summary("session-a", json!({"status": "idle", "turnOutcome": "success"}));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(setup.keys(2).await.len(), 2);
+}
+
 /// 做完之後才出現、又在別處收掉的項目問題:不能把同一次「做完」再通知一次。
 #[tokio::test]
 async fn withdrawing_an_item_question_does_not_push_done_again() {

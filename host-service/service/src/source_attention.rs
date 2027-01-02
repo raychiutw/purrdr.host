@@ -147,7 +147,12 @@ impl SourceAttention {
         } else {
             self.detector.snapshot_status(&session.key, status_name(status), now);
         }
-        let previous = self.statuses.insert(session.key.clone(), (status, session.status));
+        // 讀不出來的那一下沿用上次的真實狀態,回到原樣才不會被當成新的變化。
+        let real = match session.status {
+            AgentStatus::Unknown | AgentStatus::Unrecognized => self.statuses.get(&session.key).map_or(session.status, |(_, real)| *real),
+            known => known,
+        };
+        let previous = self.statuses.insert(session.key.clone(), (status, real));
         let shown = previous.map(|(shown, _)| shown);
         // 只是收掉了項目提問、Agent 早就做完了:那次「做完」不再通知。
         let is_withdrawal = status == AgentStatus::Done && previous == Some((AgentStatus::Blocked, AgentStatus::Done));
@@ -155,9 +160,9 @@ impl SourceAttention {
         // 項目提問開著時顯示的狀態一直是「需要你」:Agent 自己停下來等人或做完,看真實狀態。
         let is_news_under_it = shown == Some(AgentStatus::Blocked)
             && status == AgentStatus::Blocked
-            && previous.is_some_and(|(_, real)| real != session.status)
-            && matches!(session.status, AgentStatus::Blocked | AgentStatus::Done);
-        let news = if is_news_under_it { Some(session.status) } else { is_news.then_some(status) };
+            && previous.is_some_and(|(_, before)| before != real)
+            && matches!(real, AgentStatus::Blocked | AgentStatus::Done);
+        let news = if is_news_under_it { Some(real) } else { is_news.then_some(status) };
         if may_push && let Some(kind) = news.and_then(direct_status) {
             self.pushes.send(&self.source, session, kind, work_seconds);
         }
