@@ -117,6 +117,8 @@ impl HerdrSource {
             return Err(ActFailure::Unsupported);
         }
         match action {
+            // herdr 的 Agent 走自己的 agent.prompt,不帶附件。
+            Action::SendAttached { .. } => Err(ActFailure::Unsupported),
             Action::Send { text } => self.send(&session, &text).await,
             Action::Stop => self.stop(&session.key).await,
             Action::Answer { .. } => Err(ActFailure::Unsupported),

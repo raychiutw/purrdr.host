@@ -192,7 +192,8 @@ impl Ability {
             AgentCapability::Stop => Ability::Stop,
             AgentCapability::Terminal => Ability::Terminal,
             AgentCapability::PostToGroup => Ability::PostToGroup,
-            AgentCapability::Unrecognized => return None,
+            // 中繼 client 還不能附加檔案。
+            AgentCapability::Attach | AgentCapability::Unrecognized => return None,
         })
     }
 }

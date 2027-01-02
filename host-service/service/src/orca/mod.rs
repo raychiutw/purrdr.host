@@ -1,6 +1,7 @@
 mod actions;
 mod agent_mail;
 mod answers;
+mod attachments;
 mod background;
 mod background_rows;
 mod calls;

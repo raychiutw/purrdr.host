@@ -76,7 +76,7 @@ fn answers(orca: &FakeOrca) -> Vec<Value> {
 }
 
 fn is_unanswerable(agent: &Value) -> bool {
-    agent["status"] == "blocked" && agent["capabilities"] == json!(["read", "send", "stop"])
+    agent["status"] == "blocked" && agent["capabilities"] == json!(["read", "send", "stop", "attach"])
 }
 
 pub(crate) fn pick(option: &str) -> Action {
@@ -190,7 +190,7 @@ async fn a_claude_approval_is_denied_with_a_reason() {
         (&json!(ITEM), &json!(1), &json!("deny"), &json!("先跑測試"))
     );
     let agent = agent_until(&mut client, |agent| agent["status"] == "working").await;
-    assert_eq!(agent["capabilities"], json!(["read", "send", "stop", "answer"]));
+    assert_eq!(agent["capabilities"], json!(["read", "send", "stop", "answer", "attach"]));
     assert_eq!(pending(&mut client).await, Vec::<Value>::new());
 }
 
@@ -517,7 +517,10 @@ async fn a_question_only_a_message_answers_is_left_to_orca() {
 
     agent_until(&mut client, is_unanswerable).await;
     orca.change_summary(SESSION, json!({"awaitsAnswer": false}));
-    agent_until(&mut client, |agent| agent["capabilities"] == json!(["read", "send", "stop", "answer"])).await;
+    agent_until(&mut client, |agent| {
+        agent["capabilities"] == json!(["read", "send", "stop", "answer", "attach"])
+    })
+    .await;
 }
 
 #[tokio::test]

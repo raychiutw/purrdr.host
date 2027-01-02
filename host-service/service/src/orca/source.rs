@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use super::actions;
 use super::answers;
+use super::attachments;
 use super::background::{self, Background};
 use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
 use super::chats::{AwaitingAnswer, Chats, FolderChats, is_naming_only, is_terminal};
@@ -525,9 +526,17 @@ impl OrcaSource {
         let posts_to_group = session.capabilities.contains(&AgentCapability::PostToGroup);
         let id = session.conversation.ok_or(ActFailure::Changed)?;
         match action {
-            Action::Send { text } if posts_to_group => groups::post(&calls, &id, &text, &key, |member| self.awaits_answer(member)).await,
-            Action::Send { .. } if self.awaits_answer(&id) => Err(ActFailure::Refused(AWAITS_ANSWER.to_owned())),
-            Action::Send { text } => actions::send(&calls, &id, &text, &key).await,
+            Action::Send { text } if posts_to_group => groups::post(&calls, &id, &text, &[], &key, |member| self.awaits_answer(member)).await,
+            Action::SendAttached { text, attachments } if posts_to_group => {
+                let outgoing = attachments::hand_over(&calls, &id, &text, &attachments).await?;
+                groups::post(&calls, &id, &outgoing.text, &outgoing.images, &key, |member| self.awaits_answer(member)).await
+            }
+            Action::Send { .. } | Action::SendAttached { .. } if self.awaits_answer(&id) => Err(ActFailure::Refused(AWAITS_ANSWER.to_owned())),
+            Action::Send { text } => actions::send(&calls, &id, &text, &[], &key).await,
+            Action::SendAttached { text, attachments } => {
+                let outgoing = attachments::hand_over(&calls, &id, &text, &attachments).await?;
+                actions::send(&calls, &id, &outgoing.text, &outgoing.images, &key).await
+            }
             Action::Stop => actions::stop(&calls, &id, &key).await,
             Action::Answer { request, revision, answer } if self.awaits_answer_to(&id, &request) => {
                 answers::answer_by_message(&calls, &id, &request, &revision, &answer, &key).await
@@ -563,6 +572,8 @@ impl OrcaSource {
                     answer,
                 },
                 Action::Send { text } => TerminalAction::Send { text },
+                // 終端機對話沒有 attach,上面的 capable 就擋掉了。
+                Action::SendAttached { .. } => return Err(ActFailure::Unsupported),
                 Action::Stop => TerminalAction::Stop,
             };
             if let Performed::Done(result) = terminal_agent::perform(terminal, agent, session.status, &step).await {

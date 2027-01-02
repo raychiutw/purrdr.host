@@ -332,6 +332,7 @@ struct Chats {
     bots: Vec<Value>,
     groups: Vec<Value>,
     posts: Vec<Value>,
+    attachments: Vec<Attachment>,
     changes_group_before_post: Option<Value>,
     options: HashMap<String, Value>,
     applies_options: bool,
@@ -867,6 +868,24 @@ impl Subscribed {
     }
 }
 
+/// 傳進 Orca 附件庫的一個檔案。
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    id: String,
+    pub session: String,
+    pub name: String,
+    length: u64,
+    pub bytes: Vec<u8>,
+    pub is_committed: bool,
+}
+
+impl Attachment {
+    /// Orca 存好之後給的路徑。
+    pub fn path(&self) -> String {
+        format!("/orca/agent-session-attachments/{}/{}", self.id, self.name)
+    }
+}
+
 struct Shared {
     chats: Mutex<Chats>,
     chats_changed: tokio::sync::watch::Sender<()>,
@@ -1098,6 +1117,10 @@ impl FakeOrca {
             change(&mut group);
             chats.changes_group_before_post = Some(group);
         });
+    }
+
+    pub fn attachments(&self) -> Vec<Attachment> {
+        self.shared.chats.lock().unwrap().attachments.clone()
     }
 
     pub fn posts(&self) -> Vec<Value> {
@@ -1679,6 +1702,62 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
                 chats.clear(&pane_key, &root);
             }
             Ok(list)
+        }
+        "agentSessionAttachment.uploadStart" => {
+            let (Some(session), Some(name), Some(length), 3) = (
+                params["sessionId"].as_str(),
+                params["name"].as_str(),
+                params["byteLength"].as_u64(),
+                params.as_object().unwrap().len(),
+            ) else {
+                return Err("invalid_argument");
+            };
+            if !chats.journals.contains_key(session) {
+                return Err("runtime_error");
+            }
+            let id = format!("00000000-0000-4000-8000-{:012}", chats.attachments.len() + 1);
+            chats.attachments.push(Attachment {
+                id: id.clone(),
+                session: session.to_owned(),
+                name: name.to_owned(),
+                length,
+                bytes: Vec::new(),
+                is_committed: false,
+            });
+            Ok(json!({ "uploadId": id }))
+        }
+        "agentSessionAttachment.uploadAppend" => {
+            let content = params["contentBase64"]
+                .as_str()
+                .filter(|content| content.len() <= 512 * 1024)
+                .ok_or("invalid_argument")?;
+            let chunk = STANDARD.decode(content).map_err(|_| "invalid_argument")?;
+            let attachment = chats
+                .attachments
+                .iter_mut()
+                .find(|known| known.id == params["uploadId"])
+                .ok_or("runtime_error")?;
+            if params["offset"].as_u64() != Some(attachment.bytes.len() as u64) {
+                return Err("runtime_error");
+            }
+            attachment.bytes.extend(chunk);
+            Ok(json!({ "receivedBytes": attachment.bytes.len() }))
+        }
+        "agentSessionAttachment.uploadCommit" => {
+            let attachment = chats
+                .attachments
+                .iter_mut()
+                .find(|known| known.id == params["uploadId"])
+                .ok_or("runtime_error")?;
+            if attachment.bytes.len() as u64 != attachment.length {
+                return Err("runtime_error");
+            }
+            attachment.is_committed = true;
+            Ok(json!({ "path": attachment.path(), "name": attachment.name, "byteLength": attachment.length }))
+        }
+        "agentSessionAttachment.uploadAbort" => {
+            chats.attachments.retain(|known| known.id != params["uploadId"]);
+            Ok(json!({ "aborted": true }))
         }
         "bots.list" => Ok(json!({ "bots": chats.bots })),
         "bots.groups.list" => Ok(json!({ "groups": chats.groups })),

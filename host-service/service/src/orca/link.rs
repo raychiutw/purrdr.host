@@ -71,6 +71,9 @@ pub struct OrcaFeatures {
     pub launches: bool,
     pub creates_bots: bool,
     pub suggests: bool,
+    /// 手機配對的連線能把附件傳進 Orca。
+    pub attaches: bool,
+    pub group_attaches: bool,
 }
 
 impl OrcaFeatures {
@@ -86,6 +89,8 @@ impl OrcaFeatures {
             launches: LAUNCH.into_iter().all(has),
             creates_bots: has("bots.create.v1"),
             suggests: has("agent-session.prompt-suggestions.v1"),
+            attaches: has("agent-session.attachments.phone.v1"),
+            group_attaches: has("agent-session.attachments.phone.v1") && has("bots.group-attachments.v1"),
         }
     }
 }

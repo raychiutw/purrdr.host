@@ -79,7 +79,7 @@ impl Member {
 }
 
 /// 在這個成員的群組發言;沒有指名時由這個成員回答。
-pub(super) async fn post(calls: &OrcaCalls, session_id: &str, text: &str, key: &str, awaits_answer: impl Fn(&str) -> bool) -> ActResult {
+pub(super) async fn post(calls: &OrcaCalls, session_id: &str, text: &str, images: &[String], key: &str, awaits_answer: impl Fn(&str) -> bool) -> ActResult {
     let message_id = message_id(key);
     let bots = calls.call("bots.list", Value::Null).await.map_err(|_| ActFailure::Unavailable)?;
     for _ in 0..ATTEMPTS {
@@ -93,6 +93,9 @@ pub(super) async fn post(calls: &OrcaCalls, session_id: &str, text: &str, key: &
         }
         let text = addressed(text.trim_end(), room, session_id, &bots).ok_or(ActFailure::Changed)?;
         let mut params = json!({ "groupId": room.group_id, "revision": room.revision, "messageId": message_id, "text": text });
+        if !images.is_empty() {
+            params["images"] = json!(images);
+        }
         if let Some(thread_id) = &room.thread_id {
             params["threadId"] = json!(thread_id);
         }

@@ -198,6 +198,7 @@ pub(crate) async fn send(host: &Host, message: &OutgoingMessage) -> Result<Deliv
             expected_session: message.expected_session.clone(),
             expected_screen: None,
             idempotency_key: Some(message.key.clone()),
+            attachments: None,
         })
     };
     match host.ask(SEND_TIMEOUT, &Arc::default(), prompt).await? {
