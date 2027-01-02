@@ -62,7 +62,7 @@ jobs:
       channel: ${{ steps.version.outputs.channel }}
       latest: ${{ steps.version.outputs.latest }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
@@ -118,14 +118,17 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: 安裝 Rust stable
+      # 版本見 host-service/rust-toolchain.toml,與 CI 測過的相同。
+      - name: 安裝 Rust
+        working-directory: host-service
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install stable --profile minimal --target "$TARGET"
-          rustup default stable
+          rustup toolchain install
+          rustup target add "$TARGET"
+          cargo --version
 
       - name: 安裝 musl
         if: runner.os == 'Linux'
@@ -169,7 +172,7 @@ jobs:
           fi
           ls -lR ../dist
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: host-service-${{ matrix.target }}
           path: dist/${{ matrix.target }}/*
@@ -269,7 +272,7 @@ jobs:
         run: |
           [ -n "${SIGNING_KEYCHAIN:-}" ] && security delete-keychain "$SIGNING_KEYCHAIN" || true
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: host-service-macos-signed
           path: dist/*
@@ -298,7 +301,7 @@ jobs:
           format('stable-{0}', needs.version.outputs.version) }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # beta:同基底已有更高序號的 beta 公開了(較新的 run 先發完)就跳過這個較舊的:後面的步驟都看 skip,
       # job 算成功、不動任何既有 Release。此步在 concurrency 群組內執行,與較新的 beta 的發行不會交錯。

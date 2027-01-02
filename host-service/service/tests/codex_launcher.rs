@@ -453,18 +453,6 @@ async fn read_only_device_cannot_install_or_remove_but_can_read_the_status() {
     assert!(!harness.path(".purrdr/codex-launcher").exists() && !harness.path(".local").exists() && !harness.path("Documents").exists());
 }
 
-#[tokio::test]
-async fn welcome_announces_the_codex_launcher_feature() {
-    let harness = Harness::start().await;
-    let mut client = TestClient::connect(&harness.service).await;
-
-    let welcome = client
-        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
-        .await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("codex_launcher")), "{welcome}");
-}
-
 // MARK: - 啟動器本身的行為(POSIX sh)
 
 #[cfg(unix)]

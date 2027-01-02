@@ -11,7 +11,7 @@ alacritty_terminal = { version = "0.26.0", default-features = false }
 # 登入 Shell(#208):以 PTY 執行使用者的登入 Shell;Windows 走 ConPTY。MIT。
 portable-pty = "0.9.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
-base64 = "0.22.1"
+base64 = "0.23.1"
 # 主機取檔：開檔後以 handle 取得實際路徑(macOS F_GETPATH、Linux /proc/self/fd、Windows GetFinalPathNameByHandle)。
 filepath = "0.2.0"
 # 更新：解開 Release 壓縮檔(tar.gz、Windows 的 zip)。
@@ -20,8 +20,8 @@ futures-util.workspace = true
 getrandom = "0.4.3"
 # 唯讀 git(git.status／git.diff):程序內讀 repo,不執行 git。只開 index、excludes——
 # status／dirwalk／blob-diff 會帶入 attributes 與 gix-command(可能執行 filter 程式)。
-gix = { version = "0.90.0", default-features = false, features = ["index", "excludes", "sha1"] }
-gix-imara-diff = { version = "0.3.3", features = ["unified_diff"] }
+gix = { version = "0.91.0", default-features = false, features = ["index", "excludes", "sha1"] }
+gix-imara-diff = { version = "0.3.4", features = ["unified_diff"] }
 humantime = "2.4.0"
 # 列出網路介面的 IP(`purrdr https set` 沒寫位址時):macOS／Linux 走 getifaddrs、Windows 走 GetAdaptersAddresses,不必自己寫 unsafe。MIT OR BSD-3-Clause。
 if-addrs = "0.16.0"
@@ -31,7 +31,7 @@ ml-kem = { version = "0.3.4", features = ["hazmat"] }
 ring = "0.17.14"
 purrdr-protocol = { path = "../protocol" }
 purrdr-relay-wire = { path = "../relay-wire" }
-qrcode = { version = "0.14.1", default-features = false }
+qrcode = { version = "0.15.0", default-features = false }
 salsa20 = "0.11.0"
 serde.workspace = true
 serde_json.workspace = true
@@ -50,14 +50,16 @@ unicode-segmentation = "1.12.0"
 # Codex 即時層(raychiutw/purrdr.host#206):以 WebSocket 連 Codex daemon 的 unix control socket(測試的假 daemon 本來就用它)。
 tokio-tungstenite.workspace = true
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets"] }
-# 更新：向 GitHub Release 取版本與下載(rustls、ring)。
-ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+# 更新：向 GitHub Release 取版本與下載(rustls、ring)。3.6 起只能配 rustls 0.23.48 以上,且預設改用 aws-lc-rs,見下面的 rustls。
+ureq = { version = ">=3.5.2, <3.6", default-features = false, features = ["rustls"] }
 # app 的 WebSocket(axum 內建的不支援 permessage-deflate);zlib 讓 server_max_window_bits 協商正確。
 # tls／rustls-ring:中繼模式(#219)主機服務當 WebSocket client 連中繼服務的 wss://(rustls 與 ring 已在相依樹內)。
-yawc = { version = "0.5.0", default-features = false, features = ["axum", "zlib", "tls", "rustls-ring"] }
+yawc = { version = "0.6.1", default-features = false, features = ["axum", "zlib", "tls", "rustls-ring"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# 0.23.48 起 ring 後端標為 deprecated(沒有後量子金鑰交換)。換成 aws-lc-rs 會牽動五個發行 target 的建置與 TLS 行為,決定之前先停在 0.23.47。
+# relay-client 不寫上限:purrdr.desktop 也用它,已經在 0.23.49。
+rustls = { version = ">=0.23.46, <0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 
 [target.'cfg(unix)'.dependencies]

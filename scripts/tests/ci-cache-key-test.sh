@@ -11,11 +11,10 @@ trap 'rm -rf "$work"' EXIT
 setup() {
   rm -rf "$work/repo"
   mkdir -p "$work/repo"
-  (cd "$root" && git ls-files -z 'host-service/*Cargo.toml' host-service/Cargo.lock | xargs -0 tar -cf -) | tar -xf - -C "$work/repo"
-  compiler="rustc 1.101.0"
+  (cd "$root" && git ls-files -z 'host-service/*Cargo.toml' host-service/Cargo.lock host-service/rust-toolchain.toml | xargs -0 tar -cf -) | tar -xf - -C "$work/repo"
   flags="-D warnings"
 }
-key() { (cd "$work/repo" && RUSTC_VERSION="$compiler" RUSTFLAGS="$flags" sh "$root/scripts/ci-cache-key.sh"); }
+key() { (cd "$work/repo" && RUSTFLAGS="$flags" sh "$root/scripts/ci-cache-key.sh"); }
 # edit <檔案> <sed 指令>:一定要真的改到。
 edit() {
   sed "$2" "$work/repo/$1" > "$work/edited"
@@ -40,10 +39,10 @@ expect "只升主機服務的版號" same
 setup; edit host-service/Cargo.lock '/^name = "serde"$/,/^$/s/^version = .*/version = "9.9.9"/'; expect "相依換版本" different
 setup; edit host-service/Cargo.toml 's/^debug = 0/debug = 1/'; expect "建置設定" different
 setup; edit host-service/service/Cargo.toml 's/"index", "excludes", "sha1"/"index", "sha1"/'; expect "相依的 features" different
-setup; compiler="rustc 1.102.0"; expect "編譯器換版" different
+setup; edit host-service/rust-toolchain.toml 's/^channel = .*/channel = "9.9.9"/'; expect "編譯器換版" different
 setup; flags=""; expect "RUSTFLAGS" different
-setup; compiler=""
-key > /dev/null 2>&1 && { echo "FAIL: 沒有編譯器版本要失敗"; failures=$((failures + 1)); }
+setup; rm "$work/repo/host-service/rust-toolchain.toml"
+key > /dev/null 2>&1 && { echo "FAIL: 沒有 rust-toolchain.toml 要失敗"; failures=$((failures + 1)); }
 setup; rm "$work/repo/host-service/Cargo.lock"
 key > /dev/null 2>&1 && { echo "FAIL: 沒有 Cargo.lock 要失敗"; failures=$((failures + 1)); }
 

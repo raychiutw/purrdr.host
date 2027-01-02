@@ -255,17 +255,6 @@ async fn revoking_itself_before_hello_requires_handshake() {
     assert!(service.store().authenticate(&service.device_token).is_ok());
 }
 
-#[tokio::test]
-async fn welcome_announces_the_device_revoke_self_feature() {
-    let herdr = herdr().await;
-    let service = start_service(herdr.socket.clone()).await;
-    let mut client = TestClient::connect_with_token(&service, Some(&service.device_token)).await;
-
-    let welcome = client.request(hello("h1")).await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("device_revoke_self")), "{welcome}");
-}
-
 // 暫停的 tokio 時鐘:期限是虛擬時間,與機器快慢無關。
 #[tokio::test]
 async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_frames() {

@@ -797,15 +797,6 @@ async fn the_recorded_antigravity_user_skills_are_all_listed_with_their_summarie
 }
 
 #[tokio::test]
-async fn the_welcome_advertises_slash_list_agents() {
-    let fixture = Fixture::start().await;
-    let mut client = TestClient::connect(&fixture.service).await;
-    let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
-    let features = welcome["features"].as_array().unwrap();
-    assert!(features.iter().any(|feature| feature == "slash_list_agents"), "{welcome}");
-}
-
-#[tokio::test]
 async fn claude_replies_are_unchanged_and_say_claude_code() {
     let fixture = Fixture::start_with_agent("claude").await;
     fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");

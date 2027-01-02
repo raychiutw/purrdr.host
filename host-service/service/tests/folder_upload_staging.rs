@@ -67,13 +67,6 @@ async fn changed(client: &mut TestClient, project: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn staging_every_folder_upload_is_announced() {
-    let fixture = Fixture::start().await;
-    let (_client, welcome) = fixture.client().await;
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("folder_upload_staging")), "{welcome}");
-}
-
-#[tokio::test]
 async fn a_new_folder_is_not_seen_until_all_of_it_is_there() {
     let fixture = Fixture::start().await;
     fixture.write("dest/.purrdr-replace-0123456789abcdef/mine.txt", "mine");

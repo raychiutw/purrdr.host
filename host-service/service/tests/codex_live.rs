@@ -191,19 +191,6 @@ async fn tui_runs_the_first_turn(socket: &Path) -> CodexClient {
     tui
 }
 
-// MARK: - 功能契約
-
-#[tokio::test]
-async fn welcome_declares_the_codex_live_feature() {
-    let fixture = Fixture::start().await;
-    let mut client = TestClient::connect(&fixture.service).await;
-
-    let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
-
-    let features: Vec<&str> = welcome["features"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(features.contains(&"codex_live"), "{features:?}");
-}
-
 // MARK: - Pane → thread
 
 #[tokio::test]

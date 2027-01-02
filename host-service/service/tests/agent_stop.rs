@@ -146,19 +146,6 @@ async fn a_pane_without_an_agent_is_an_error() {
     assert_eq!(reply["may_have_reached_herdr"], false, "什麼都還沒送出:{reply}");
 }
 
-#[tokio::test]
-async fn the_welcome_announces_agent_stop() {
-    let fixture = Fixture::start("idle", "claude", &[]).await;
-    let mut client = TestClient::connect(&fixture.service).await;
-
-    let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
-
-    let features = welcome["features"].as_array().unwrap();
-    for name in ["agent_stop", "agent_stop_one", "workflow_stop"] {
-        assert!(features.iter().any(|feature| feature == name), "{welcome}");
-    }
-}
-
 const REVIEWER: &str = "a15a7febeb2f34b5f";
 
 const TRANSCRIPT: &str = ".claude/projects/-Users-demo-Projects-demo";

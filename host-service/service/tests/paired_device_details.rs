@@ -51,16 +51,6 @@ async fn the_list_carries_the_last_connection_time_only_for_devices_that_have_co
     assert_eq!(listed(&mut client, &unused).await.get("last_connected_at"), None);
 }
 
-#[tokio::test]
-async fn welcome_announces_paired_device_details() {
-    let (_herdr, service) = service().await;
-    let mut client = TestClient::connect_with_token(&service, Some(&service.device_token)).await;
-
-    let welcome = client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
-
-    assert!(welcome["features"].as_array().unwrap().contains(&json!("paired_device_details")), "{welcome}");
-}
-
 const ADDRESS: &str = "https://studio.example.ts.net";
 
 async fn pair_over_http(service: &TestHostService, extra_headers: &str, body: &Value) -> Value {

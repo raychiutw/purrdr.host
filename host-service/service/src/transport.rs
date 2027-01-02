@@ -76,7 +76,7 @@ where
     }
 }
 
-/// yawc 收到 close 或協定錯誤時只把要回的 close frame 排進佇列，要再讀一次才會送出。
+/// yawc 收到 close 時只把要回的 close frame 排進佇列，要再讀一次才會送出;協定錯誤時會先試著送，沒送完的也靠這次讀取。
 async fn flush_pending_close(socket_stream: &mut (impl Stream<Item = Frame> + Unpin)) {
     let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, socket_stream.next()).await;
 }

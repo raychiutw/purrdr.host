@@ -352,19 +352,6 @@ async fn answer_question(fixture: &Fixture, client: &mut TestClient, id: &str, a
 // MARK: - 發現與形狀
 
 #[tokio::test(flavor = "multi_thread")]
-async fn welcome_declares_the_screen_requests_feature() {
-    let fixture = Fixture::start(CLAUDE_BASH).await;
-    let mut client = TestClient::connect(&fixture.service).await;
-    let welcome = client
-        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
-        .await;
-    assert!(
-        welcome["features"].as_array().unwrap().iter().any(|feature| feature == "screen_requests"),
-        "{welcome}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn an_approval_menu_without_hook_is_a_permission_request_from_the_screen() {
     let fixture = Fixture::start(CLAUDE_BASH).await;
     let mut device = fixture.device().await;

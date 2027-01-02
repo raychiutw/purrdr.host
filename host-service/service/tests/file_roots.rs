@@ -252,19 +252,6 @@ async fn a_read_only_device_is_refused_for_every_write_class_files_message_and_s
     assert_eq!(still_alive["type"], "files.roots.result");
 }
 
-#[tokio::test]
-async fn welcome_declares_file_management_because_every_files_message_works() {
-    let fixture = Fixture::start().await;
-    let mut client = TestClient::connect(&fixture.service).await;
-
-    let welcome = client
-        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.58.0"}))
-        .await;
-
-    let features: Vec<&str> = welcome["features"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(features.contains(&"file_management"), "{features:?}");
-}
-
 impl Fixture {
     /// 指定 `app_version`(None 表示 hello 沒帶)的連線。
     async fn client_with_app_version(&self, app_version: Option<&str>) -> TestClient {

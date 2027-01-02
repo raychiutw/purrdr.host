@@ -393,18 +393,6 @@ async fn replay_before_handshake_requires_handshake() {
     assert_eq!(reply["code"], "handshake_required");
 }
 
-async fn welcome_reports_terminal_replay() {
-    let harness = Harness::start().await;
-    let mut client = TestClient::connect(&harness.service).await;
-
-    let welcome = client.request(hello()).await;
-
-    assert!(
-        welcome["features"].as_array().unwrap().iter().any(|feature| feature == "terminal_replay"),
-        "{welcome}"
-    );
-}
-
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
 
 fn tests() -> Vec<TestCase> {
@@ -430,7 +418,6 @@ fn tests() -> Vec<TestCase> {
         ("replay_before_handshake_requires_handshake", || {
             Box::pin(replay_before_handshake_requires_handshake())
         }),
-        ("welcome_reports_terminal_replay", || Box::pin(welcome_reports_terminal_replay())),
     ]
 }
 

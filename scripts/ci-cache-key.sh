@@ -1,17 +1,16 @@
 #!/bin/sh
 # 印出 CI 相依套件快取的 key:同一個 key 代表編好的相依套件可以直接沿用。用法(repo 根目錄):scripts/ci-cache-key.sh
-# 環境變數 RUSTC_VERSION(`rustc --version`,必要)、RUSTFLAGS。
+# 環境變數 RUSTFLAGS。Rust 版本取自 host-service/rust-toolchain.toml。
 #
 # workspace 成員自己的版號不算:每次發版都會改,相依套件卻沒有變。
 set -eu
 
-: "${RUSTC_VERSION:?要有 RUSTC_VERSION}"
-
 manifests="$(find host-service -name Cargo.toml -not -path '*/target/*' | LC_ALL=C sort)"
-[ -n "$manifests" ] && [ -f host-service/Cargo.lock ] || { echo "找不到 host-service 的 Cargo.toml 或 Cargo.lock" >&2; exit 1; }
+[ -n "$manifests" ] && [ -f host-service/Cargo.lock ] && [ -f host-service/rust-toolchain.toml ] ||
+  { echo "找不到 host-service 的 Cargo.toml、Cargo.lock 或 rust-toolchain.toml" >&2; exit 1; }
 
 {
-  echo "$RUSTC_VERSION"
+  cat host-service/rust-toolchain.toml
   echo "${RUSTFLAGS:-}"
   for manifest in $manifests; do
     echo "== $manifest"

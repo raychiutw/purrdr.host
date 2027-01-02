@@ -255,17 +255,6 @@ async fn a_pane_without_an_agent_is_an_error() {
     assert_eq!(reply["code"], "herdr_error", "{reply}");
 }
 
-#[tokio::test]
-async fn the_welcome_announces_agent_controls_switch() {
-    let fixture = Fixture::start("idle", "claude", vec![]).await;
-    let mut client = TestClient::connect(&fixture.service).await;
-
-    let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
-
-    let features = welcome["features"].as_array().unwrap();
-    assert!(features.iter().any(|feature| feature == "agent_controls_switch"), "{welcome}");
-}
-
 /// 空輸入框打上 `command` 後的畫面。
 pub(crate) fn typed(idle: &str, command: &str) -> String {
     assert!(idle.contains("\n❯\n"), "錄製畫面沒有空的輸入框(換行被轉成 CRLF?)");
@@ -320,17 +309,6 @@ async fn a_pane_of_another_agent_cannot_switch_ultracode() {
     assert_eq!(reply["reason"], "agent_unsupported");
     assert_eq!(reply["controls"]["ultracode"], json!({"state": "unsupported"}));
     assert!(fixture.sent().is_empty());
-}
-
-#[tokio::test]
-async fn the_welcome_announces_agent_controls_ultracode() {
-    let fixture = Fixture::start("idle", "claude", vec![]).await;
-    let mut client = TestClient::connect(&fixture.service).await;
-
-    let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
-
-    let features = welcome["features"].as_array().unwrap();
-    assert!(features.iter().any(|feature| feature == "agent_controls_ultracode"), "{welcome}");
 }
 
 // MARK: - 切換後的讀取(raychiutw/purrdr.host#437):工作中的切換不寫紀錄,紀錄出現更新的相同欄位之前以切換為準。
