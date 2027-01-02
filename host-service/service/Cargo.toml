@@ -54,7 +54,7 @@ x25519-dalek = { version = "3.0.0", default-features = false, features = ["stati
 ureq = { version = ">=3.5.2, <3.6", default-features = false, features = ["rustls"] }
 # app 的 WebSocket(axum 內建的不支援 permessage-deflate);zlib 讓 server_max_window_bits 協商正確。
 # tls／rustls-ring:中繼模式(#219)主機服務當 WebSocket client 連中繼服務的 wss://(rustls 與 ring 已在相依樹內)。
-yawc = { version = "0.5.0", default-features = false, features = ["axum", "zlib", "tls", "rustls-ring"] }
+yawc = { version = "0.6.1", default-features = false, features = ["axum", "zlib", "tls", "rustls-ring"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
 # 0.23.48 起 ring 後端標為 deprecated(沒有後量子金鑰交換)。換成 aws-lc-rs 會牽動五個發行 target 的建置與 TLS 行為,決定之前先停在 0.23.47。
