@@ -127,6 +127,7 @@ struct Shared {
 #[derive(Clone)]
 pub struct RelayControl {
     shared: Arc<Shared>,
+    app_keys_poll: Duration,
 }
 
 impl std::fmt::Debug for RelayControl {
@@ -167,7 +168,14 @@ impl RelayControl {
                 apps: Arc::new(AtomicUsize::new(0)),
                 usage: UsageMeter::new(state_directory, clock),
             }),
+            app_keys_poll: APP_KEYS_POLL,
         }
+    }
+
+    /// 對照裝置檔的間隔改成 `interval`(測試用);預設 [`APP_KEYS_POLL`]。
+    pub(crate) fn checking_app_keys_every(mut self, interval: Duration) -> Self {
+        self.app_keys_poll = interval;
+        self
     }
 
     /// 這個主機服務有沒有啟用中繼模式。
@@ -441,7 +449,7 @@ impl Supervisor {
         let _poller = AbortOnDrop(tokio::spawn({
             let control = self.control.clone();
             async move {
-                let mut ticks = tokio::time::interval(APP_KEYS_POLL);
+                let mut ticks = tokio::time::interval(control.app_keys_poll);
                 ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 ticks.tick().await;
                 loop {

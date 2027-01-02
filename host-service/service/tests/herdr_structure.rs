@@ -6,7 +6,7 @@ use crate::support::HANG_LIMIT;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, recorded, start_service};
+use support::{FakeHerdr, TestClient, herdr_requests_time_out_after, recorded, start_service};
 use tempfile::TempDir;
 
 fn hello(request_id: &str) -> Value {
@@ -703,9 +703,11 @@ async fn agent_start_on_a_busy_pane_keeps_herdr_error_code() {
 
 #[tokio::test]
 async fn agent_start_waits_for_herdr_longer_than_a_plain_request() {
+    // 一般請求 2 秒就逾時,herdr 3 秒才回:有加上等待時間才收得到結果。
+    let _timeout = herdr_requests_time_out_after(Duration::from_secs(2));
     let herdr = FakeHerdr::start_delayed(vec![
         ("ping", recorded("ping.ndjson"), Duration::ZERO),
-        ("agent.start", platform_recorded("agent.start.ndjson"), Duration::from_secs(11)),
+        ("agent.start", platform_recorded("agent.start.ndjson"), Duration::from_secs(3)),
     ])
     .await;
     let service = start_service(herdr.socket.clone()).await;

@@ -27,7 +27,7 @@ use crate::protocol::DeviceApprovalStatus;
 use crate::text_format::rfc3339;
 
 /// 等待核准期間查裝置檔的間隔(終端機核准發生在另一個行程)。
-const OUTCOME_POLL: Duration = Duration::from_millis(500);
+pub(crate) const OUTCOME_POLL: Duration = Duration::from_millis(500);
 /// 回了主機的亂數之後,等新裝置揭露的上限。
 const REVEAL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -273,7 +273,7 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     }
     context.approvals.opened(&device).await;
 
-    let mut poll = tokio::time::interval(OUTCOME_POLL);
+    let mut poll = tokio::time::interval(context.relay_pairing_poll);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let outcome = tokio::select! {

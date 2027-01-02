@@ -22,7 +22,7 @@ use super::fake_relay::{FakeConnection, FakeRelay};
 #[cfg(unix)]
 use super::fake_ssh::FakeSsh;
 use super::relay_app::pairing_app_key_of_link;
-use super::{FakeHerdr, HANG_LIMIT, TestHostService, start_and_pair, test_config};
+use super::{APPROVAL_POLL, FakeHerdr, HANG_LIMIT, TestHostService, start_and_pair, test_config};
 
 const HOST_SECRET: [u8; 32] = [0x42; 32];
 const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34";
@@ -96,7 +96,7 @@ impl RelayHost {
             doorway,
             https_doorway,
             connection: within(relay.wait_for_connection(1)).await,
-            client: Client::with_connector(Arc::new(relay.clone())),
+            client: Client::with_connector(Arc::new(relay.clone())).checking_approval_every(APPROVAL_POLL),
             herdr,
             #[cfg(unix)]
             ssh: FakeSsh::to_host_at(directory.path()),
@@ -209,7 +209,7 @@ impl RelayHost {
         match way {
             Way::Relay => {
                 let credentials = self.pair(&["--read-only"]).await;
-                let client = prepared(Client::with_connector(Arc::new(self.relay.clone())));
+                let client = prepared(self.client_over_relay());
                 within(client.connect(&credentials)).await.unwrap()
             }
             Way::Https => {
@@ -246,7 +246,7 @@ impl RelayHost {
 
     /// 只以憑證經中繼連線的 client。
     pub fn client_over_relay(&self) -> Client {
-        Client::with_connector(Arc::new(self.relay.clone()))
+        Client::with_connector(Arc::new(self.relay.clone())).checking_approval_every(APPROVAL_POLL)
     }
 
     /// 等中繼服務認得(或不再認得)這把 app 金鑰。
@@ -271,7 +271,7 @@ impl RelayHost {
 
     /// 只有正式的連線方式,不接假中繼。
     pub fn client_over_https(&self) -> Client {
-        Client::with_installation(self.installation("no-such-program"))
+        Client::with_installation(self.installation("no-such-program")).checking_approval_every(APPROVAL_POLL)
     }
 
     async fn pair_over_https(&self, flags: &[&str]) -> Credentials {
@@ -342,7 +342,8 @@ async fn launch(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay, confi
         relay: RelayRuntime {
             backend: relay.backend(),
             handshake: Some(handshake::handshake(HOST_SECRET)),
-            pairing_clock: None,
+            device_poll: Some(APPROVAL_POLL),
+            ..RelayRuntime::default()
         },
         https: HttpsOptions {
             bind: vec![std::net::Ipv4Addr::LOCALHOST.into()],

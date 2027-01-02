@@ -142,6 +142,8 @@ pub(crate) struct ServiceContext {
     pub relay: crate::relay::RelayControl,
     /// 純中繼配對的全域猜碼限流(ADR-0030)。
     pub relay_pairing_guard: std::sync::Arc<crate::relay::pairing_service::Guard>,
+    /// 中繼配對等核准時查裝置檔的間隔。
+    pub relay_pairing_poll: Duration,
     /// TLS 對外監聽的連線才有:這條連線以有效權杖完成 `hello` 時標記(時限內沒標記就斷線)。
     pub hello_proof: Option<HelloProof>,
 }

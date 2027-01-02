@@ -15,7 +15,8 @@
 
 - 單一 session 做得完的小功能，釐清後可以直接 `/implement`。
 - 步驟 1–3 在同一個 context 完成，不中途 compact；接近上限用 `/handoff`。每個 `/implement` 用新的 context。
-- CI 三平台全綠才合併。
+- CI 全綠才合併。往 `master` 與 `release/*` 的 PR 跑三個平台，往整合分支（`integration/*`）的只跑 Linux；整合分支最後往 `master` 的 PR 才代表三個平台都通過，要看的檢查是「CI 通過(三平台)」。往 `master` 或整合分支的 PR 只改文件時不跑測試，檢查照樣是綠的。
+- PR 的 base 改成 `master` 後，GitHub 不會自動重跑：關閉再重新開啟，或推一個 commit。
 - 術語與 ADR 寫在所屬的 repo，各自編號；跨 repo 引用寫 `repo#ADR-編號`。
 
 ### 其他入口
