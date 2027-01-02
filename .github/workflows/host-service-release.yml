@@ -120,12 +120,15 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
-      - name: 安裝 Rust stable
+      # 版本見 host-service/rust-toolchain.toml,與 CI 測過的相同。
+      - name: 安裝 Rust
+        working-directory: host-service
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install stable --profile minimal --target "$TARGET"
-          rustup default stable
+          rustup toolchain install
+          rustup target add "$TARGET"
+          cargo --version
 
       - name: 安裝 musl
         if: runner.os == 'Linux'

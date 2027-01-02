@@ -77,6 +77,7 @@ printf '%s' "$prepare_block" | grep -q 'host-service-beta.sh guard' || fail "建
 
 # workflow 結構：觸發條件、試跑不上傳。
 python3 - "$workflow" <<'PY' || failures=$((failures + 1))
+import re
 import sys
 import yaml
 
@@ -145,9 +146,20 @@ if "needs.build.result == 'success'" not in str(jobs["publish"].get("if", "")):
     problems.append("任何一個 target 建置失敗都不能發行")
 steps = jobs["build"]["steps"]
 for step in steps:
-    if step.get("name") in ("安裝 Rust stable", "cargo build --release", "確認架構與版本", "打包"):
+    if step.get("name") in ("安裝 Rust", "cargo build --release", "確認架構與版本", "打包"):
         if step.get("env", {}).get("TARGET") != "${{ matrix.target }}":
             problems.append(f"「{step.get('name')}」要用 matrix.target")
+# 發行的執行檔與 CI 測過的用同一個 Rust:只由 host-service/rust-toolchain.toml 決定,在那個目錄裡執行才讀得到。
+with open("host-service/rust-toolchain.toml", encoding="utf-8") as stream:
+    if not re.search(r'^channel = "\d+\.\d+\.\d+"$', stream.read(), re.M):
+        problems.append("rust-toolchain.toml 要釘住完整版號,不能是 stable 這類會自己變的頻道")
+if re.search(r"rustup (default|override|run)|(cargo|rustc|rustup) +\+|RUSTUP_TOOLCHAIN|toolchain install +[^\s;&|\\]", str(workflow)):
+    problems.append("發行不能繞過 rust-toolchain.toml 另外指定 Rust 版本")
+rust_steps = [step for step in steps if re.search(r"\b(rustup|cargo) ", step.get("run", ""))]
+if [step.get("name") for step in rust_steps] != ["安裝 Rust", "cargo build --release"]:
+    problems.append(f"用到 Rust 的步驟變了,確認都讀得到 rust-toolchain.toml:{[step.get('name') for step in rust_steps]}")
+if any(step.get("working-directory") != "host-service" for step in rust_steps):
+    problems.append("安裝 Rust 與建置都要在 host-service/ 執行")
 uploads = [
     (step.get("if", ""), step["with"]["name"], step["with"]["path"])
     for step in steps

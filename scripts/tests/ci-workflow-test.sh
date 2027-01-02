@@ -7,6 +7,7 @@ set -u
 workflow="${1:-.github/workflows/ci.yml}"
 python3 - "$workflow" <<'PY'
 import copy
+import re
 import sys
 import yaml
 
@@ -83,6 +84,11 @@ def problems(workflow):
     need("PURRDR_TEST_TRANSPORT" not in str(workflow), "傳輸只由橋接腳本切換,直連那一輪不能被改掉")
     lint = step(tests, "格式與 clippy")
     need("cargo clippy --workspace --all-targets --locked -- -D warnings" in lint.get("run", "") and lint.get("if") == "runner.os == 'Linux'", "Linux 要跑 clippy")
+    # Rust 版本只由 host-service/rust-toolchain.toml 決定,rustup 在那個目錄裡才讀得到它
+    need(tests["defaults"]["run"].get("working-directory") == "host-service", "cargo 要在 host-service/ 執行")
+    install = step(tests, "安裝 Rust")
+    need((install.get("run") or "").splitlines()[:1] == ["rustup toolchain install"], "安裝 rust-toolchain.toml 釘住的 Rust,不另外指定版本")
+    need(not re.search(r"rustup (default|override|run)|(cargo|rustc|rustup) +\+|RUSTUP_TOOLCHAIN|toolchain install +[^\s;&|\\]", str(workflow)), "不能繞過 rust-toolchain.toml")
     save = step(tests, "存相依套件的快取")
     for job in jobs.values():
         need("continue-on-error" not in job, "job 失敗不能當成通過")
@@ -167,6 +173,12 @@ MUTATIONS = {
     "橋接只在 Linux": edit("host-service", "協定測試走主機橋接", "if", "runner.os == 'Linux'"),
     "直連少跑": edit("host-service", "cargo test", "run", "cargo test --workspace --locked --lib"),
     "直連失敗算通過": edit("host-service", "cargo test", "continue-on-error", True),
+    "Rust 用浮動版本": edit("host-service", "安裝 Rust", "run", "rustup toolchain install stable"),
+    "Rust 另外指定預設版本": edit("host-service", "安裝 Rust", "run", "rustup toolchain install\nrustup default stable"),
+    "單一指令換 Rust 版本": edit("host-service", "只為快取編譯", "run", "cargo +nightly test --workspace --locked --no-run"),
+    "這個目錄改用別的 Rust": edit("host-service", "安裝 Rust", "run", "rustup toolchain install\nrustup override set nightly"),
+    "環境變數蓋掉 Rust 版本": change(("env", "RUSTUP_TOOLCHAIN"), "stable"),
+    "在讀不到 rust-toolchain.toml 的目錄執行": change((*TESTS, "defaults", "run", "working-directory"), "."),
     "PR 也存快取": edit("host-service", "存相依套件的快取", "if", "steps.cache.outputs.cache-hit != 'true'"),
     "結果被略過": change((*RESULT, "if"), None),
     "結果不分 base": change((*RESULT, "name"), "CI 通過"),

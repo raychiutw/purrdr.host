@@ -1,0 +1,6 @@
+# 本機、CI 與發行都用這個 Rust;只有在 host-service/ 底下執行 rustup 與 cargo 才讀得到。
+# 換版時直接改這裡,purrdr.desktop 的 rust-toolchain.toml 也要跟著換。
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
