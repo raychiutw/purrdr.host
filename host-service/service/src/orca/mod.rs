@@ -14,6 +14,7 @@ mod creation;
 mod fitted;
 mod groups;
 pub mod installation;
+mod items;
 pub mod link;
 mod mentions;
 mod messages;

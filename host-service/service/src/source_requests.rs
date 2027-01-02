@@ -325,6 +325,7 @@ fn shown_question(question: &SourceQuestion) -> Question {
                 label: option.label.clone(),
                 description: option.description.clone(),
                 preview: option.preview.clone(),
+                recommended: option.recommended.then_some(true),
             })
             .collect(),
         multi_select: question.multi_select,

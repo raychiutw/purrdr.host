@@ -400,6 +400,8 @@ pub struct SourceQuestionOption {
     pub label: String,
     pub description: Option<String>,
     pub preview: Option<String>,
+    /// Agent 建議的選項。
+    pub recommended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

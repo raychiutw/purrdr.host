@@ -145,6 +145,25 @@ async fn waiting_and_finishing_are_pushed_once_with_the_existing_shape_and_mutes
     assert_eq!(setup.pushes(2).await, [blocked, done]);
 }
 
+/// Bot 的項目上有問題要回答,那段對話算「需要你」(raychiutw/purrdr.host#627)。
+#[tokio::test]
+async fn a_question_on_a_needs_you_item_is_pushed_once_as_waiting() {
+    const HOME: &str = "00000000-0000-4000-8000-0000000000c1";
+    let setup = Setup::start(LONG, |orca| {
+        orca.add_bot("Rose", HOME);
+        orca.change_row("chat-a", json!({ "worktreeId": format!("folder:{HOME}"), "workspace": HOME }));
+    })
+    .await;
+    setup.becomes(json!({"status": "idle"}), "idle").await;
+
+    let decisions = json!([{ "question": "Merge?", "replies": [{ "label": "Yes", "recommended": false }] }]);
+    setup.orca.put_item_question("item-1", "Rose", "chat-a", "e1", decisions);
+    setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
+
+    let pushes = setup.pushes(1).await;
+    assert_eq!((&pushes[0]["status"], &pushes[0]["pane"]), (&json!("blocked"), &json!("orca:chat-a")));
+}
+
 /// 只有安靜回覆的那一輪不通知;同一段對話之後需要使用者、或真的有話要說時照常通知。
 #[tokio::test]
 async fn a_turn_that_ends_with_nothing_to_say_is_not_pushed() {

@@ -74,6 +74,10 @@ pub struct OrcaFeatures {
     /// 手機配對的連線能把附件傳進 Orca。
     pub attaches: bool,
     pub group_attaches: bool,
+    /// 手機配對的連線能讀 Bot 的「需要你」項目並回答上面的問題。
+    pub items: bool,
+    /// 項目回覆認得 `requestId`,同一個動作不會留下兩則。
+    pub dedupes_item_replies: bool,
 }
 
 impl OrcaFeatures {
@@ -91,6 +95,9 @@ impl OrcaFeatures {
             suggests: has("agent-session.prompt-suggestions.v1"),
             attaches: has("agent-session.attachments.phone.v1"),
             group_attaches: has("agent-session.attachments.phone.v1") && has("bots.group-attachments.v1"),
+            // 沒有 `questionId` 就擋不住答到被換掉的問題,整個不做。
+            items: has("bots.items.v1") && has("bots.item-comment-question-id.v1"),
+            dedupes_item_replies: has("bots.item-comment-request-id.v1"),
         }
     }
 }

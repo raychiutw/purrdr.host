@@ -7,6 +7,7 @@ use tokio::time::Instant;
 
 use super::background::Background;
 use super::groups::Room;
+use super::items;
 use super::link::OrcaFeatures;
 use super::new_groups::{self, NewGroup};
 use super::prompts::TerminalPrompt;
@@ -32,6 +33,8 @@ pub(super) type AwaitingAnswer = HashMap<String, Option<String>>;
 struct Row {
     key: String,
     session_id: String,
+    /// Orca 的識別碼,`/clear` 之後不變;Bot 的項目以它指向對話。
+    chat: String,
     agent: Option<String>,
     title: Option<String>,
     cwd: Option<String>,
@@ -47,8 +50,21 @@ pub(super) type FolderChats = HashSet<(String, String)>;
 #[derive(Debug, Default)]
 struct Bots {
     bot_workspaces: HashSet<String>,
+    /// (Bot id, 它的資料夾工作區)。
+    folders: Vec<(String, String)>,
     /// Orca 上次回覆(含拒絕)的那一次:什麼時候問的、當時有哪些資料夾工作區的對話。
     answered: Option<(Instant, FolderChats)>,
+}
+
+/// 各 Bot 項目上還沒回答的提問。
+type ItemAsks = HashMap<String, items::Asked>;
+
+/// 上次問到的 Bot 與項目上的提問,跨連線保留。
+#[derive(Debug, Clone, Default)]
+pub(super) struct KnownBots {
+    workspaces: HashSet<String>,
+    folders: Vec<(String, String)>,
+    asks: ItemAsks,
 }
 
 #[derive(Debug)]
@@ -74,6 +90,7 @@ pub(super) struct Chats {
     rooms: Vec<Room>,
     new_groups: Vec<NewGroup>,
     bots: Bots,
+    item_asks: ItemAsks,
     terminals: Vec<Terminal>,
     summaries: HashMap<String, Value>,
     requests: HashMap<String, Vec<SourceRequest>>,
@@ -113,6 +130,7 @@ impl Chats {
             rooms: Vec::new(),
             new_groups: Vec::new(),
             bots: Bots::default(),
+            item_asks: HashMap::new(),
             terminals: Vec::new(),
             summaries: HashMap::new(),
             requests: HashMap::new(),
@@ -255,17 +273,52 @@ impl Chats {
     pub fn set_bots(&mut self, asked_at: Instant, folder_chats: FolderChats, list: Option<&Value>) {
         if let Some(bots) = list.and_then(|list| list["bots"].as_array()) {
             self.bots.bot_workspaces = bots.iter().filter_map(|bot| text(bot, "folderWorkspaceId")).collect();
+            self.bots.folders = bots
+                .iter()
+                .filter_map(|bot| Some((text(bot, "id")?, text(bot, "folderWorkspaceId")?)))
+                .collect();
+            self.item_asks.retain(|bot, _| self.bots.folders.iter().any(|(known, _)| known == bot));
         }
         self.bots.answered = Some((asked_at, folder_chats));
     }
 
-    pub fn bot_workspaces(&self) -> &HashSet<String> {
-        &self.bots.bot_workspaces
+    /// 有對話列著的 Bot:只問它們的項目。
+    pub fn bots_with_chats(&self) -> Vec<String> {
+        let listed: HashSet<&str> = self.rows.iter().filter_map(|row| row.folder.as_deref()).collect();
+        let bots = self.bots.folders.iter().filter(|(_, folder)| listed.contains(folder.as_str()));
+        bots.map(|(bot, _)| bot.clone()).collect()
     }
 
-    /// 重新連線時先沿用上次的,分類才不會消失一下又回來;仍會重問。
-    pub fn remember_bots(&mut self, bot_workspaces: HashSet<String>) {
-        self.bots.bot_workspaces = bot_workspaces;
+    /// `None` 是這次沒讀到,留著先前讀到的。
+    pub fn set_item_asks(&mut self, bot: String, asked: Option<items::Asked>) {
+        if let Some(asked) = asked {
+            self.item_asks.insert(bot, asked);
+        }
+    }
+
+    pub fn known_bots(&self) -> KnownBots {
+        KnownBots {
+            workspaces: self.bots.bot_workspaces.clone(),
+            folders: self.bots.folders.clone(),
+            asks: self.item_asks.clone(),
+        }
+    }
+
+    /// 重新連線時先沿用上次的,分類與提問才不會消失一下又回來;仍會重問。
+    pub fn remember_bots(&mut self, known: KnownBots) {
+        self.bots.bot_workspaces = known.workspaces;
+        self.bots.folders = known.folders;
+        if self.features.items {
+            self.item_asks = known.asks;
+        }
+    }
+
+    /// `chat` 這段對話擁有的項目上的提問。
+    fn item_requests(&self, chat: &str) -> impl Iterator<Item = &SourceRequest> {
+        let asked = self.item_asks.values().flatten().filter(|(owner, _)| owner == chat);
+        let mut requests: Vec<&SourceRequest> = asked.map(|(_, request)| request).collect();
+        requests.sort_by(|left, right| left.key.cmp(&right.key));
+        requests.into_iter()
     }
 
     fn kind_of(&self, row: &Row, room: Option<&Room>) -> Option<AgentChatKind> {
@@ -337,7 +390,8 @@ impl Chats {
                 let reads_here = room.map_or(row.runs_here, |room| {
                     self.rows.iter().all(|member| member.runs_here || !room.has(&member.session_id))
                 });
-                row.session(self.summaries.get(&row.session_id), requests, room, kind, work, self.features, reads_here)
+                let session = row.session(self.summaries.get(&row.session_id), requests, room, kind, work, self.features, reads_here);
+                with_item_requests(session, self.item_requests(&row.chat))
             })
             .chain(self.new_groups.iter().map(|group| self.new_group_session(group)))
             .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
@@ -423,6 +477,7 @@ impl Row {
         Some(Row {
             key: chat_key(text(row, "orcaSessionId")?),
             session_id: session_id.to_owned(),
+            chat: text(row, "orcaSessionId")?,
             agent: text(row, "agent"),
             title: text(row, "title"),
             cwd: cwd(row),
@@ -436,6 +491,7 @@ impl Row {
         Row {
             key: chat_key(group.session_id.clone()),
             session_id: group.session_id.clone(),
+            chat: group.session_id.clone(),
             agent: Some(group.agent.clone()),
             title: group.room().map(|room| room.name.clone()),
             cwd: None,
@@ -577,6 +633,22 @@ impl Terminal {
         }
         session
     }
+}
+
+/// 項目上有還沒回答的問題,這段對話就算「需要你」,也能回答。
+fn with_item_requests<'a>(mut session: SourceSession, asked: impl Iterator<Item = &'a SourceRequest>) -> SourceSession {
+    let mut asked = asked.peekable();
+    if asked.peek().is_none() {
+        return session;
+    }
+    session.status = AgentStatus::Blocked;
+    if !session.capabilities.contains(&AgentCapability::Answer) {
+        let attach = session.capabilities.iter().position(|capability| *capability == AgentCapability::Attach);
+        let at = attach.unwrap_or(session.capabilities.len());
+        session.capabilities.insert(at, AgentCapability::Answer);
+    }
+    session.requests.extend(asked.cloned());
+    session
 }
 
 fn sends_to(session_id: &str, features: OrcaFeatures) -> bool {

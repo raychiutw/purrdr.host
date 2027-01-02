@@ -59,6 +59,7 @@ pub(crate) fn request(prompt: &Interpretation, agent: AgentKind, key: &str) -> O
                             label: option.label.clone(),
                             description: None,
                             preview: None,
+                            recommended: false,
                         })
                         .collect(),
                     multi_select: false,

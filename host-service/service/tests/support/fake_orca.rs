@@ -1110,23 +1110,16 @@ impl FakeOrca {
         self.change_chats(|chats| chats.groups.clear());
     }
 
-    /// 有 Bot 項目介面的 Orca(1.4.329 的 `bots.items.v1` 與 `questionId`、`requestId`)。
-    pub fn has_bot_items(&self) {
-        self.set_status(|status| {
-            let known = status["capabilities"].as_array_mut().unwrap();
-            let added = ["bots.items.v1", "bots.item-comment-question-id.v1", "bots.item-comment-request-id.v1"];
-            known.extend(added.map(|capability| json!(capability)));
-        });
-    }
-
     /// `bot` 的「需要你」項目,掛在 `chat` 這段對話上;`decisions` 是 `(題目, 選項, 建議的序號, 複選)`。
     pub fn put_item_question(&self, uid: &str, bot: &str, chat: &str, event: &str, decisions: Value) {
         self.change_chats(|chats| {
             chats.bot_items.retain(|item| item["uid"] != uid);
             let number = chats.bot_items.len() + 1;
-            chats.bot_items.push(json!({ "uid": uid, "number": number, "title": "Release 1.2", "status": "needs_you", "snoozedUntil": null,
+            chats.bot_items.push(
+                json!({ "uid": uid, "number": number, "title": "Release 1.2", "status": "needs_you", "snoozedUntil": null,
                 "owner": { "botId": format!("bot-{bot}"), "name": bot }, "chat": { "id": chat },
-                "question": { "eventId": event, "text": "Two things to decide.", "gist": "Two things to decide.", "decisions": decisions } }));
+                "question": { "eventId": event, "text": "Two things to decide.", "gist": "Two things to decide.", "decisions": decisions } }),
+            );
         });
     }
 
@@ -1146,7 +1139,10 @@ impl FakeOrca {
     }
 
     pub fn requests_for(&self, prefix: &str) -> usize {
-        self.received().iter().filter(|call| call["method"].as_str().is_some_and(|method| method.starts_with(prefix))).count()
+        self.received()
+            .iter()
+            .filter(|call| call["method"].as_str().is_some_and(|method| method.starts_with(prefix)))
+            .count()
     }
 
     /// 開在資料夾工作區裡的對話;`agent.list` 的 `worktreeId` 是 `folder:<id>`。

@@ -13,7 +13,6 @@ const PANE: &str = "orca:chat-a";
 
 async fn bot_chat() -> FakeOrca {
     let orca = FakeOrca::start().await;
-    orca.has_bot_items();
     orca.add_bot("Rose", ROSE);
     orca.open_folder_chat("chat-a", SESSION, ROSE);
     orca
@@ -114,7 +113,7 @@ async fn an_option_answers_the_item_and_the_question_is_withdrawn() {
 
     let reply = request(&mut client, reply_to(&asked, json!([{"selected": ["Merge now"]}]))).await;
 
-    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(reply["outcome"], "adopted", "{reply}");
     let sent = &orca.item_comments()[0];
     assert_eq!(
         (&sent["botId"], &sent["item"], &sent["text"], &sent["questionId"]),
@@ -154,10 +153,13 @@ async fn every_decision_is_sent_and_each_answer_names_its_question() {
 
 #[tokio::test]
 async fn a_question_answered_or_dropped_elsewhere_is_withdrawn() {
-    let endings: [(&str, fn(&FakeOrca)); 3] = [
+    type End = fn(&FakeOrca);
+    let endings: [(&str, End); 3] = [
         ("answered_on_terminal", |orca| orca.comment_elsewhere("item-1", "Merge now")),
         ("gone", |orca| orca.change_item("item-1", |item| item["status"] = json!("done"))),
-        ("gone", |orca| orca.change_item("item-1", |item| item["snoozedUntil"] = json!(4_000_000_000_000_u64))),
+        ("gone", |orca| {
+            orca.change_item("item-1", |item| item["snoozedUntil"] = json!(4_000_000_000_000_u64))
+        }),
     ];
     for (outcome, end) in endings {
         let orca = bot_chat().await;
@@ -181,10 +183,13 @@ async fn a_replaced_question_takes_the_place_of_the_old_one() {
 
     orca.put_item_question("item-1", "Rose", "chat-a", "e7", two_decisions());
 
-    let now = pending_until(&mut client, |pending| pending.len() == 1 && pending[0]["agent_request_id"] != first["agent_request_id"]).await;
+    let now = pending_until(&mut client, |pending| {
+        pending.len() == 1 && pending[0]["agent_request_id"] != first["agent_request_id"]
+    })
+    .await;
     assert_eq!(now[0]["question"]["questions"].as_array().unwrap().len(), 2);
     let reply = request(&mut client, reply_to(&first, json!([{"selected": ["Merge now"]}]))).await;
-    assert_ne!(reply["type"], "question.answered", "{reply}");
+    assert_ne!(reply["outcome"], "adopted", "{reply}");
     assert!(orca.item_comments().is_empty());
 }
 
@@ -195,7 +200,12 @@ async fn a_chat_question_and_an_item_question_are_both_answerable() {
     orca.ask(SESSION, recorded_request("codex", "question", 0));
     let (_service, mut client) = app(&orca).await;
     let both = pending_until(&mut client, |pending| pending.len() == 2).await;
-    let of = |question: &str| both.iter().find(|asked| asked["question"]["questions"][0]["question"] == question).unwrap().clone();
+    let of = |question: &str| {
+        both.iter()
+            .find(|asked| asked["question"]["questions"][0]["question"] == question)
+            .unwrap()
+            .clone()
+    };
 
     request(&mut client, reply_to(&of("Merge without the review?"), json!([{"selected": ["Merge now"]}]))).await;
     let mut chat_answer = reply_to(&of("選哪個顏色"), json!([{"selected": ["紅色"]}]));
@@ -217,8 +227,25 @@ async fn an_unknown_result_is_reported_and_not_resent() {
     let reply = request(&mut client, reply_to(&asked, json!([{"selected": ["Merge now"]}]))).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    assert_eq!(reply["outcome"], "unproven", "{reply}");
+    assert_eq!(reply["outcome"], "unconfirmed", "{reply}");
     assert_eq!(orca.requests("bots.items.owner.comment").len(), 1);
+}
+
+/// 主機送出前核對過,之後 Orca 仍可能回「問題換了」或「項目關了」:不能當成已回答。
+#[tokio::test]
+async fn an_answer_orca_refuses_is_not_reported_as_given() {
+    for code in ["item_changed", "item_closed"] {
+        let orca = bot_chat().await;
+        orca.put_item_question("item-1", "Rose", "chat-a", "e1", merge_or_wait());
+        let (_service, mut client) = app(&orca).await;
+        let asked = asked(&mut client).await;
+        orca.refuse_with("bots.items.owner.comment", code);
+
+        let reply = request(&mut client, reply_to(&asked, json!([{"selected": ["Merge now"]}]))).await;
+
+        let outcome = reply["outcome"].as_str();
+        assert!(!matches!(outcome, Some("adopted" | "unconfirmed")), "{code}: {reply}");
+    }
 }
 
 #[tokio::test]

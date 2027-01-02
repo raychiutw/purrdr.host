@@ -92,6 +92,7 @@ impl AntigravityQuestions {
                         label: label.clone(),
                         description: None,
                         preview: None,
+                        recommended: None,
                     })
                     .collect(),
                 multi_select: question.multi_select,

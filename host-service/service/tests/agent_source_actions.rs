@@ -91,6 +91,7 @@ fn choice(id: &str, label: &str) -> SourceQuestionOption {
         label: label.to_owned(),
         description: None,
         preview: None,
+        recommended: false,
     }
 }
 
