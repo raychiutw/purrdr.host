@@ -403,6 +403,7 @@ fn question_seed(params: &Value, target: &Target) -> Option<Seed> {
                     label: option["label"].as_str()?.to_owned(),
                     description: option["description"].as_str().map(str::to_owned),
                     preview: None,
+                    recommended: None,
                 })
             })
             .collect::<Option<_>>()?;

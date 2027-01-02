@@ -10819,17 +10819,21 @@ extension HostServiceProtocol {
         public var description: String?
         /// 預覽(Markdown 或程式碼文字);Agent 沒給時省略。
         public var preview: String?
+        /// true 表示這是 Agent 建議的選項(目前只有 Orca Bot「需要你」項目上的問題會帶,raychiutw/purrdr.host#627);省略代表沒有建議。只是給 app 標示用。
+        public var recommended: Bool?
 
-        public init(label: String, description: String? = nil, preview: String? = nil) {
+        public init(label: String, description: String? = nil, preview: String? = nil, recommended: Bool? = nil) {
             self.label = label
             self.description = description
             self.preview = preview
+            self.recommended = recommended
         }
 
         private enum CodingKeys: String, CodingKey {
             case label
             case description
             case preview
+            case recommended
         }
     }
 }

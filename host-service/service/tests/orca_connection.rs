@@ -24,6 +24,8 @@ const ALL_FEATURES: OrcaFeatures = OrcaFeatures {
     suggests: true,
     attaches: true,
     group_attaches: true,
+    items: true,
+    dedupes_item_replies: true,
 };
 
 fn quick() -> OrcaOptions {

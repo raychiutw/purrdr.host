@@ -83,6 +83,7 @@ fn parse_questions(tool_input: &Value) -> Option<(Vec<AskedQuestion>, Vec<Questi
                     label: option.get("label")?.as_str()?.to_owned(),
                     description: option.get("description").and_then(Value::as_str).map(str::to_owned),
                     preview: option.get("preview").and_then(Value::as_str).map(str::to_owned),
+                    recommended: None,
                 })
             })
             .collect::<Option<_>>()?;
@@ -123,6 +124,7 @@ fn readable_questions(tool_input: &Value) -> Vec<Question> {
                                 label: option.get("label")?.as_str()?.to_owned(),
                                 description: option.get("description").and_then(Value::as_str).map(str::to_owned),
                                 preview: option.get("preview").and_then(Value::as_str).map(str::to_owned),
+                                recommended: None,
                             })
                         })
                         .collect()

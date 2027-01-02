@@ -178,6 +178,7 @@ fn options(asked: &Value) -> Option<Vec<(SourceQuestionOption, Option<&str>)>> {
             label: text(option, "label")?.to_owned(),
             description: text(option, "description").map(str::to_owned),
             preview: text(option, "preview").map(str::to_owned),
+            recommended: false,
         };
         Some((shown, option["intent"].as_str()))
     });

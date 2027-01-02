@@ -251,6 +251,7 @@ fn questions(key: &str) -> SourceSession {
         label: label.to_owned(),
         description: Some(format!("{label} 的說明")),
         preview: None,
+        recommended: false,
     };
     asking(SourceRequest {
         key: key.to_owned(),

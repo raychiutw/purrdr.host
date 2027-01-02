@@ -90,7 +90,8 @@ pub(crate) struct SourceAttention {
     source: Arc<dyn AgentSource>,
     pushes: SourcePushes,
     detector: AttentionDetector,
-    statuses: HashMap<String, AgentStatus>,
+    /// 每段對話上次顯示的狀態與 Agent 真正的狀態。
+    statuses: HashMap<String, (AgentStatus, AgentStatus)>,
     has_listed: bool,
 }
 
@@ -123,6 +124,7 @@ impl SourceAttention {
                 }
             }
             SourceChange::Changed(session) => self.update(session, true, true),
+            SourceChange::CaughtUp(session) => self.update(session, false, false),
             SourceChange::Removed { key } => {
                 self.statuses.remove(key);
                 self.detector.status(key, status_name(AgentStatus::Idle), Instant::now());
@@ -131,33 +133,46 @@ impl SourceAttention {
     }
 
     fn update(&mut self, session: &SourceSession, is_live: bool, may_push: bool) {
-        let status = session.status;
+        let status = session.shown_status();
         if matches!(status, AgentStatus::Unknown | AgentStatus::Unrecognized) {
             return;
         }
         let now = Instant::now();
         let mut work_seconds = None;
         if is_live {
-            if status == AgentStatus::Done {
+            if session.status == AgentStatus::Done {
                 work_seconds = self.detector.finish_work(&session.key, now);
             }
             self.detector.status(&session.key, status_name(status), now);
         } else {
             self.detector.snapshot_status(&session.key, status_name(status), now);
         }
-        let previous = self.statuses.insert(session.key.clone(), status);
-        let is_news = previous != Some(status) && (previous.is_some() || status == AgentStatus::Blocked);
-        if may_push
-            && is_news
-            && let Some(kind) = direct_status(status)
-        {
+        // 讀不出來的那一下沿用上次的真實狀態,回到原樣才不會被當成新的變化。
+        let real = match session.status {
+            AgentStatus::Unknown | AgentStatus::Unrecognized => self.statuses.get(&session.key).map_or(session.status, |(_, real)| *real),
+            known => known,
+        };
+        let previous = self.statuses.insert(session.key.clone(), (status, real));
+        let shown = previous.map(|(shown, _)| shown);
+        // 只是收掉了項目提問、Agent 早就做完了:那次「做完」不再通知。
+        let is_withdrawal = status == AgentStatus::Done && previous == Some((AgentStatus::Blocked, AgentStatus::Done));
+        let is_news = !is_withdrawal && shown != Some(status) && (shown.is_some() || status == AgentStatus::Blocked);
+        // 項目提問開著時顯示的狀態一直是「需要你」:Agent 自己停下來等人或做完,看真實狀態。
+        let is_news_under_it = shown == Some(AgentStatus::Blocked)
+            && status == AgentStatus::Blocked
+            && previous.is_some_and(|(_, before)| before != real)
+            && matches!(real, AgentStatus::Blocked | AgentStatus::Done);
+        let news = if is_news_under_it { Some(real) } else { is_news.then_some(status) };
+        if may_push && let Some(kind) = news.and_then(direct_status) {
             self.pushes.send(&self.source, session, kind, work_seconds);
         }
     }
 
     pub(crate) fn remind(&mut self, sessions: &[SourceSession]) {
         for key in self.detector.reminders(Instant::now()) {
-            let waiting = sessions.iter().find(|session| session.key == key && session.status == AgentStatus::Blocked);
+            let waiting = sessions
+                .iter()
+                .find(|session| session.key == key && session.shown_status() == AgentStatus::Blocked);
             if let Some(session) = waiting {
                 self.pushes.send(&self.source, session, "reminder", None);
             }

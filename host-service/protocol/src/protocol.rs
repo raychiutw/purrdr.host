@@ -5354,6 +5354,9 @@ pub struct QuestionOption {
     /// 預覽(Markdown 或程式碼文字);Agent 沒給時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// true 表示這是 Agent 建議的選項(目前只有 Orca Bot「需要你」項目上的問題會帶,raychiutw/purrdr.host#627);省略代表沒有建議。只是給 app 標示用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<bool>,
 }
 
 /// 對提問的處理。answer:整組回答;discuss:先討論(帶可不填的說明與已選的答案，Agent 繼續這一輪);cancel:取消提問(中斷整輪，效果等於在 TUI 按 Esc)。

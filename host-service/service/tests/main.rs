@@ -119,6 +119,7 @@ mod orca_actions;
 mod orca_answers;
 mod orca_attachments;
 mod orca_background_work;
+mod orca_bot_items;
 mod orca_chat_kind;
 mod orca_chats;
 mod orca_cli;

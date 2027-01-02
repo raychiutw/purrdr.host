@@ -330,6 +330,9 @@ struct Chats {
     cleared_after_list: Option<(String, String)>,
     namings: usize,
     bots: Vec<Value>,
+    bot_items: Vec<Value>,
+    item_comments: Vec<Value>,
+    item_events: Vec<Value>,
     groups: Vec<Value>,
     posts: Vec<Value>,
     attachments: Vec<Attachment>,
@@ -353,6 +356,12 @@ pub fn recorded_options() -> Value {
 }
 
 impl Chats {
+    fn owner_comment(&mut self, uid: &str, text: &str) {
+        let id = format!("e{}", 100 + self.item_events.len());
+        self.item_events
+            .push(json!({ "item": uid, "id": id, "kind": "commented", "actor": { "kind": "owner" }, "data": { "text": text } }));
+    }
+
     /// 照 Orca 1.4.326:先記下選擇;Agent 立刻回報時才放進 `confirmed`。
     fn set_option(&mut self, session: &str, key: &str, value: &Value) -> Value {
         let options = self.options.get_mut(session).unwrap();
@@ -1101,6 +1110,41 @@ impl FakeOrca {
         self.change_chats(|chats| chats.groups.clear());
     }
 
+    /// `decisions` 是 Orca 的格式:`[{question, multi?, replies: [{label, detail?, recommended}]}]`。
+    pub fn put_item_question(&self, uid: &str, bot: &str, chat: &str, event: &str, decisions: Value) {
+        self.change_chats(|chats| {
+            chats.bot_items.retain(|item| item["uid"] != uid);
+            let number = chats.bot_items.len() + 1;
+            chats.bot_items.push(
+                json!({ "uid": uid, "number": number, "title": "Release 1.2", "status": "needs_you", "snoozedUntil": null,
+                "owner": { "botId": format!("bot-{bot}"), "name": bot }, "chat": { "id": chat },
+                "question": { "eventId": event, "text": "Two things to decide.", "gist": "Two things to decide.", "decisions": decisions } }),
+            );
+        });
+    }
+
+    pub fn change_item(&self, uid: &str, change: impl FnOnce(&mut Value)) {
+        self.change_chats(|chats| change(chats.bot_items.iter_mut().find(|item| item["uid"] == uid).unwrap()));
+    }
+
+    /// 擁有者在別處回覆了這個項目。
+    pub fn comment_elsewhere(&self, uid: &str, text: &str) {
+        self.change_chats(|chats| chats.owner_comment(uid, text));
+        self.change_item(uid, |item| item["status"] = json!("working"));
+    }
+
+    /// 主機送出的項目回覆,依送出順序。
+    pub fn item_comments(&self) -> Vec<Value> {
+        self.shared.chats.lock().unwrap().item_comments.clone()
+    }
+
+    pub fn requests_for(&self, prefix: &str) -> usize {
+        self.received()
+            .iter()
+            .filter(|call| call["method"].as_str().is_some_and(|method| method.starts_with(prefix)))
+            .count()
+    }
+
     /// 開在資料夾工作區裡的對話;`agent.list` 的 `worktreeId` 是 `folder:<id>`。
     pub fn open_folder_chat(&self, root: &str, session: &str, workspace: &str) {
         self.open_chat(root, session);
@@ -1761,6 +1805,33 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             Ok(json!({ "aborted": true }))
         }
         "bots.list" => Ok(json!({ "bots": chats.bots })),
+        "bots.items.owner.list" => {
+            let wanted = |item: &&Value| item["owner"]["botId"] == params["botId"] && (params["needsYouOnly"] != true || item["status"] == "needs_you");
+            let items: Vec<&Value> = chats.bot_items.iter().filter(wanted).collect();
+            Ok(json!({ "items": items, "counts": {}, "seenEventId": "e0" }))
+        }
+        "bots.items.owner.show" => {
+            let item = chats.bot_items.iter().find(|item| item["uid"] == params["item"]).ok_or("not_found")?;
+            let events: Vec<&Value> = chats.item_events.iter().filter(|event| event["item"] == params["item"]).collect();
+            Ok(json!({ "item": item, "events": events }))
+        }
+        "bots.items.owner.comment" => {
+            chats.item_comments.push(params.clone());
+            let uid = params["item"].as_str().ok_or("invalid_argument")?.to_owned();
+            let item = chats.bot_items.iter_mut().find(|item| item["uid"] == uid.as_str()).ok_or("not_found")?;
+            if item["status"] == "done" || item["status"] == "canceled" {
+                return Err("item_closed");
+            }
+            if item["question"]["eventId"] != params["questionId"] {
+                return Err("item_changed");
+            }
+            item["status"] = json!("working");
+            chats.owner_comment(&uid, params["text"].as_str().ok_or("invalid_argument")?);
+            let event = chats.item_events.last().map(|event| event["id"].clone());
+            drop(chats);
+            shared.chats_changed.send_replace(());
+            Ok(json!({ "eventId": event }))
+        }
         "bots.groups.list" => Ok(json!({ "groups": chats.groups })),
         "session.tabs.listAll" => {
             let tabs: Vec<&Value> = chats.tabs.values().collect();

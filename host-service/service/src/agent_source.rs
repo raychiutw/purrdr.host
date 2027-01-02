@@ -224,7 +224,17 @@ pub enum Action {
     Stop,
 }
 
+/// 請求鍵以此開頭的,是 Agent 放在這一輪之外等回答的問題(Orca Bot 的項目提問)。
+/// 它讓對話顯示「需要你」,但不擋住 Agent 正在做的事。
+pub const ASIDE_REQUEST_PREFIX: &str = "bot-item:";
+
 impl SourceSession {
+    /// 給使用者看、也用來推播的狀態。排隊訊息、切換設定等看 Agent 真正的 `status`。
+    pub fn shown_status(&self) -> AgentStatus {
+        let asks_aside = self.requests.iter().any(|request| request.key.starts_with(ASIDE_REQUEST_PREFIX));
+        if asks_aside { AgentStatus::Blocked } else { self.status }
+    }
+
     pub fn offers(&self, any_of: &[AgentCapability]) -> bool {
         any_of.iter().any(|capability| self.capabilities.contains(capability))
     }
@@ -289,6 +299,8 @@ pub enum SourceChange {
     /// 完整清單,取代先前的;來源可用。
     Listed(Vec<SourceSession>),
     Changed(Box<SourceSession>),
+    /// 原本就如此、來源現在才讀到的(例如啟動後才讀到早就在等的提問):清單要更新,但不是新變化,不推播。
+    CaughtUp(Box<SourceSession>),
     Removed {
         key: String,
     },
@@ -400,6 +412,8 @@ pub struct SourceQuestionOption {
     pub label: String,
     pub description: Option<String>,
     pub preview: Option<String>,
+    /// Agent 建議的選項。
+    pub recommended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

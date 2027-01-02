@@ -172,6 +172,8 @@ pub struct QuestionOption {
     pub description: Option<String>,
     /// Markdown 或程式碼。
     pub preview: Option<String>,
+    /// Agent 建議的選項。
+    pub recommended: bool,
 }
 
 /// 等待中的請求的變化。
@@ -417,6 +419,7 @@ fn questions(wire: QuestionContent, source: Option<AgentRequestSource>) -> Quest
                 label: option.label,
                 description: option.description,
                 preview: option.preview,
+                recommended: option.recommended == Some(true),
             })
             .collect(),
         multiple: question.multi_select,

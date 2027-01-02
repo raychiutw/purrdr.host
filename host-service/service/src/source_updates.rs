@@ -58,8 +58,8 @@ impl Following {
         let sessions = match change {
             None | Some(SourceChange::NotConfigured | SourceChange::Unavailable(_)) => return Some(TranscriptStreamEnd::Unreadable),
             Some(SourceChange::Removed { key }) => return (self.key.as_ref() == Some(&key)).then_some(TranscriptStreamEnd::Absent),
-            Some(SourceChange::Changed(session)) if self.key.as_ref().is_none_or(|key| *key != session.key) => return None,
-            Some(SourceChange::Changed(session)) => vec![*session],
+            Some(SourceChange::Changed(session) | SourceChange::CaughtUp(session)) if self.key.as_ref().is_none_or(|key| *key != session.key) => return None,
+            Some(SourceChange::Changed(session) | SourceChange::CaughtUp(session)) => vec![*session],
             Some(SourceChange::Listed(sessions)) => sessions,
         };
         if let Some(session) = sessions.iter().find(|session| session.conversation.as_ref() == Some(&self.conversation)) {

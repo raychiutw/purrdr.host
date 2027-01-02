@@ -343,6 +343,7 @@ fn question_content(prompt: &Prompt, options: &[ScreenOption], answerable: bool,
             label: option.label.clone(),
             description: None,
             preview: None,
+            recommended: None,
         })
         .collect();
     QuestionContent {

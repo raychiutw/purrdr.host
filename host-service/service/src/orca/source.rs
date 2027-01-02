@@ -17,11 +17,12 @@ use super::answers;
 use super::attachments;
 use super::background::{self, Background};
 use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
-use super::chats::{AwaitingAnswer, Chats, FolderChats, is_naming_only, is_terminal};
+use super::chats::{AwaitingAnswer, Chats, FolderChats, KnownBots, is_naming_only, is_terminal};
 use super::controls;
 use super::conversation::Conversation;
 use super::creating;
 use super::groups;
+use super::items;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::new_groups::{self, NewGroup};
 use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
@@ -68,8 +69,11 @@ pub struct OrcaSource {
 struct State {
     current: Option<Current>,
     watchers: Vec<mpsc::UnboundedSender<SourceChange>>,
-    /// 上次問到的 Bot 資料夾工作區,跨連線保留。
-    bot_workspaces: HashSet<String>,
+    /// 上次問到的 Bot 與項目上的提問,跨連線保留。
+    bots: KnownBots,
+    /// 啟動時就有對話列著、項目還沒讀成功過的 Bot:第一次讀到的是原本就在等的提問。
+    /// `None` 是還沒問到 Bot 清單。
+    unread_at_start: Option<HashSet<String>>,
     /// 上次問到的新群組,跨連線保留。
     new_groups: Vec<NewGroup>,
 }
@@ -192,6 +196,36 @@ impl OneRead<BotsRead> {
     }
 }
 
+fn is_absent(code: &str) -> bool {
+    matches!(code, "not_found" | "method_not_found" | "method_not_supported" | "unauthorized")
+}
+
+/// 每個 Bot 項目上還沒回答的提問;`None` 是這次沒讀到。
+type ItemsRead = Vec<(String, Option<items::Asked>)>;
+
+impl OneRead<ItemsRead> {
+    fn start(&mut self, calls: &OrcaCalls, features: OrcaFeatures, chats: &Chats, timeout: Duration) {
+        let bots = chats.bots_with_chats();
+        if !features.items || self.is_running() || bots.is_empty() {
+            return;
+        }
+        let calls = calls.clone();
+        self.running.spawn(async move {
+            let mut read = Vec::new();
+            for bot in bots {
+                let asked = match items::open(&calls, &bot, timeout).await {
+                    Ok(asked) => Some(asked),
+                    // Bot 不見了或不給讀就是沒有;其他失敗可能只是一時的,收掉提問會再推播一次。
+                    Err(CallFailure::Refused(code)) if is_absent(&code) => Some(Vec::new()),
+                    Err(_) => None,
+                };
+                read.push((bot, asked));
+            }
+            read
+        });
+    }
+}
+
 type NewGroupsRead = Result<Vec<NewGroup>, CallFailure>;
 
 impl OneRead<NewGroupsRead> {
@@ -232,7 +266,7 @@ impl State {
         self.announce(&change);
     }
 
-    fn update(&mut self, chats: &Chats) {
+    fn update(&mut self, chats: &Chats, is_catching_up: bool) {
         chats.new_groups().clone_into(&mut self.new_groups);
         let Some(Current::Listed {
             sessions: known,
@@ -252,7 +286,12 @@ impl State {
         }
         for session in sessions {
             if !previous.contains(&session) {
-                self.announce(&SourceChange::Changed(Box::new(session)));
+                let session = Box::new(session);
+                self.announce(&if is_catching_up {
+                    SourceChange::CaughtUp(session)
+                } else {
+                    SourceChange::Changed(session)
+                });
             }
         }
     }
@@ -344,7 +383,7 @@ impl OrcaSource {
         transcripts: &TranscriptAccess,
     ) -> Result<std::convert::Infallible, CallFailure> {
         let mut chats = Chats::new(features);
-        chats.remember_bots(self.state().bot_workspaces.clone());
+        chats.remember_bots(self.state().bots.clone());
         chats.set_new_groups(self.state().new_groups.clone());
         let mut answering = takes_answers.subscribe();
         if !*answering.borrow_and_update() {
@@ -363,6 +402,8 @@ impl OrcaSource {
         });
         let mut bots = OneRead::<BotsRead>::default();
         bots.start_if_due(calls, &chats, self.control.bots_max_age(), self.control.bots_timeout());
+        let mut item_asks = OneRead::<ItemsRead>::default();
+        item_asks.start(calls, features, &chats, self.control.bots_timeout());
         let mut new_groups = OneRead::<NewGroupsRead>::default();
         new_groups.start(calls, features, &chats, self.control.bots_timeout());
         let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
@@ -376,6 +417,7 @@ impl OrcaSource {
         loop {
             let mut changed = None;
             let mut is_time_to_read = false;
+            let mut is_catching_up = false;
             tokio::select! {
                 event = next_status(&mut statuses) => {
                     let event = event?;
@@ -408,9 +450,20 @@ impl OrcaSource {
                 (asked_at, folder_chats, list) = bots.next() => {
                     if let Ok(_) | Err(CallFailure::Refused(_)) = &list {
                         chats.set_bots(asked_at, folder_chats, list.as_ref().ok());
-                        self.state().bot_workspaces.clone_from(chats.bot_workspaces());
+                        self.state().unread_at_start.get_or_insert_with(|| chats.bots_with_chats().into_iter().collect());
+                        item_asks.start(calls, features, &chats, self.control.bots_timeout());
                         // 問的途中資料夾工作區的對話變了,接著再問。
                         bots.start_if_due(calls, &chats, Duration::MAX, self.control.bots_timeout());
+                    }
+                }
+                read = item_asks.next() => {
+                    if let Some(unread) = &mut self.state().unread_at_start {
+                        for (bot, _) in read.iter().filter(|(_, asked)| asked.is_some()) {
+                            is_catching_up |= unread.remove(bot);
+                        }
+                    }
+                    for (bot, asked) in read {
+                        chats.set_item_asks(bot, asked);
                     }
                 }
                 (session_id, is_outdated, requests) = reads.next() => {
@@ -431,7 +484,10 @@ impl OrcaSource {
                     }
                     chats.set_prompt(pane_key, prompt);
                 }
-                () = self.list_again.notified() => list_again_at = list_again_at.min(Instant::now() + LIST_SPACING),
+                () = self.list_again.notified() => {
+                    list_again_at = list_again_at.min(Instant::now() + LIST_SPACING);
+                    item_asks.start(calls, features, &chats, self.control.bots_timeout());
+                }
                 _ = read_again.tick() => is_time_to_read = true,
                 Ok(()) = answering.changed() => chats.stop_answering(),
             }
@@ -443,12 +499,16 @@ impl OrcaSource {
                     reads.start(session_id.clone(), |id| read_requests(calls, id, awaited));
                 }
             }
+            if is_time_to_read {
+                item_asks.start(calls, features, &chats, self.control.bots_timeout());
+            }
             for session_id in chats.backgrounds_due(is_time_to_read) {
                 backgrounds.start(session_id, |id| read_background(calls, id));
             }
             asking = still_asking;
             prompts.watch_only(&chats.asking_terminals());
-            self.state().update(&chats);
+            self.state().bots = chats.known_bots();
+            self.state().update(&chats, is_catching_up);
         }
     }
 
@@ -517,6 +577,21 @@ impl OrcaSource {
             chats.stop_answering();
         }
         list(&calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
+        // 項目上的提問不在這份清單裡:這裡只認對話還在,問題由 `items` 自己核對。
+        if let Action::Answer { request, revision, answer } = &action
+            && items::is_item(request)
+        {
+            let is_listed = chats
+                .sessions()
+                .iter()
+                .any(|session| session.key == target.session && session.conversation == target.conversation);
+            if !is_listed {
+                return Err(ActFailure::Changed);
+            }
+            let result = items::answer(&calls, request, revision, answer, &key, features.dedupes_item_replies).await;
+            self.list_again.notify_one();
+            return result;
+        }
         let session = capable(&chats, &target, &action)?;
         if let Some(pane_key) = chats.pane_key(&session.key) {
             let result = self.act_in_terminal(&calls, features, pane_key, &target, &action).await;
@@ -769,7 +844,14 @@ impl AgentSource for OrcaSource {
             _ => None,
         };
         let (conversation, request) = (target.conversation.clone(), request.to_owned());
-        async move { answers::request_end(&calls?, &conversation?, &request).await }.boxed()
+        async move {
+            let calls = calls?;
+            if items::is_item(&request) {
+                return items::request_end(&calls, &request).await;
+            }
+            answers::request_end(&calls, &conversation?, &request).await
+        }
+        .boxed()
     }
 
     fn terminals(&self) -> Option<&dyn AgentTerminals> {
