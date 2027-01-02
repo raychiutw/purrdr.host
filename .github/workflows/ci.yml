@@ -39,7 +39,7 @@ jobs:
       cache-key: ${{ steps.jobs.outputs.cache-key }}
       tree: ${{ steps.jobs.outputs.tree }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
@@ -145,7 +145,7 @@ jobs:
         working-directory: host-service
         shell: bash
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # 版本見 host-service/rust-toolchain.toml。
       - name: 安裝 Rust
@@ -232,7 +232,7 @@ jobs:
         if: steps.tree.outcome == 'success'
         # 沒有紀錄只會讓 master 照常跑完整驗證,不該擋 PR。
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-tree-${{ needs.plan.outputs.tree }}
           path: ${{ runner.temp }}/ci-tree.txt
