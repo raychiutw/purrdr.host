@@ -31,7 +31,7 @@ ml-kem = { version = "0.3.4", features = ["hazmat"] }
 ring = "0.17.14"
 purrdr-protocol = { path = "../protocol" }
 purrdr-relay-wire = { path = "../relay-wire" }
-qrcode = { version = "0.14.1", default-features = false }
+qrcode = { version = "0.15.0", default-features = false }
 salsa20 = "0.11.0"
 serde.workspace = true
 serde_json.workspace = true
