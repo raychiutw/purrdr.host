@@ -61,7 +61,10 @@ pub(crate) fn garden_repository() -> TempDir {
     let mut index_files = head_files.clone();
     index_files.push(("TODO.md", b"- water the basil\n"));
     let index_tree = repo.write_object(entries(&index_files)).unwrap().detach();
-    repo.index_from_tree(&index_tree).unwrap().write(Default::default()).unwrap();
+    repo.index_from_tree(&index_tree)
+        .unwrap()
+        .write(Default::default(), Default::default())
+        .unwrap();
 
     let root = directory.path();
     let write = |relative: &str, bytes: &[u8]| {
@@ -324,7 +327,7 @@ async fn a_file_added_after_a_move_is_a_rename_even_if_its_line_endings_were_con
     let (flags, mode) = (gix::index::entry::Flags::empty(), gix::index::entry::Mode::FILE);
     index.dangerously_push_entry(stat, committed, flags, mode, BStr::new("moved.txt"));
     index.sort_entries();
-    index.write(Default::default()).unwrap();
+    index.write(Default::default(), Default::default()).unwrap();
     let (_herdr, _service, mut client) = connected(repository.path()).await;
 
     let status = client

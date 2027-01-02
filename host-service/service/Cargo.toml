@@ -20,8 +20,8 @@ futures-util.workspace = true
 getrandom = "0.4.3"
 # 唯讀 git(git.status／git.diff):程序內讀 repo,不執行 git。只開 index、excludes——
 # status／dirwalk／blob-diff 會帶入 attributes 與 gix-command(可能執行 filter 程式)。
-gix = { version = "0.90.0", default-features = false, features = ["index", "excludes", "sha1"] }
-gix-imara-diff = { version = "0.3.3", features = ["unified_diff"] }
+gix = { version = "0.91.0", default-features = false, features = ["index", "excludes", "sha1"] }
+gix-imara-diff = { version = "0.3.4", features = ["unified_diff"] }
 humantime = "2.4.0"
 # 列出網路介面的 IP(`purrdr https set` 沒寫位址時):macOS／Linux 走 getifaddrs、Windows 走 GetAdaptersAddresses,不必自己寫 unsafe。MIT OR BSD-3-Clause。
 if-addrs = "0.16.0"
