@@ -182,11 +182,67 @@ async fn an_item_question_already_waiting_at_start_is_not_pushed_again() {
     })
     .await;
 
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while setup.orca.requests("bots.items.owner.list").is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     setup.orca.release_held_replies();
     setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
     tokio::time::sleep(Duration::from_millis(800)).await;
 
     assert!(setup.keys(0).await.is_empty());
+}
+
+/// 啟動後第一次讀項目失敗,下一次讀到的仍是原本就在等的,不推播。
+#[tokio::test]
+async fn a_failed_first_item_read_does_not_push_the_waiting_question_later() {
+    let setup = Setup::start(LONG, |orca| {
+        bot_chat(orca);
+        ask_on_item(orca);
+        orca.refuse_once("bots.items.owner.list");
+    })
+    .await;
+
+    setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+
+    assert!(setup.keys(0).await.is_empty());
+}
+
+/// 項目提問開著、對話一直顯示「需要你」時,Agent 自己停下來等人仍要通知。
+#[tokio::test]
+async fn an_agent_that_starts_waiting_under_an_item_question_is_pushed() {
+    let setup = Setup::start(LONG, bot_chat).await;
+    setup.becomes(json!({"status": "working"}), "working").await;
+    ask_on_item(&setup.orca);
+    setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
+    setup.pushes(1).await;
+
+    setup.orca.change_summary("session-a", json!({"status": "attention"}));
+
+    let pushed = setup.pushes(2).await;
+    let statuses: Vec<&Value> = pushed.iter().map(|push| &push["status"]).collect();
+    assert_eq!(statuses, [&json!("blocked"), &json!("blocked")]);
+}
+
+/// 同上,做完也要通知;之後收掉提問不再通知第二次。
+#[tokio::test]
+async fn a_turn_that_ends_under_an_item_question_is_pushed_once() {
+    let setup = Setup::start(LONG, bot_chat).await;
+    setup.becomes(json!({"status": "working"}), "working").await;
+    ask_on_item(&setup.orca);
+    setup.reaches("blocked", |list| list["agents"][0]["status"] == "blocked").await;
+    setup.pushes(1).await;
+
+    setup.orca.change_summary("session-a", json!({"status": "idle", "turnOutcome": "success"}));
+    setup.pushes(2).await;
+    setup.orca.comment_elsewhere("item-1", "Yes");
+    setup.reaches("done", |list| list["agents"][0]["status"] == "done").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let pushed = setup.pushes(2).await;
+    let statuses: Vec<&Value> = pushed.iter().map(|push| &push["status"]).collect();
+    assert_eq!(statuses, [&json!("blocked"), &json!("done")]);
 }
 
 /// 做完之後才出現、又在別處收掉的項目問題:不能把同一次「做完」再通知一次。

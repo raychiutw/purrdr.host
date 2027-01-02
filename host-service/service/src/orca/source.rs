@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -71,8 +71,9 @@ struct State {
     watchers: Vec<mpsc::UnboundedSender<SourceChange>>,
     /// 上次問到的 Bot 與項目上的提問,跨連線保留。
     bots: KnownBots,
-    /// 啟動後讀到過項目了;第一次讀到的是原本就在等的提問。
-    has_read_items: bool,
+    /// 啟動時就有對話列著、項目還沒讀成功過的 Bot:第一次讀到的是原本就在等的提問。
+    /// `None` 是還沒問到 Bot 清單。
+    unread_at_start: Option<HashSet<String>>,
     /// 上次問到的新群組,跨連線保留。
     new_groups: Vec<NewGroup>,
 }
@@ -449,13 +450,18 @@ impl OrcaSource {
                 (asked_at, folder_chats, list) = bots.next() => {
                     if let Ok(_) | Err(CallFailure::Refused(_)) = &list {
                         chats.set_bots(asked_at, folder_chats, list.as_ref().ok());
+                        self.state().unread_at_start.get_or_insert_with(|| chats.bots_with_chats().into_iter().collect());
                         item_asks.start(calls, features, &chats, self.control.bots_timeout());
                         // 問的途中資料夾工作區的對話變了,接著再問。
                         bots.start_if_due(calls, &chats, Duration::MAX, self.control.bots_timeout());
                     }
                 }
                 read = item_asks.next() => {
-                    is_catching_up = !std::mem::replace(&mut self.state().has_read_items, true);
+                    if let Some(unread) = &mut self.state().unread_at_start {
+                        for (bot, _) in read.iter().filter(|(_, asked)| asked.is_some()) {
+                            is_catching_up |= unread.remove(bot);
+                        }
+                    }
                     for (bot, asked) in read {
                         chats.set_item_asks(bot, asked);
                     }

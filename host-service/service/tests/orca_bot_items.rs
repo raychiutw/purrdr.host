@@ -236,6 +236,24 @@ async fn a_failed_item_read_keeps_the_question() {
     assert_eq!(now[0]["agent_request_id"], first["agent_request_id"]);
 }
 
+/// 按下回答時項目剛好被延後:延後結束後同一題要能再回答。
+#[tokio::test]
+async fn a_question_snoozed_as_it_is_answered_comes_back() {
+    let orca = bot_chat().await;
+    orca.put_item_question("item-1", "Rose", "chat-a", "e1", merge_or_wait());
+    let (_service, mut client) = app(&orca).await;
+    let asked = asked(&mut client).await;
+
+    orca.change_item("item-1", |item| item["snoozedUntil"] = json!(4_000_000_000_000_u64));
+    let reply = request(&mut client, reply_to(&asked, json!([{"selected": ["Merge now"]}]))).await;
+    assert_ne!(reply["outcome"], "adopted", "{reply}");
+    pending_until(&mut client, |pending| pending.is_empty()).await;
+    orca.change_item("item-1", |item| item["snoozedUntil"] = Value::Null);
+
+    pending_until(&mut client, |pending| pending.len() == 1).await;
+    assert!(orca.item_comments().is_empty());
+}
+
 #[tokio::test]
 async fn an_unknown_result_is_reported_and_not_resent() {
     let orca = bot_chat().await;

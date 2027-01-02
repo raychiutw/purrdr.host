@@ -110,7 +110,8 @@ pub(super) async fn answer(calls: &OrcaCalls, request: &str, revision: &str, ans
     let Some((_, now_asked)) = now_open.iter().find(|(_, asked)| asked.key == request) else {
         return Err(match request_end(calls, request).await {
             Some(RequestEnd::AnsweredElsewhere | RequestEnd::AnsweredHere) => ActFailure::AnsweredElsewhere(None),
-            Some(RequestEnd::Gone) | None => ActFailure::Gone,
+            // 不回 `Gone`:那會讓主機記成已結束,延後的項目回來後同一題就開不出來。
+            Some(RequestEnd::Gone) | None => ActFailure::Changed,
         });
     };
     if now_asked.revision != revision {
