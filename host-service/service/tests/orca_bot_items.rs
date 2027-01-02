@@ -77,12 +77,17 @@ async fn closed_after(client: &mut TestClient, change: impl FnOnce()) -> Value {
     let subscribe = json!({"type": "agent_requests.subscribe", "request_id": "watch", "stream_id": "watch", "kinds": ["question"]});
     request(client, subscribe).await;
     change();
-    loop {
-        let message = client.receive_within(HANG_LIMIT).await;
-        if message["type"] == "agent_request.closed" {
-            return message;
+    // 整體也要有逾時:其他訊息一直來的話,單則的逾時永遠不會到。
+    tokio::time::timeout(HANG_LIMIT, async {
+        loop {
+            let message = client.receive_within(HANG_LIMIT).await;
+            if message["type"] == "agent_request.closed" {
+                return message;
+            }
         }
-    }
+    })
+    .await
+    .expect("提問沒有收回")
 }
 
 #[tokio::test]
