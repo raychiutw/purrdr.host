@@ -1,8 +1,8 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "mainModule": "index.js",
-  "bytes": 6620,
-  "gzipBytes": 2675,
+  "bytes": 6649,
+  "gzipBytes": 2699,
   "initialMetadata": {
     "main_module": "index.js",
     "compatibility_date": "2026-10-01",
