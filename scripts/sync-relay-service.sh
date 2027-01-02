@@ -7,6 +7,7 @@
 #
 # 產出(host-service/relay-client/relay-service/):index.js、manifest.json(版本與上傳用的 metadata)、VERSION(來源 commit、版本與雜湊值)。
 # 不要手改;在 purrdr.server 改版並合併後再執行。需要 git、node 與 npm。PURRDR_SERVER_REPO 可改來源。
+# Node 要用官方版本(例如 npm 的 node 套件):Homebrew 的用系統 zlib,manifest.json 的 gzipBytes 會和 CI 建出的不同。
 # PURRDR_SERVER_TIMEOUT 是 --check-latest 讀來源的秒數上限,預設 30。
 set -eu
 
