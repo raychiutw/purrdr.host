@@ -72,8 +72,17 @@ def problems(workflow):
     need("steps.plan.outputs.platforms" in str(step(plan, "快取與要開的 job").get("env")), "要開的 job 以 ci-plan.sh 的結果為準")
     for name in ("版本說明", "CI 流程測試", "發行流程測試", "beta 版號與清理測試", "中繼服務的來源", "終端機延遲量測腳本測試"):
         need(step(plan, name).get("if") == CHECKS, f"「{name}」只在 tree 已驗證過時略過")
-    for script in ("ci-workflow-test.sh", "ci-plan-test.sh", "ci-cache-key-test.sh", "verified-tree-test.sh"):
+    for script in ("ci-workflow-test.sh", "ci-plan-test.sh", "ci-cache-key-test.sh", "verified-tree-test.sh", "sync-relay-service-test.sh"):
         need(script in step(plan, "CI 流程測試").get("run", ""), f"要跑 {script}")
+
+    # 副本過期只提醒:緊接在比對之後、有短時限,出錯也不擋;比對本身照樣擋(continue-on-error 的名單在下面)。
+    names = [s.get("name") for s in plan["steps"]]
+    need("中繼服務的來源" in names and names[names.index("中繼服務的來源") + 1] == "中繼服務是否過期", "提醒緊接在比對之後")
+    need(step(plan, "中繼服務的來源").get("run") == "scripts/sync-relay-service.sh --check", "要比對中繼服務的來源")
+    latest = step(plan, "中繼服務是否過期")
+    need(latest.get("run") == "scripts/sync-relay-service.sh --check-latest", "提醒要執行 --check-latest")
+    need(latest.get("if") == f"${{{{ !cancelled() && {CHECKS} }}}}", "連不到來源時比對會先失敗,提醒仍要說出「無法確認」")
+    need(latest.get("continue-on-error") is True and latest.get("timeout-minutes") in (1, 2), "提醒不能擋合併,也不能拖住 CI")
 
     # 測試:直連跑全部,橋接只重跑走得到橋接的(範圍由 support/bridge_round.rs 守)
     run_tests = "needs.plan.outputs.tests == 'true'"
@@ -93,7 +102,7 @@ def problems(workflow):
     for job in jobs.values():
         need("continue-on-error" not in job, "job 失敗不能當成通過")
         for each in job["steps"]:
-            need("continue-on-error" not in each or each.get("name") in ("快取只留相依套件", "存相依套件的快取", "上傳紀錄"), f"「{each.get('name')}」失敗不能當成通過")
+            need("continue-on-error" not in each or each.get("name") in ("中繼服務是否過期", "快取只留相依套件", "存相依套件的快取", "上傳紀錄"), f"「{each.get('name')}」失敗不能當成通過")
             need("actions/cache@" not in each.get("uses", ""), "快取的讀與存要分開,PR 不能存")
     need(str(save.get("if", "")).startswith("github.event_name == 'push' && "), "只有 master 存快取")
 
@@ -184,6 +193,12 @@ MUTATIONS = {
     "結果不分 base": change((*RESULT, "name"), "CI 通過"),
     "結果不看測試": edit("result", "該跑的都通過", "run", '[ "$PLAN" = success ] || exit 1'),
     "只跑 Linux 也記 tree": edit("result", "記下三個平台都測過的 tree", "if", "github.event_name == 'pull_request'"),
+    "沒有提醒中繼服務過期": edit("plan", "中繼服務是否過期", "run", "scripts/sync-relay-service.sh --check"),
+    "連不到時沒有說明": edit("plan", "中繼服務是否過期", "if", CHECKS),
+    "中繼服務過期會擋合併": edit("plan", "中繼服務是否過期", "continue-on-error", None),
+    "中繼服務過期的提醒沒有時限": edit("plan", "中繼服務是否過期", "timeout-minutes", None),
+    "中繼服務的比對不擋合併": edit("plan", "中繼服務的來源", "continue-on-error", True),
+    "沒有比對中繼服務的來源": edit("plan", "中繼服務的來源", "run", "true"),
     "略過腳本測試": edit("plan", "發行流程測試", "if", "false"),
 }
 
