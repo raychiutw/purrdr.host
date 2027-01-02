@@ -353,3 +353,89 @@ async fn a_herdr_agent_takes_no_attachments() {
     assert_eq!(reply["code"], "invalid_message", "{reply}");
     assert_eq!(reply["message"], "attachments does not apply to this agent");
 }
+
+async fn orca_with_a_group() -> FakeOrca {
+    let orca = FakeOrca::start().await;
+    orca.open_chat("chat-a", GROUP_SESSION);
+    orca.open_group("種子小組", &[("Fern", "bot-group-member-b"), ("Rose", GROUP_SESSION)]);
+    orca
+}
+
+#[tokio::test]
+async fn a_group_post_of_images_alone_reads_back_without_the_added_mention() {
+    let orca = orca_with_a_group().await;
+    let mut app = App::connect(&orca).await;
+    agent_until(&mut app.client, |agent| agent["group_name"] == "種子小組").await;
+    let image = app.upload("png", b"image").await;
+    assert_eq!(app.attach(GROUP_SESSION, "", &[&image]).await["outcome"], "accepted");
+    // Orca 存下去掉頭尾空白的貼文,交給成員時放在群組紀錄之後,圖片是另外的區塊。
+    let posted = orca.posts()[0]["text"].as_str().unwrap().to_owned();
+    let told = format!(
+        "You are responding in the shared group \"種子小組\" as \"Rose\".\n\n<quoted_room_history>\n[]\n</quoted_room_history>\n\nOriginal human instruction (room message x):\n{posted}"
+    );
+    let blocks = json!([{"type": "text", "text": told}, {"type": "image-ref", "path": orca.attachments()[0].path()}]);
+    orca.write_item(
+        GROUP_SESSION,
+        json!({"itemId": "orca:sent", "observedAt": 1, "body": {"kind": "message", "role": "user", "blocks": blocks}}),
+    );
+    let agent = agent_until(&mut app.client, |agent| agent["conversation"].is_string()).await;
+
+    let open = json!({"type": "conversation.open", "request_id": "open", "stream_id": "s", "conversation": agent["conversation"], "limit": 20});
+    let opened = app.client.request(open).await;
+
+    let messages = opened["page"]["messages"].as_array().unwrap();
+    let last: Value = serde_json::from_str(messages.last().unwrap().as_str().unwrap()).unwrap();
+    assert_eq!(last["parts"], json!([{"type": "images", "count": 1}]), "{opened}");
+}
+
+#[tokio::test]
+async fn an_attachment_orca_refuses_to_post_is_refused_not_unknown() {
+    let orca = orca_with_a_group().await;
+    let mut app = App::connect(&orca).await;
+    agent_until(&mut app.client, |agent| agent["group_name"] == "種子小組").await;
+    let image = app.upload("png", b"image").await;
+    orca.answer_actions(Some(Answer::Error(
+        json!({"code": "runtime_error", "message": "", "data": {"botFailure": {"code": "attachmentExpired"}}}),
+    )));
+
+    let reply = app.attach(GROUP_SESSION, "請看", &[&image]).await;
+
+    assert_eq!(reply["code"], "agent_action_refused", "{reply}");
+}
+
+#[tokio::test]
+async fn an_agent_that_starts_asking_during_the_upload_is_not_sent_the_message() {
+    let orca = orca_with_a_chat().await;
+    let mut app = App::connect(&orca).await;
+    let mut watching = greet(&app.service).await;
+    let image = app.upload("png", b"image").await;
+    orca.hold_replies("agentSessionAttachment.uploadCommit");
+
+    let prompt = json!({"type": "agent.prompt", "request_id": "prompt", "pane_id": CHAT, "text": "看", "expected_session": SESSION, "attachments": [image]});
+    app.client.send(prompt).await;
+    while orca.requests("agentSessionAttachment.uploadCommit").is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    orca.change_summary(SESSION, json!({"awaitsAnswer": true}));
+    agent_until(&mut watching, |agent| agent["status"] == "blocked").await;
+    orca.release_held_replies();
+    let reply = app.client.receive().await;
+
+    assert_eq!(reply["code"], "agent_action_refused", "{reply}");
+    assert_eq!(orca.requests("agentSession.send").len(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_upload_folder_others_can_enter_is_not_read_from() {
+    use std::os::unix::fs::PermissionsExt;
+    let orca = orca_with_a_chat().await;
+    let mut app = App::connect(&orca).await;
+    let image = app.upload("png", b"image").await;
+    let folder = PathBuf::from(&image).parent().unwrap().to_owned();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let reply = app.attach(SESSION, "看", &[&image]).await;
+
+    assert_eq!(reply["code"], "invalid_message", "{reply}");
+}

@@ -384,7 +384,7 @@ impl Chats {
             self.groups = vec![changed];
         }
         if let Some(known) = self.posts.iter().find(|post| post["id"] == params["messageId"]) {
-            let is_same = known["text"] == params["text"] && known["groupId"] == params["groupId"];
+            let is_same = known["text"].as_str() == params["text"].as_str().map(str::trim) && known["groupId"] == params["groupId"];
             return if is_same {
                 Ok(json!({ "message": known }))
             } else {
@@ -396,9 +396,10 @@ impl Chats {
         if group["revision"] != params["revision"] {
             return Err(failure("groupChangedBeforeSend"));
         }
-        let post = json!({ "id": params["messageId"], "groupId": group["id"], "threadId": params["threadId"], "text": params["text"],
+        let text = params["text"].as_str().unwrap().trim();
+        let post = json!({ "id": params["messageId"], "groupId": group["id"], "threadId": params["threadId"], "text": text,
             "sequence": self.posts.len() + 1, "author": { "kind": "owner" }, "turns": [] });
-        group["latest"] = json!({ "authorName": null, "text": params["text"], "at": 1_767_225_600_000_u64 });
+        group["latest"] = json!({ "authorName": null, "text": text, "at": 1_767_225_600_000_u64 });
         self.posts.push(post.clone());
         Ok(json!({ "message": post }))
     }

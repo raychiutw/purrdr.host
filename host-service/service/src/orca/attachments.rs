@@ -60,12 +60,13 @@ fn is_image(path: &Path) -> bool {
 
 async fn check_limits(images: &[&PathBuf]) -> Result<(), ActFailure> {
     if images.len() > MAXIMUM_IMAGES {
-        return refused("Orca takes up to 20 images in one message");
+        return Err(ActFailure::Refused(format!("Orca takes up to {MAXIMUM_IMAGES} images in one message")));
     }
     let images: Vec<PathBuf> = images.iter().map(|&image| image.clone()).collect();
     let sizes = off_the_runtime(move || images.iter().map(|image| Ok(std::fs::metadata(image)?.len())).sum::<std::io::Result<u64>>());
     if sizes.await? > MAXIMUM_IMAGE_BYTES {
-        return refused("the images in one message can add up to 64 MiB at most");
+        let mebibytes = MAXIMUM_IMAGE_BYTES / (1024 * 1024);
+        return Err(ActFailure::Refused(format!("the images in one message can add up to {mebibytes} MiB at most")));
     }
     Ok(())
 }
@@ -104,8 +105,4 @@ async fn call(calls: &OrcaCalls, method: &'static str, params: Value) -> Result<
 
 fn not_handed_over() -> ActFailure {
     ActFailure::Refused(NOT_HANDED_OVER.to_owned())
-}
-
-fn refused<T>(reason: &str) -> Result<T, ActFailure> {
-    Err(ActFailure::Refused(reason.to_owned()))
 }

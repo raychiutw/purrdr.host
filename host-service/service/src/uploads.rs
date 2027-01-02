@@ -96,6 +96,9 @@ impl UploadDirectory {
     pub(crate) fn stored_file(&self, path: &str) -> Option<PathBuf> {
         let path = Path::new(path);
         let is_finished = path.file_name().is_some_and(|name| !name.to_string_lossy().starts_with('.'));
+        // 暫存目錄可能多人共用:資料夾不是自己的私人資料夾時,裡面的東西不算上傳檔。
+        #[cfg(unix)]
+        verify_private_folder(&self.path, self.owner?).ok()?;
         let is_here = path.parent() == Some(self.path.as_path());
         (is_here && is_finished && std::fs::symlink_metadata(path).is_ok_and(|found| found.is_file())).then(|| path.to_owned())
     }

@@ -112,7 +112,7 @@ pub(super) async fn post(calls: &OrcaCalls, session_id: &str, text: &str, images
 
 /// 群組的拒絕都在貼上去之前;識別碼用過的是先前已經貼了。
 fn is_group_refusal(code: &str) -> bool {
-    code.starts_with("group") && code != ALREADY_POSTED
+    (code.starts_with("group") || code.starts_with("attachment")) && code != ALREADY_POSTED
 }
 
 fn addressed(text: &str, room: &Room, session_id: &str, bots: &Value) -> Option<String> {
@@ -156,13 +156,17 @@ pub(super) fn passed_on(text: &str) -> Option<&str> {
     Some(after_history(text)?.split_once(LABEL_END)?.1)
 }
 
-/// Orca 交給成員的訊息裡,使用者在群組打的那一段。
-pub(super) fn own_words(text: &str) -> Option<&str> {
+/// Orca 交給成員的訊息裡,使用者在群組打的那一段。只貼圖片時 Orca 去掉頭尾空白,主機加的指名剩下 `@名稱`,也不是使用者打的。
+pub(super) fn own_words(text: &str, has_images: bool) -> Option<&str> {
     let head = text.strip_prefix(PREAMBLE)?;
     let (_, head) = quoted_name(head)?;
     let (name, _) = quoted_name(head.strip_prefix(" as ")?)?;
     let (_, words) = after_history(text)?.strip_prefix(OWN_WORDS)?.split_once(LABEL_END)?;
-    Some(words.strip_prefix(asking(&name).as_str()).unwrap_or(words))
+    let added = asking(&name);
+    if has_images && words == added.trim_end() {
+        return Some("");
+    }
+    Some(words.strip_prefix(added.as_str()).unwrap_or(words))
 }
 
 fn quoted_name(text: &str) -> Option<(String, &str)> {

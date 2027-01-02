@@ -535,6 +535,10 @@ impl OrcaSource {
             Action::Send { text } => actions::send(&calls, &id, &text, &[], &key).await,
             Action::SendAttached { text, attachments } => {
                 let outgoing = attachments::hand_over(&calls, &id, &text, &attachments).await?;
+                // 傳檔要時間,這期間 Agent 可能開始提問。
+                if self.awaits_answer(&id) {
+                    return Err(ActFailure::Refused(AWAITS_ANSWER.to_owned()));
+                }
                 actions::send(&calls, &id, &outgoing.text, &outgoing.images, &key).await
             }
             Action::Stop => actions::stop(&calls, &id, &key).await,
