@@ -109,7 +109,13 @@ pub trait AgentControlling {
 /// 在來源新增專案對話、Bot 與 Bot 群組。能新增哪些種類由 `presence` 回報;`Err` 只用在什麼都還沒送出的時候。
 pub trait AgentCreating: Sync {
     fn projects(&self) -> BoxFuture<'static, Result<Vec<AgentSourceProject>, ActFailure>>;
-    fn options(&self, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> BoxFuture<'static, Result<CreateOptions, ActFailure>>;
+    fn options(
+        &self,
+        kind: AdeCreatableKind,
+        agent: Option<String>,
+        model: Option<String>,
+        workspace: Option<String>,
+    ) -> BoxFuture<'static, Result<CreateOptions, ActFailure>>;
     /// `folder` 是核心查過在允許範圍內的資料夾。已經是專案時回原本的識別碼。
     fn add_project(&self, folder: &Path) -> BoxFuture<'static, Result<AddEnd, ActFailure>>;
     /// `key` 每次新增一個,同一次的每個步驟都用它。來源不一定認得重送的,所以核心同一個 `key` 只呼叫一次。

@@ -910,6 +910,10 @@ struct Shared {
     truncates_terminal_list: Mutex<bool>,
     /// 這些方法直接回指定的結果。
     canned: Mutex<HashMap<String, Value>>,
+    /// 帶 `selectedModel` 的模型清單查詢另外回的結果,以模型為鍵。
+    canned_for_model: Mutex<HashMap<String, Value>>,
+    /// 舊版 Orca 不收 `selectedModel`。
+    refuses_selected_model: Mutex<bool>,
 }
 
 pub struct FakeOrca {
@@ -941,6 +945,8 @@ impl FakeOrca {
                 released: tokio::sync::watch::channel(None).0,
                 truncates_terminal_list: Mutex::new(false),
                 canned: Mutex::default(),
+                canned_for_model: Mutex::default(),
+                refuses_selected_model: Mutex::new(false),
                 dials: Mutex::default(),
                 received: Mutex::default(),
                 revoked: tokio::sync::Notify::new(),
@@ -989,6 +995,15 @@ impl FakeOrca {
 
     pub fn answers(&self, method: &str, result: Value) {
         self.shared.canned.lock().unwrap().insert(method.to_owned(), result);
+    }
+
+    /// `agentSession.modelCatalog` 帶這個 `selectedModel` 時改回這個結果。
+    pub fn answers_for_model(&self, model: &str, result: Value) {
+        self.shared.canned_for_model.lock().unwrap().insert(model.to_owned(), result);
+    }
+
+    pub fn refuse_selected_model(&self) {
+        *self.shared.refuses_selected_model.lock().unwrap() = true;
     }
 
     /// 回合中的即時 context 用量:訂閱者收到一個帶 `contextUsage` 的 batch。
@@ -1667,6 +1682,16 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
     }
     if method.starts_with("agentSession.") && !capabilities.contains(&json!(STRUCTURED)) {
         return Err("unsupported_client");
+    }
+    if method == "agentSession.modelCatalog"
+        && let Some(model) = params["selectedModel"].as_str()
+    {
+        if *shared.refuses_selected_model.lock().unwrap() {
+            return Err("invalid_argument");
+        }
+        if let Some(answer) = shared.canned_for_model.lock().unwrap().get(model) {
+            return Ok(answer.clone());
+        }
     }
     if let Some(answer) = shared.canned.lock().unwrap().get(method) {
         return Ok(answer.clone());

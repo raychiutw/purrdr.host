@@ -5467,7 +5467,8 @@
         "source": { "type": "string", "description": "來源識別碼,與 ade.status 的 Ade.id 相同。" },
         "kind": { "$ref": "#/$defs/AdeCreatableKind" },
         "agent": { "type": "string", "description": "agents[].agent 其中一個。" },
-        "workspace_id": { "type": "string", "description": "要在哪個現有的工作區開;模型清單可能因工作區而不同。" }
+        "workspace_id": { "type": "string", "description": "要在哪個現有的工作區開;模型清單可能因工作區而不同。" },
+        "model": { "type": "string", "description": "使用者選好的模型(choices.models[].value)。某個模型帶 effort_options_unknown 時,app 帶它再問一次,有些 Agent 要知道模型才問得到推理強度。不認得這個欄位的主機不會送 effort_options_unknown,所以不必另外判斷版本。" }
       },
       "required": ["type", "request_id", "source", "kind"]
     },
@@ -5531,6 +5532,7 @@
         "is_default": { "type": "boolean", "description": "不選模型時會用這個。" },
         "default_effort": { "type": "string", "description": "不選推理強度時會用的;不知道就省略。" },
         "effort_options": { "type": "array", "items": { "type": "string" }, "description": "可以選的推理強度,由低到高;沒有可選的是空的。只有聊天畫面能選的在 chat_effort_options。" },
+        "effort_options_unknown": { "type": "boolean", "description": "只有 true 會送:來源還不知道這個模型有哪些推理強度(不是沒有),effort_options 是空的。app 可以帶 model 再問一次;問完仍是 true 就照實說不知道。" },
         "chat_effort_options": { "type": "array", "items": { "type": "string" }, "description": "聊天畫面與 Bot 另外可以選的推理強度,命令列不行;沒有就省略。" },
         "unavailable_permission_modes": { "type": "array", "items": { "type": "string" }, "description": "這個模型不能用的權限模式(choices.permission_modes 裡的);沒有就省略。" }
       },

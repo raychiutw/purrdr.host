@@ -820,3 +820,123 @@ async fn a_folder_whose_name_is_not_text_is_refused_and_does_not_stop_the_reques
     assert_eq!(refusal(&reply), "refused");
     assert!(orca.requests("repo.add").is_empty());
 }
+
+/// 模型的形狀照 Orca 1.4.329:`effortsKnown: false` 是推理強度還不知道,不是沒有(#631)。
+fn unsure_catalog(unsure: Value) -> Value {
+    json!({"origin": "probe", "listingNamesConfiguredModel": true, "models": [
+        {"id": "known", "label": "Known", "isDefault": true, "efforts": [{"value": "low"}]},
+        unsure,
+        {"id": "none", "label": "None", "isDefault": false, "efforts": []},
+    ]})
+}
+
+fn unsure_model() -> Value {
+    json!({"id": "unsure", "label": "Unsure", "isDefault": false, "efforts": [], "effortsKnown": false})
+}
+
+/// 帶著 `unsure` 再問時 Orca 查到了它的推理強度。
+fn probed_model() -> Value {
+    json!({"id": "unsure", "label": "Unsure", "isDefault": false, "efforts": [{"value": "high"}]})
+}
+
+async fn asking_orca() -> FakeOrca {
+    let orca = orca().await;
+    orca.answers("agentSession.modelCatalog", unsure_catalog(unsure_model()));
+    orca.answers_for_model("unsure", unsure_catalog(probed_model()));
+    orca
+}
+
+async fn offered_models(client: &mut TestClient, mut request: Value) -> Value {
+    request["type"] = json!("agent_source.create_options");
+    request["agent"] = json!("claude");
+    let reply = ask(client, request).await;
+    reply["choices"]["models"].clone()
+}
+
+#[tokio::test]
+async fn unknown_effort_levels_are_not_reported_as_none() {
+    for kind in ["project", "bot"] {
+        let orca = asking_orca().await;
+        let (_service, mut client) = app(&orca, None).await;
+
+        let models = offered_models(&mut client, json!({"kind": kind})).await;
+
+        assert_eq!(models[1]["effort_options_unknown"], true, "{kind}: {models}");
+        assert_eq!(
+            (&models[0]["effort_options_unknown"], &models[2]["effort_options_unknown"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert!(orca.requests("agentSession.modelCatalog")[0]["params"]["selectedModel"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn the_picked_model_is_asked_about_again() {
+    let orca = asking_orca().await;
+    let (_service, mut client) = app(&orca, None).await;
+
+    let models = offered_models(&mut client, json!({"kind": "bot", "model": "unsure"})).await;
+
+    assert_eq!(orca.requests("agentSession.modelCatalog")[0]["params"]["selectedModel"], "unsure");
+    assert_eq!(models[1]["effort_options"], json!(["high"]), "{models}");
+    assert_eq!(models[1]["effort_options_unknown"], Value::Null, "{models}");
+}
+
+#[tokio::test]
+async fn levels_still_unknown_after_asking_again_are_reported_as_unknown() {
+    let orca = asking_orca().await;
+    orca.answers_for_model("unsure", unsure_catalog(unsure_model()));
+    let (_service, mut client) = app(&orca, None).await;
+
+    let models = offered_models(&mut client, json!({"kind": "bot", "model": "unsure"})).await;
+
+    assert_eq!(models[1]["effort_options_unknown"], true, "{models}");
+}
+
+#[tokio::test]
+async fn an_orca_that_does_not_take_a_picked_model_still_lists_the_models() {
+    let orca = asking_orca().await;
+    orca.refuse_selected_model();
+    let (_service, mut client) = app(&orca, None).await;
+
+    let models = offered_models(&mut client, json!({"kind": "bot", "model": "unsure"})).await;
+
+    assert_eq!(models[1]["effort_options_unknown"], true, "{models}");
+}
+
+#[tokio::test]
+async fn a_level_found_by_asking_again_is_accepted() {
+    for request in [
+        bot(json!({"model": "unsure", "effort": "high"})),
+        chat(json!({"workspace_id": WORKSPACE, "model": "unsure", "effort": "high"})),
+    ] {
+        let orca = asking_orca().await;
+        let (_service, mut client) = app(&orca, None).await;
+
+        let reply = ask(&mut client, request).await;
+
+        assert_eq!(reply["outcome"], "created", "{reply}");
+        assert_eq!(orca.requests("agentSession.modelCatalog")[0]["params"]["selectedModel"], "unsure");
+    }
+}
+
+/// 問完仍不知道時無從檢查,交給 Orca 決定;確定沒有的照舊拒絕。
+#[tokio::test]
+async fn a_level_that_cannot_be_checked_is_left_to_orca() {
+    let orca = asking_orca().await;
+    orca.answers_for_model("unsure", unsure_catalog(unsure_model()));
+    let (_service, mut client) = app(&orca, None).await;
+
+    let reply = ask(&mut client, bot(json!({"model": "unsure", "effort": "high"}))).await;
+
+    assert_eq!(reply["outcome"], "created", "{reply}");
+    assert_eq!(orca.requests("bots.create")[0]["params"]["launch"]["options"]["effort"], "high");
+    let refused = ask(&mut client, bot_with_key("key-2", json!({"model": "none", "effort": "high"}))).await;
+    assert_eq!(refusal(&refused), "option_unavailable");
+}
+
+fn bot_with_key(key: &str, fields: Value) -> Value {
+    let mut request = bot(fields);
+    request["idempotency_key"] = json!(key);
+    request
+}

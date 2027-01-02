@@ -497,7 +497,13 @@ impl AgentCreating for MemorySource {
         Box::pin(std::future::ready(self.creation().map(|creation| creation.projects)))
     }
 
-    fn options(&self, kind: AdeCreatableKind, agent: Option<String>, workspace: Option<String>) -> BoxFuture<'static, Result<CreateOptions, ActFailure>> {
+    fn options(
+        &self,
+        kind: AdeCreatableKind,
+        agent: Option<String>,
+        _model: Option<String>,
+        workspace: Option<String>,
+    ) -> BoxFuture<'static, Result<CreateOptions, ActFailure>> {
         self.state().asked_options.push((kind, agent, workspace));
         Box::pin(std::future::ready(self.creation().map(|creation| creation.options)))
     }

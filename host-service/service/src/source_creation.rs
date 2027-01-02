@@ -42,7 +42,7 @@ impl SourceCreation<'_> {
 
     pub(crate) async fn options(&self, request: AgentSourceCreateOptions) -> Result<AgentSourceCreateOptionsResult, ActFailure> {
         let source = self.sessions.creating(&request.source)?;
-        let mut options = source.options(request.kind, request.agent, request.workspace_id).await?;
+        let mut options = source.options(request.kind, request.agent, request.model, request.workspace_id).await?;
         if let Some(choices) = options.choices.as_mut()
             && !self.allows_bypass().await
         {

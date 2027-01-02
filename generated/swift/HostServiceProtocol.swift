@@ -12481,13 +12481,16 @@ extension HostServiceProtocol {
         public var agent: String?
         /// 要在哪個現有的工作區開;模型清單可能因工作區而不同。
         public var workspaceId: String?
+        /// 使用者選好的模型(choices.models[].value)。某個模型帶 effort_options_unknown 時,app 帶它再問一次,有些 Agent 要知道模型才問得到推理強度。不認得這個欄位的主機不會送 effort_options_unknown,所以不必另外判斷版本。
+        public var model: String?
 
-        public init(requestId: String, source: String, kind: AdeCreatableKind, agent: String? = nil, workspaceId: String? = nil) {
+        public init(requestId: String, source: String, kind: AdeCreatableKind, agent: String? = nil, workspaceId: String? = nil, model: String? = nil) {
             self.requestId = requestId
             self.source = source
             self.kind = kind
             self.agent = agent
             self.workspaceId = workspaceId
+            self.model = model
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -12496,6 +12499,7 @@ extension HostServiceProtocol {
             case kind
             case agent
             case workspaceId = "workspace_id"
+            case model
         }
     }
 }
@@ -12639,17 +12643,20 @@ extension HostServiceProtocol {
         public var defaultEffort: String?
         /// 可以選的推理強度,由低到高;沒有可選的是空的。只有聊天畫面能選的在 chat_effort_options。
         public var effortOptions: [String]
+        /// 只有 true 會送:來源還不知道這個模型有哪些推理強度(不是沒有),effort_options 是空的。app 可以帶 model 再問一次;問完仍是 true 就照實說不知道。
+        public var effortOptionsUnknown: Bool?
         /// 聊天畫面與 Bot 另外可以選的推理強度,命令列不行;沒有就省略。
         public var chatEffortOptions: [String]?
         /// 這個模型不能用的權限模式(choices.permission_modes 裡的);沒有就省略。
         public var unavailablePermissionModes: [String]?
 
-        public init(value: String, display: String, isDefault: Bool, defaultEffort: String? = nil, effortOptions: [String], chatEffortOptions: [String]? = nil, unavailablePermissionModes: [String]? = nil) {
+        public init(value: String, display: String, isDefault: Bool, defaultEffort: String? = nil, effortOptions: [String], effortOptionsUnknown: Bool? = nil, chatEffortOptions: [String]? = nil, unavailablePermissionModes: [String]? = nil) {
             self.value = value
             self.display = display
             self.isDefault = isDefault
             self.defaultEffort = defaultEffort
             self.effortOptions = effortOptions
+            self.effortOptionsUnknown = effortOptionsUnknown
             self.chatEffortOptions = chatEffortOptions
             self.unavailablePermissionModes = unavailablePermissionModes
         }
@@ -12660,6 +12667,7 @@ extension HostServiceProtocol {
             case isDefault = "is_default"
             case defaultEffort = "default_effort"
             case effortOptions = "effort_options"
+            case effortOptionsUnknown = "effort_options_unknown"
             case chatEffortOptions = "chat_effort_options"
             case unavailablePermissionModes = "unavailable_permission_modes"
         }

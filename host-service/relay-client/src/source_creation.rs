@@ -461,6 +461,7 @@ async fn options(
             kind,
             agent: agent.map(|agent| agent.as_str().to_owned()),
             workspace_id: workspace.map(|workspace| workspace.0.clone()),
+            model: None,
         })
     };
     match host.read_within(OPTIONS_LIMIT, capability, Error::ActionRefused, ask).await? {

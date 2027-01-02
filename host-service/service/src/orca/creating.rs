@@ -100,6 +100,7 @@ pub(super) async fn options(
     features: OrcaFeatures,
     kind: AdeCreatableKind,
     agent: Option<String>,
+    model: Option<String>,
     workspace: Option<String>,
 ) -> Result<CreateOptions, ActFailure> {
     if kind == AdeCreatableKind::Chat {
@@ -118,7 +119,7 @@ pub(super) async fn options(
     };
     let choices = match agent {
         Some(agent) => {
-            let models = models(calls, &agent, workspace.as_deref()).await?;
+            let models = models(calls, &agent, model.as_deref(), workspace.as_deref()).await?;
             let has_modes = kind == AdeCreatableKind::Bot;
             let permission_modes = controls::offered_modes(&agent).filter(|_| has_modes).map(str::to_owned).collect();
             Some(AgentSourceAgentChoices { models, permission_modes })
@@ -240,13 +241,29 @@ fn project_name(projects: &Value, id: &str) -> Option<String> {
     }
 }
 
-/// `None` 是 Orca 這次沒有這種 Agent 的清單。
-async fn models(calls: &OrcaCalls, agent: &str, workspace: Option<&str>) -> Result<Option<Vec<AgentSourceModel>>, ActFailure> {
+/// `None` 是 Orca 這次沒有這種 Agent 的清單。有些 Agent 的推理強度要帶著選好的模型(`picked`)問,Orca 才會去查。
+async fn models(calls: &OrcaCalls, agent: &str, picked: Option<&str>, workspace: Option<&str>) -> Result<Option<Vec<AgentSourceModel>>, ActFailure> {
     let mut params = json!({ "agent": agent, "waitForListing": true });
     if let Some(workspace) = workspace {
         params["worktree"] = json!(selector(workspace));
     }
-    let catalog = match calls.call_within("agentSession.modelCatalog", params, CATALOG_TIMEOUT).await {
+    let mut answered = match picked {
+        Some(model) => {
+            let mut about_model = params.clone();
+            about_model["selectedModel"] = json!(model);
+            Some(calls.call_within("agentSession.modelCatalog", about_model, CATALOG_TIMEOUT).await)
+        }
+        None => None,
+    };
+    // 舊版 Orca 不收 `selectedModel`,照沒選模型再問。
+    if matches!(answered, Some(Err(CallFailure::Refused(_)))) {
+        answered = None;
+    }
+    let answered = match answered {
+        Some(answered) => answered,
+        None => calls.call_within("agentSession.modelCatalog", params, CATALOG_TIMEOUT).await,
+    };
+    let catalog = match answered {
         Ok(catalog) => catalog,
         Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => return Ok(None),
         Err(CallFailure::NotSent | CallFailure::Disconnected) => return Err(ActFailure::Unavailable),
@@ -258,11 +275,13 @@ async fn models(calls: &OrcaCalls, agent: &str, workspace: Option<&str>) -> Resu
     let model = |row: &Value| {
         let value = text(row, "id").filter(|_| row["hidden"] != true)?;
         let cannot_auto = agent == CLAUDE && row["supportsAutoMode"] != true;
+        let effort_options = levels(&row["efforts"]);
         Some(AgentSourceModel {
+            effort_options_unknown: (row["effortsKnown"] == false && effort_options.is_empty()).then_some(true),
             display: text(row, "label").unwrap_or_else(|| value.clone()),
             is_default: names_default && row["isDefault"] == true,
             default_effort: text(row, "defaultEffort"),
-            effort_options: levels(&row["efforts"]),
+            effort_options,
             chat_effort_options: Some(levels(&row["chatEfforts"])).filter(|levels| !levels.is_empty()),
             unavailable_permission_modes: cannot_auto.then(|| vec![AUTO.to_owned()]),
             value,
@@ -280,14 +299,15 @@ async fn offers(calls: &OrcaCalls, agent: &str, workspace: Option<&str>, picked:
     if picked.model.is_none() && picked.effort.is_none() && picked.mode != Some(AUTO) {
         return Ok(true);
     }
-    let Some(models) = models(calls, agent, workspace).await? else {
+    let Some(models) = models(calls, agent, picked.model.map(String::as_str), workspace).await? else {
         return Ok(true);
     };
     let model = models.iter().find(|model| picked.model.map_or(model.is_default, |id| model.value == *id));
     let Some(model) = model else { return Ok(picked.model.is_none()) };
     let chat_only = model.chat_effort_options.iter().flatten().filter(|_| picked.is_chat);
     let mut efforts = model.effort_options.iter().chain(chat_only);
-    let has_effort = picked.effort.is_none_or(|level| efforts.any(|offered| offered == level));
+    // 問完仍不知道的無從檢查,交給 Orca。
+    let has_effort = model.effort_options_unknown == Some(true) || picked.effort.is_none_or(|level| efforts.any(|offered| offered == level));
     let mut cannot = model.unavailable_permission_modes.iter().flatten();
     Ok(has_effort && cannot.all(|mode| Some(mode.as_str()) != picked.mode))
 }

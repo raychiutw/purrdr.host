@@ -6250,6 +6250,9 @@ pub struct AgentSourceCreateOptions {
     /// 要在哪個現有的工作區開;模型清單可能因工作區而不同。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+    /// 使用者選好的模型(choices.models[].value)。某個模型帶 effort_options_unknown 時,app 帶它再問一次,有些 Agent 要知道模型才問得到推理強度。不認得這個欄位的主機不會送 effort_options_unknown,所以不必另外判斷版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// 沒有問到或和這個種類無關的欄位省略。
@@ -6343,6 +6346,9 @@ pub struct AgentSourceModel {
     pub default_effort: Option<String>,
     /// 可以選的推理強度,由低到高;沒有可選的是空的。只有聊天畫面能選的在 chat_effort_options。
     pub effort_options: Vec<String>,
+    /// 只有 true 會送:來源還不知道這個模型有哪些推理強度(不是沒有),effort_options 是空的。app 可以帶 model 再問一次;問完仍是 true 就照實說不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_options_unknown: Option<bool>,
     /// 聊天畫面與 Bot 另外可以選的推理強度,命令列不行;沒有就省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_effort_options: Option<Vec<String>>,
