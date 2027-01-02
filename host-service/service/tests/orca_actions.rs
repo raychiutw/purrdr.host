@@ -406,12 +406,12 @@ async fn a_chat_that_changed_its_conversation_receives_nothing() {
 
 #[tokio::test]
 async fn only_what_this_orca_can_do_is_offered() {
-    use AgentCapability::{Answer, Read, Send, Stop};
+    use AgentCapability::{Answer, Attach, Read, Send, Stop};
     for (missing, expected) in [
         ("agent-session.queued-messages.v2", vec![Read, Stop, Answer]),
-        ("agent-session.conversation-stop.v1", vec![Read, Send, Answer]),
-        ("agent-session.current-requests.v1", vec![Read, Send, Stop]),
-        ("agent-session.question-answers.v1", vec![Read, Send, Stop]),
+        ("agent-session.conversation-stop.v1", vec![Read, Send, Answer, Attach]),
+        ("agent-session.current-requests.v1", vec![Read, Send, Stop, Attach]),
+        ("agent-session.question-answers.v1", vec![Read, Send, Stop, Attach]),
     ] {
         let orca = orca_with_a_chat().await;
         orca.set_status(|status| status["capabilities"].as_array_mut().unwrap().retain(|capability| capability != missing));

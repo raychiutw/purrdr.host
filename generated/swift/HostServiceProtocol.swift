@@ -2183,7 +2183,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 一段對話做得到的事(raychiutw/purrdr.host#446):read 讀對話、send 送訊息、answer 回答提問與核准、stop 停止、terminal 即時終端機畫面、post_to_group 在所屬的群組發言(raychiutw/purrdr.host#499):送出方式與 send 相同,但整個群組都看得到;與 send 不會同時出現,app 送出前要說明訊息會傳給整個群組。沒列的動作送了會回 agent_action_unsupported(#447)。app 略過不認得的值。
+    /// 一段對話做得到的事(raychiutw/purrdr.host#446):read 讀對話、send 送訊息、answer 回答提問與核准、stop 停止、terminal 即時終端機畫面、post_to_group 在所屬的群組發言(raychiutw/purrdr.host#499):送出方式與 send 相同,但整個群組都看得到;與 send 不會同時出現,app 送出前要說明訊息會傳給整個群組。沒列的動作送了會回 agent_action_unsupported(#447)。attach(raychiutw/purrdr.host#626)是 send 或 post_to_group 的訊息可以帶 agent.prompt.attachments;不看 ADE 或來源名稱,只看這一項。app 略過不認得的值。
     public enum AgentCapability: String, Codable, Sendable, CaseIterable {
         case read
         case send
@@ -2191,6 +2191,7 @@ extension HostServiceProtocol {
         case stop
         case terminal
         case postToGroup = "post_to_group"
+        case attach
         /// 不認得的值(較新版本才有)。
         case unrecognized
 
@@ -5467,8 +5468,10 @@ extension HostServiceProtocol {
         public var expectedScreen: String?
         /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完);第一次的結果說 may_have_reached_herdr 是 false 時例外,會重新執行。識別碼記在主機服務資料夾，重啟後仍有效，從收到時起保留 24 小時,全主機最多 1000 筆(超過時先丟最舊的);不記得之後再送會當成新的請求。重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
         public var idempotencyKey: String?
+        /// 這則訊息附的圖片與檔案(raychiutw/purrdr.host#626):file.upload.chunk 回的主機路徑,依使用者附加的順序。只能用在 capabilities 含 attach 的對話,其他 Agent 來源的對話沒有這項回 agent_action_unsupported,herdr 的 Agent 帶了回 invalid_message(照舊把路徑寫進 text)。路徑不在上傳資料夾、不是檔案或已清掉回 invalid_message。副檔名是 png、jpg、jpeg、gif、webp 的以圖片送給 Agent,最多 20 張、合計最多 64 MiB,超過回 agent_action_refused;其他檔案(含 heic)主機把路徑各寫一行接在 text 後面。有附件時 text 可以是空字串。圖片交給來源失敗時回 agent_action_refused,訊息沒有送出;送出後結果不明時 outcome 是 unproven,主機與 app 都不自動重送。沒帶或空陣列時照舊。
+        public var attachments: [String]?
 
-        public init(requestId: String, paneId: String, text: String, wait: PromptWait? = nil, expectedSession: String? = nil, expectedScreen: String? = nil, idempotencyKey: String? = nil) {
+        public init(requestId: String, paneId: String, text: String, wait: PromptWait? = nil, expectedSession: String? = nil, expectedScreen: String? = nil, idempotencyKey: String? = nil, attachments: [String]? = nil) {
             self.requestId = requestId
             self.paneId = paneId
             self.text = text
@@ -5476,6 +5479,7 @@ extension HostServiceProtocol {
             self.expectedSession = expectedSession
             self.expectedScreen = expectedScreen
             self.idempotencyKey = idempotencyKey
+            self.attachments = attachments
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -5486,6 +5490,7 @@ extension HostServiceProtocol {
             case expectedSession = "expected_session"
             case expectedScreen = "expected_screen"
             case idempotencyKey = "idempotency_key"
+            case attachments
         }
     }
 }

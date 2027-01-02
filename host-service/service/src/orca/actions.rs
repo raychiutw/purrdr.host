@@ -21,8 +21,13 @@ const STEER_CHECKS: usize = 15;
 const STEER_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 const RECENT_ITEMS: usize = 40;
 
-pub(super) async fn send(calls: &OrcaCalls, session_id: &str, text: &str, key: &str) -> ActResult {
+pub(super) async fn send(calls: &OrcaCalls, session_id: &str, text: &str, images: &[String], key: &str) -> ActResult {
     let mut fields = message(text);
+    if !images.is_empty() {
+        let blocks = fields["body"]["blocks"].as_array_mut().expect("message 給的是陣列");
+        blocks.retain(|block| block["text"] != "");
+        blocks.extend(images.iter().map(|path| json!({ "type": "image-ref", "path": path })));
+    }
     fields["delivery"] = json!("queue-if-active");
     match mutate(calls, "agentSession.send", session_id, fields, key).await? {
         Some(result) => sent(&result["value"]),

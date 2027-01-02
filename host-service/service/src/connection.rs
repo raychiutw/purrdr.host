@@ -347,6 +347,7 @@ pub(crate) async fn serve(
             .map(|observer| forward_queue_changes(observer.subscribe(), agent_sessions.clone(), outbound.clone())),
     };
     let shared = SharedHandlers {
+        uploads: context.uploads.clone(),
         herdr: context.herdr.clone(),
         herdr_cli: context.herdr_cli.clone(),
         agent_state: context.agent_state.clone(),
@@ -974,6 +975,8 @@ struct SharedHandlers {
     agent_answers: AgentAnswers,
     /// 這條連線的重讀取名額。
     heavy_reads: Arc<Semaphore>,
+    /// `agent.prompt` 的附件要在這個資料夾裡。
+    uploads: Option<UploadDirectory>,
 }
 
 enum OpenTerminal {
@@ -2372,7 +2375,23 @@ impl SharedHandlers {
         let Some(key) = request_key(&device.device_id, request.idempotency_key.as_deref()) else {
             return error(Some(request.request_id), ErrorCode::InternalError, "cannot create a request key");
         };
-        let action = Action::Send { text: request.text };
+        let paths = request.attachments.unwrap_or_default();
+        let action = if paths.is_empty() {
+            Action::Send { text: request.text }
+        } else {
+            let stored = |path: &String| self.uploads.as_ref()?.stored_file(path);
+            let Some(attachments) = paths.iter().map(stored).collect() else {
+                return error(
+                    Some(request.request_id),
+                    ErrorCode::InvalidMessage,
+                    "attachments must be files uploaded with file.upload that are still on this host",
+                );
+            };
+            Action::SendAttached {
+                text: request.text,
+                attachments,
+            }
+        };
         match self
             .agent_sessions
             .act(&request.pane_id, request.expected_session.as_deref(), action, &key)
@@ -2439,6 +2458,9 @@ impl SharedHandlers {
     }
 
     async fn agent_prompt(&self, request: AgentPrompt) -> ServerMessage {
+        if request.attachments.as_ref().is_some_and(|paths| !paths.is_empty()) {
+            return error(Some(request.request_id), ErrorCode::InvalidMessage, "attachments does not apply to this agent");
+        }
         if let Err(failure) = pane_guard::check(
             &self.agent_state,
             &request.pane_id,

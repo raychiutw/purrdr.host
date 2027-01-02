@@ -333,7 +333,11 @@ impl Chats {
                 let kind = self.kind_of(row, room);
                 let known = self.backgrounds.get(&row.session_id);
                 let work = known.and_then(|known| known.background.as_ref()?.work());
-                row.session(self.summaries.get(&row.session_id), requests, room, kind, work, self.features)
+                // 附的檔案在這台電腦上:看得到訊息的 Agent 都在這台才讀得到。
+                let reads_here = room.map_or(row.runs_here, |room| {
+                    self.rows.iter().all(|member| member.runs_here || !room.has(&member.session_id))
+                });
+                row.session(self.summaries.get(&row.session_id), requests, room, kind, work, self.features, reads_here)
             })
             .chain(self.new_groups.iter().map(|group| self.new_group_session(group)))
             .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
@@ -343,7 +347,7 @@ impl Chats {
     fn new_group_session(&self, group: &NewGroup) -> SourceSession {
         let summary = self.summaries.get(&group.session_id);
         let row = Row::of_new_group(group);
-        let mut session = row.session(summary, None, group.room(), Some(AgentChatKind::BotGroup), None, self.features);
+        let mut session = row.session(summary, None, group.room(), Some(AgentChatKind::BotGroup), None, self.features, true);
         if summary.is_none_or(|summary| summary["status"].is_null()) {
             session.status = AgentStatus::Idle;
         }
@@ -440,12 +444,15 @@ impl Row {
         }
     }
 
-    fn capabilities(&self, requests: Option<&Vec<SourceRequest>>, room: Option<&Room>, features: OrcaFeatures) -> Vec<AgentCapability> {
+    fn capabilities(&self, requests: Option<&Vec<SourceRequest>>, room: Option<&Room>, features: OrcaFeatures, reads_here: bool) -> Vec<AgentCapability> {
         let mut capabilities = vec![AgentCapability::Read];
+        let mut takes_attachments = false;
         if sends_to(&self.session_id, features) {
             capabilities.push(AgentCapability::Send);
+            takes_attachments = features.attaches;
         } else if room.is_some_and(|room| room.takes_posts) {
             capabilities.push(AgentCapability::PostToGroup);
+            takes_attachments = features.group_attaches;
         }
         if features.stops {
             capabilities.push(AgentCapability::Stop);
@@ -453,9 +460,13 @@ impl Row {
         if features.answers && requests.is_none_or(|requests| !requests.is_empty()) {
             capabilities.push(AgentCapability::Answer);
         }
+        if takes_attachments && reads_here {
+            capabilities.push(AgentCapability::Attach);
+        }
         capabilities
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn session(
         &self,
         summary: Option<&Value>,
@@ -464,6 +475,7 @@ impl Row {
         chat_kind: Option<AgentChatKind>,
         background_work: Option<BackgroundWork>,
         features: OrcaFeatures,
+        reads_here: bool,
     ) -> SourceSession {
         let launched_in = summary.and_then(|summary| summary["launchDirectory"].as_str()).map(str::to_owned);
         SourceSession {
@@ -483,7 +495,7 @@ impl Row {
             // 清單不帶,狀態訂閱才有;Orca 還沒回報時不知道。
             agent_session_id: summary.and_then(|summary| text(&summary["providerSession"], "id")),
             has_ended: false,
-            capabilities: self.capabilities(requests, room, features),
+            capabilities: self.capabilities(requests, room, features, reads_here),
             requests: requests.cloned().unwrap_or_default(),
         }
     }

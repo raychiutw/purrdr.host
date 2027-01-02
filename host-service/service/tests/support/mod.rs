@@ -1456,6 +1456,30 @@ pub async fn start_service_paired_with_orca_tuned(
     start_and_pair(config, state_root).await
 }
 
+/// 上傳檔案放在 `temporary_directory` 底下的、配對了 Orca 的主機服務。
+pub async fn start_service_paired_with_orca_taking_uploads(
+    herdr_socket: HerdrSocket,
+    orca: &fake_orca::FakeOrca,
+    temporary_directory: PathBuf,
+) -> TestHostService {
+    use purrdr_host_service::orca::{OrcaOptions, Pairing, PairingStore};
+    let state_root = tempfile::tempdir().unwrap();
+    PairingStore::new(state_root.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
+    let config = HostServiceConfig {
+        herdr_cli: HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
+        temporary_directory: Some(temporary_directory),
+        orca: OrcaOptions {
+            backoff_start: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(80),
+            poll: Duration::from_millis(20),
+            context_poll: Duration::from_millis(10),
+            ..OrcaOptions::default()
+        },
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
+}
+
 pub struct AgentSourceServiceOptions {
     pub agent_sources: Vec<std::sync::Arc<dyn purrdr_host_service::agent_source::AgentSource>>,
     pub transcripts: TranscriptEnvironment,

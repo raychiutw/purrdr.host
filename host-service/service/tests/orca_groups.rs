@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use purrdr_host_service::agent_source::{ActFailure, Action, Outcome};
 use purrdr_host_service::orca::OrcaOptions;
-use purrdr_host_service::protocol::AgentCapability::{self, Answer, PostToGroup, Read, Stop};
+use purrdr_host_service::protocol::AgentCapability::{self, Answer, Attach, PostToGroup, Read, Stop};
 use serde_json::{Value, json};
 
 use crate::orca_actions::{Listening, SESSION, agent_until, app, greet, hello, pane_until, refused, send};
@@ -45,7 +45,7 @@ async fn a_member_posts_to_its_group_and_is_the_one_asked() {
     let orca = orca_with_a_group().await;
     let (_service, mut client) = app(&orca).await;
     let agent = agent_until(&mut client, |agent| agent["group_name"] == "種子小組").await;
-    assert_eq!(agent["capabilities"], json!(["read", "post_to_group", "stop", "answer"]));
+    assert_eq!(agent["capabilities"], json!(["read", "post_to_group", "stop", "answer", "attach"]));
 
     let reply = prompt(&mut client, "請整理清單\n").await;
 
@@ -70,7 +70,7 @@ async fn an_ordinary_chat_has_no_group() {
 
     assert_eq!(
         (agent.get("group_name"), &agent["capabilities"]),
-        (None, &json!(["read", "send", "stop", "answer"]))
+        (None, &json!(["read", "send", "stop", "answer", "attach"]))
     );
     assert_eq!(send(&mut client, "繼續", "key").await["outcome"], "accepted");
     assert_eq!(orca.posts(), Vec::<Value>::new());
@@ -121,7 +121,7 @@ async fn a_member_of_a_thread_posts_in_that_thread() {
 #[tokio::test]
 async fn only_a_group_a_phone_can_post_to_is_offered() {
     let orca = orca_with_a_group().await;
-    assert_eq!(capabilities(&orca).await, [Read, PostToGroup, Stop, Answer]);
+    assert_eq!(capabilities(&orca).await, [Read, PostToGroup, Stop, Answer, Attach]);
 
     orca.change_group(|group| group["remoteMembers"] = json!([{ "environmentId": "e", "botId": "b", "name": "Moss" }]));
     assert_eq!(capabilities(&orca).await, [Read, Stop, Answer]);
@@ -372,7 +372,7 @@ async fn a_new_group_can_be_opened_and_spoken_to_before_any_member_has_spoken() 
         ),
         (&json!("claude"), &json!("idle"), &json!("種子小組"), &json!("bot_group"), &json!(2))
     );
-    assert_eq!(agent["capabilities"], json!(["read", "post_to_group", "stop", "answer"]));
+    assert_eq!(agent["capabilities"], json!(["read", "post_to_group", "stop", "answer", "attach"]));
     assert_eq!(in_group(&listed(&mut client).await).len(), 1);
     let open = json!({"type": "conversation.open", "request_id": "open", "stream_id": "s", "conversation": agent["conversation"], "limit": 50});
     let opened = client.request(open).await;

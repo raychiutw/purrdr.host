@@ -208,8 +208,19 @@ pub struct ActTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Send { text: String },
-    Answer { request: String, revision: String, answer: Answer },
+    Send {
+        text: String,
+    },
+    /// 附圖片與檔案的訊息;`attachments` 是上傳資料夾裡的檔案,依 app 附加的順序。
+    SendAttached {
+        text: String,
+        attachments: Vec<PathBuf>,
+    },
+    Answer {
+        request: String,
+        revision: String,
+        answer: Answer,
+    },
     Stop,
 }
 
@@ -224,6 +235,8 @@ impl Action {
     pub fn capabilities(&self) -> &'static [AgentCapability] {
         match self {
             Action::Send { .. } => SENDS,
+            // 只會和 send 或 post_to_group 一起出現。
+            Action::SendAttached { .. } => &[AgentCapability::Attach],
             Action::Answer { .. } => &[AgentCapability::Answer],
             Action::Stop => &[AgentCapability::Stop],
         }

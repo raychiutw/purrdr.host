@@ -112,7 +112,8 @@ fn spoken(id: &str, body: &Value) -> (Role, Vec<TranscriptPart>) {
         match block["type"].as_str() {
             Some("text") => {
                 let text = block["text"].as_str().unwrap_or_default();
-                let own_words = groups::own_words(text).filter(|_| role == Some("user"));
+                let has_images = blocks.iter().any(|block| block["type"] == "image-ref");
+                let own_words = groups::own_words(text, has_images).filter(|_| role == Some("user"));
                 let text = own_words.unwrap_or(text).to_owned();
                 if !text.trim().is_empty() {
                     parts.push(match role {
