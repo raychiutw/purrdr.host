@@ -269,17 +269,18 @@ async fn only_files_the_app_uploaded_can_be_attached() {
     std::fs::write(&outside, b"secret").unwrap();
     let folder = uploaded.parent().unwrap();
     let escaping = format!("{}/../secret.png", folder.display());
-    let mut refused = vec![
+    let refused = vec![
         outside.to_string_lossy().into_owned(),
         escaping,
         folder.join("missing.png").to_string_lossy().into_owned(),
     ];
+    // Windows 建 symlink 要另外的權限,只在 Unix 驗。
     #[cfg(unix)]
-    {
+    let refused = {
         let link = folder.join("link.png");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        refused.push(link.to_string_lossy().into_owned());
-    }
+        [refused, vec![link.to_string_lossy().into_owned()]].concat()
+    };
 
     for path in refused {
         let reply = app.attach(SESSION, "看一下", &[&path]).await;
