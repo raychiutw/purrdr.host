@@ -131,7 +131,7 @@
   - `bots.create` 與 `bots.groups.create` 的 `clientWriteId` 只供 `clientWrite.answer` 查結果,重送會再做一次;不重做靠主機自己的 `accepted_requests`。
   - `runtime_error` 分不出有沒有做,一律當成不明。
   - `worktree.list` 不帶 `limit` 只回 200 個。`agentSession.modelCatalog` 帶 `waitForListing` 時最多等約一分半。
-  - 新增時的推理強度(#631):`effortsKnown: false` 回成 `effort_options_unknown`。app 帶 `model` 再問,主機原樣放進 `selectedModel`,建立前的檢查同一個問法;仍不知道就讓帶的推理強度過,由 Orca 決定。Orca 1.4.329 只替 `opencode`、`opencode2`、`omp`、`kilo`、`dsh`、`devin`、`kimi`、`copilot`、`goose` 逐模型查(讀安裝版程式),Claude 與 Codex 再問也不變。
+  - 新增時的推理強度(#631):`effortsKnown: false` 回成 `effort_options_unknown`。app 帶 `model` 再問,主機原樣放進 `selectedModel`,建立前有帶推理強度時同一個問法;拿不到清單就退回不帶模型的查詢,仍不知道的推理強度照舊拒絕(Orca 的 `bots.update` 對 Claude 也是)。Orca 1.4.329 只替部分 ACP 類 Agent 逐模型查(例如 `copilot`、`kimi`、`goose`、`devin`、`dsh`;讀安裝版程式,未實測),Claude 與 Codex 再問也不變。
   - `agent_source.create_options` 的 Bot 所在專案(#595):`bots.list` 只有 `projectId`,名稱以 `project.list` 的 `displayName` 對應(讀 1.4.327 原始碼)。沒有綁專案、對不到、對到不只一個或這次問不到都省略,Bot 照樣列出;沒有任何 Bot 綁專案時不問。
   - `agent_source.projects` 的專案是 Orca 的 repo;`bots.create` 的 `projectId` 是 Orca 的 project,用 `project.list` 對應。只列這台主機上的,SSH 與別台主機的不列。
 - 一般聊天(#614;讀 1.4.328 原始碼,只用假 Orca 驗過):

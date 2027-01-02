@@ -247,7 +247,7 @@ async fn models(calls: &OrcaCalls, agent: &str, picked: Option<&str>, workspace:
     if let Some(workspace) = workspace {
         params["worktree"] = json!(selector(workspace));
     }
-    let mut answered = match picked {
+    let about_picked = match picked {
         Some(model) => {
             let mut about_model = params.clone();
             about_model["selectedModel"] = json!(model);
@@ -255,13 +255,11 @@ async fn models(calls: &OrcaCalls, agent: &str, picked: Option<&str>, workspace:
         }
         None => None,
     };
-    // 舊版 Orca 不收 `selectedModel`,照沒選模型再問。
-    if matches!(answered, Some(Err(CallFailure::Refused(_)))) {
-        answered = None;
-    }
-    let answered = match answered {
-        Some(answered) => answered,
-        None => calls.call_within("agentSession.modelCatalog", params, CATALOG_TIMEOUT).await,
+    // 舊版 Orca 不收 `selectedModel`,逐模型查詢也可能逾時或沒給清單:照沒選模型再問,不比原本拿到的少。
+    let answered = match about_picked {
+        Some(Ok(catalog)) if catalog["models"].is_array() => Ok(catalog),
+        Some(Err(failure @ (CallFailure::NotSent | CallFailure::Disconnected))) => Err(failure),
+        _ => calls.call_within("agentSession.modelCatalog", params, CATALOG_TIMEOUT).await,
     };
     let catalog = match answered {
         Ok(catalog) => catalog,
@@ -299,15 +297,14 @@ async fn offers(calls: &OrcaCalls, agent: &str, workspace: Option<&str>, picked:
     if picked.model.is_none() && picked.effort.is_none() && picked.mode != Some(AUTO) {
         return Ok(true);
     }
-    let Some(models) = models(calls, agent, picked.model.map(String::as_str), workspace).await? else {
+    let Some(models) = models(calls, agent, picked.effort.and(picked.model).map(String::as_str), workspace).await? else {
         return Ok(true);
     };
     let model = models.iter().find(|model| picked.model.map_or(model.is_default, |id| model.value == *id));
     let Some(model) = model else { return Ok(picked.model.is_none()) };
     let chat_only = model.chat_effort_options.iter().flatten().filter(|_| picked.is_chat);
     let mut efforts = model.effort_options.iter().chain(chat_only);
-    // 問完仍不知道的無從檢查,交給 Orca。
-    let has_effort = model.effort_options_unknown == Some(true) || picked.effort.is_none_or(|level| efforts.any(|offered| offered == level));
+    let has_effort = picked.effort.is_none_or(|level| efforts.any(|offered| offered == level));
     let mut cannot = model.unavailable_permission_modes.iter().flatten();
     Ok(has_effort && cannot.all(|mode| Some(mode.as_str()) != picked.mode))
 }

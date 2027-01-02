@@ -920,23 +920,39 @@ async fn a_level_found_by_asking_again_is_accepted() {
     }
 }
 
-/// 問完仍不知道時無從檢查,交給 Orca 決定;確定沒有的照舊拒絕。
+/// Orca 自己的檢查也不收確認不了的推理強度;app 這時本來就沒有選項可選。
 #[tokio::test]
-async fn a_level_that_cannot_be_checked_is_left_to_orca() {
+async fn a_level_that_cannot_be_confirmed_is_still_refused() {
     let orca = asking_orca().await;
     orca.answers_for_model("unsure", unsure_catalog(unsure_model()));
     let (_service, mut client) = app(&orca, None).await;
 
-    let reply = ask(&mut client, bot(json!({"model": "unsure", "effort": "high"}))).await;
+    let refused = ask(&mut client, bot(json!({"model": "unsure", "effort": "high"}))).await;
 
-    assert_eq!(reply["outcome"], "created", "{reply}");
-    assert_eq!(orca.requests("bots.create")[0]["params"]["launch"]["options"]["effort"], "high");
-    let refused = ask(&mut client, bot_with_key("key-2", json!({"model": "none", "effort": "high"}))).await;
     assert_eq!(refusal(&refused), "option_unavailable");
+    assert!(orca.requests("bots.create").is_empty());
 }
 
-fn bot_with_key(key: &str, fields: Value) -> Value {
-    let mut request = bot(fields);
-    request["idempotency_key"] = json!(key);
-    request
+/// 帶模型的查詢沒給清單時(例如逐模型查詢失敗),不能比沒選模型時拿到的少。
+#[tokio::test]
+async fn a_picked_model_query_without_a_list_falls_back_to_the_plain_one() {
+    let orca = asking_orca().await;
+    orca.answers_for_model("unsure", json!({"origin": "unknown"}));
+    let (_service, mut client) = app(&orca, None).await;
+
+    let models = offered_models(&mut client, json!({"kind": "bot", "model": "unsure"})).await;
+
+    assert_eq!(models[1]["effort_options_unknown"], true, "{models}");
+}
+
+/// 沒選推理強度就沒有要逐模型查的,不讓建立多等一次查詢。
+#[tokio::test]
+async fn creating_without_a_level_does_not_ask_about_the_model() {
+    let orca = asking_orca().await;
+    let (_service, mut client) = app(&orca, None).await;
+
+    let reply = ask(&mut client, bot(json!({"model": "unsure"}))).await;
+
+    assert_eq!(reply["outcome"], "created", "{reply}");
+    assert!(orca.requests("agentSession.modelCatalog")[0]["params"]["selectedModel"].is_null());
 }
